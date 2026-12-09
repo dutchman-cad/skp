@@ -1,0 +1,17 @@
+[package]
+name = "dutchman-skp"
+version = "0.0.1"
+edition = "2021"
+rust-version = "1.88"
+license = "Apache-2.0"
+description = "SketchUp (.skp) reader for Dutchman: planar solids and components, Rust only"
+repository = "https://github.com/dutchman-cad/skp"
+publish = false
+
+[dependencies]
+# OpenSKP's native Rust reader (MIT), pinned to a reviewed commit. See ATTRIBUTION.md.
+openskp = { git = "https://github.com/iamahsanmehmood/openskp", rev = "8a61f6ac55562ca4d5eb3e849aee051a14a4d79b" }
+
+[dev-dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

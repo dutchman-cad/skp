@@ -8,7 +8,33 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  # Every commit on main finishes its run, so each has its own group (a shared one keeps only one
+  # waiting run). Elsewhere a newer push cancels the older run.
+  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
+  # Pull requests run the Linux checks. Everything runs on main, and on a pull request that
+  # touches platform code or carries the full-ci label. If this job fails, everything runs.
+  scope:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      full: ${{ steps.scope.outputs.full }}
+      systems: ${{ steps.scope.outputs.systems }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: python3 -m unittest discover -s scripts/tests -p test_ci_scope.py
+      - id: scope
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: python3 scripts/ci-scope.py | tee -a "$GITHUB_OUTPUT"
+
   fmt:
     runs-on: ubuntu-latest
     steps:
@@ -29,10 +55,12 @@ jobs:
       - run: cargo clippy --all-targets -- -D warnings
 
   test:
+    needs: scope
+    if: ${{ !cancelled() }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: ${{ fromJSON(needs.scope.outputs.systems || '["ubuntu-latest","windows-latest","macos-latest"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4

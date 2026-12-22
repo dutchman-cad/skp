@@ -11,9 +11,10 @@ It builds on the native Rust reader of [OpenSKP](https://github.com/iamahsanmehm
 ## Status
 
 Early. `dutchman_skp::read` returns planar faces with their holes, bodies marked closed or open,
-each component once, and every placement with its transform, in millimeters. A damaged file, or one
-that could only be read in part, is refused with a clear error. So is a file without any faces, and
-one that is too large, packed or unpacked.
+each component once, and every placement with its transform, in millimeters. A file that is seen to be damaged,
+or could only be read in part, is refused with a clear error. So is a file without any faces, and
+one that is too large, packed or unpacked. Not all damage can be seen: some leaves a file that reads
+as complete with less in it. `tests/damaged.rs` lists the known cases.
 
 Tags (layers) come with their names, and what is hidden, directly or through its tag, is marked. In
 files from before SketchUp 2021 the name of a face's tag is known only when an edge has the same

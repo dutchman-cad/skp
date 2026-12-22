@@ -20,6 +20,7 @@
 
 mod map;
 mod merge;
+mod records;
 mod rigid;
 mod tags;
 
@@ -115,7 +116,9 @@ pub enum Error {
     TooLarge { bytes: u64, limit: u64 },
     /// The file is packed, and unpacks to more than the caller allows.
     TooLargeUnpacked { bytes: u64, limit: u64 },
-    /// Only part of the file could be read, so opening it would lose geometry.
+    /// Only part of the file could be read, so opening it would lose geometry. `unread` counts
+    /// what is known to be missing: top-level objects that couldn't be read, or else groups that
+    /// the file holds but places nowhere.
     Incomplete { unread: usize },
     /// The file describes more than the caller allows.
     TooComplex { what: &'static str, limit: u64 },
@@ -137,7 +140,7 @@ impl fmt::Display for Error {
             ),
             Error::Incomplete { unread } => write!(
                 f,
-                "only part of the file could be read: {unread} top-level objects are missing"
+                "only part of the file could be read: {unread} objects are missing"
             ),
             Error::TooComplex { what, limit } => {
                 write!(f, "the file has more than {limit} {what}")
@@ -204,26 +207,49 @@ pub fn read(bytes: &[u8], limits: &Limits) -> Result<Document, Error> {
             .map_err(stopped)?;
     let model = parsed.map_err(|e| Error::Unreadable(e.to_string()))?;
     let document = map::document(&model, limits)?;
+    drop(model);
     // OpenSKP can read a damaged file as a model with nothing in it, and says nothing that tells
     // it apart from an empty one.
     if document.parts.iter().all(|part| part.bodies.is_empty()) {
         return Err(Error::Empty);
     }
+    // OpenSKP drops a record that runs past the one that holds it, with everything after it
+    // there, and says nothing.
+    if !std::panic::catch_unwind(|| records_fit(bytes)).map_err(stopped)? {
+        return Err(Error::Unreadable(
+            "a record in the model runs past the one that holds it".into(),
+        ));
+    }
     Ok(document)
 }
 
-/// The sizes the ZIP container states for its entries, added up, or 0 without a container. OpenSKP
-/// never unpacks an entry past its stated size. This finds and lists the container as OpenSKP
-/// does, with its own ZIP reader.
-fn unpacked_bytes(bytes: &[u8]) -> u64 {
+/// The ZIP container of a packed file, found and read as OpenSKP does, with its own ZIP reader.
+fn container(bytes: &[u8]) -> Option<openskp::zip::ZipArchive<'_>> {
     let start = bytes
         .windows(4)
         .take(4096)
-        .position(|window| window == b"PK\x03\x04");
-    let Some(container) = start.and_then(|start| bytes.get(start..)) else {
-        return 0;
+        .position(|window| window == b"PK\x03\x04")?;
+    openskp::zip::ZipArchive::new(bytes.get(start..)?).ok()
+}
+
+/// Whether the records of a packed file's model fill one another exactly. True for a file that
+/// has no such model.
+fn records_fit(bytes: &[u8]) -> bool {
+    let Some(zip) = container(bytes) else {
+        return true;
     };
-    let Ok(zip) = openskp::zip::ZipArchive::new(container) else {
+    let model = zip.locate(b"model.dat");
+    let Some(model) = model.and_then(|index| zip.extract(index).ok()) else {
+        return true;
+    };
+    // Past 4 GiB the lengths wrap around, which this does not follow.
+    u32::try_from(model.len()).is_err() || records::fit(&model)
+}
+
+/// The sizes the ZIP container states for its entries, added up, or 0 without a container. OpenSKP
+/// never unpacks an entry past its stated size.
+fn unpacked_bytes(bytes: &[u8]) -> u64 {
+    let Some(zip) = container(bytes) else {
         return 0;
     };
     let mut total = 0u64;

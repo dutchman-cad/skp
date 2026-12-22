@@ -1,7 +1,7 @@
 //! Maps the parsed file into a [`Document`]: inches to millimeters, loops to points, component
 //! definitions to parts, and placements to instances.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use openskp::{CoEdge, Definition, EntityId, SkpModel};
 
@@ -31,6 +31,10 @@ pub(crate) fn document(model: &SkpModel, limits: &Limits) -> Result<Document, Er
             unread: model.unread_root_entities,
         });
     }
+    let unplaced = unplaced_groups(model);
+    if unplaced > 0 {
+        return Err(Error::Incomplete { unread: unplaced });
+    }
     let mut doc = Document::default();
     let tags = Tags::new(model);
     let look = Look { model, tags: &tags };
@@ -43,6 +47,22 @@ pub(crate) fn document(model: &SkpModel, limits: &Limits) -> Result<Document, Er
     place(&look, limits, &mut budget, &mut doc)?;
     doc.unnamed_tags = budget.unnamed_tags;
     Ok(doc)
+}
+
+/// How many groups nothing places. A group's definition is there only for its placement, so the
+/// placement of such a group was lost on the way here. An old file whose count of top-level
+/// objects is too low reads like that.
+fn unplaced_groups(model: &SkpModel) -> usize {
+    let definitions = std::iter::once(model.root()).chain(model.definitions.values());
+    let placed: HashSet<EntityId> = definitions
+        .flat_map(|definition| &definition.instances)
+        .filter_map(|placement| placement.ref_idx)
+        .collect();
+    model
+        .definitions
+        .values()
+        .filter(|group| group.is_group && !group.is_image && !placed.contains(&group.id))
+        .count()
 }
 
 /// One placement still to visit.
@@ -1153,6 +1173,21 @@ mod tests {
         assert_eq!(
             document(&model, &Limits::default()),
             Err(Error::Incomplete { unread: 2 })
+        );
+    }
+
+    #[test]
+    fn a_group_that_is_placed_nowhere_is_refused() {
+        let mut model = chain(2, 1, None);
+        let group = Definition {
+            id: 90,
+            is_group: true,
+            ..Definition::default()
+        };
+        model.definitions.insert(90, group);
+        assert_eq!(
+            document(&model, &Limits::default()),
+            Err(Error::Incomplete { unread: 1 })
         );
     }
 

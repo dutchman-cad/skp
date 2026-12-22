@@ -1,0 +1,35 @@
+//! Whether the records of a packed file's model fit in one another.
+//!
+//! A record is a two-byte tag, a four-byte length, and that many bytes, which for some tags are
+//! records again. OpenSKP stops at the first record that runs past the one holding it, and keeps
+//! what it read, so a damaged length hides every record after it.
+
+/// The tags of the records that hold records: OpenSKP's list (`is_container` in its
+/// `internal/bytes.rs`, see ATTRIBUTION.md) without 8D3C, which holds a name.
+const HOLDERS: [u16; 40] = [
+    0xF401, 0xF701, 0xD430, 0xD530, 0xC832, 0x7C15, 0x8813, 0x8913, 0x8A13, 0x8B13, 0x8C13, 0x8D13,
+    0x4C1D, 0x6419, 0xF901, 0x7017, 0x7117, 0xD007, 0xC409, 0x9411, 0x9511, 0x0F01, 0x384A, 0xB80B,
+    0x9713, 0x2C4C, 0xAC0D, 0xAE0D, 0xF601, 0xF801, 0x983A, 0x993A, 0x8C3C, 0x9013, 0x401F, 0x9113,
+    0x9213, 0x6942, 0x6C42, 0x6842,
+];
+
+/// Whether every record ends where the next one starts, or where the one holding it ends.
+pub(crate) fn fit(model: &[u8]) -> bool {
+    let mut open = vec![model];
+    while let Some(mut rest) = open.pop() {
+        while !rest.is_empty() {
+            let Some((&[a, b, c, d, e, f], after)) = rest.split_first_chunk::<6>() else {
+                return false;
+            };
+            let length = u32::from_le_bytes([c, d, e, f]) as usize;
+            let Some((inside, next)) = after.split_at_checked(length) else {
+                return false;
+            };
+            if HOLDERS.contains(&u16::from_be_bytes([a, b])) {
+                open.push(inside);
+            }
+            rest = next;
+        }
+    }
+    true
+}

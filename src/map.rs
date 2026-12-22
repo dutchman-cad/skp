@@ -13,6 +13,9 @@ const MM_PER_INCH: f64 = 25.4;
 /// The volume of a shell, beside its area times its size, below which it is flat.
 const FLAT: f64 = 1e-9;
 
+/// Bounds the search for the body around each cavity. Real files stay far below it.
+const MOST_CAVITY_WORK: usize = 200_000_000;
+
 const IDENTITY: [f64; 16] = [
     1.0, 0.0, 0.0, 0.0, //
     0.0, 1.0, 0.0, 0.0, //
@@ -202,7 +205,7 @@ fn part(definition: &Definition, name: &str) -> Result<Part, Error> {
         .collect::<Result<Vec<_>, _>>()?;
     Ok(Part {
         name: name.to_owned(),
-        bodies: bodies(faces),
+        bodies: bodies(faces)?,
     })
 }
 
@@ -304,7 +307,7 @@ fn boundary(definition: &Definition, edges: &[CoEdge]) -> Result<Boundary, Error
 
 /// Splits faces into the pieces that hang together through shared edges, in the order of each
 /// piece's first face, and turns the faces of a closed piece outward.
-fn bodies(faces: Vec<Bounded>) -> Vec<Body> {
+fn bodies(faces: Vec<Bounded>) -> Result<Vec<Body>, Error> {
     let mut uses: BTreeMap<EntityId, Vec<(usize, bool)>> = BTreeMap::new();
     for (index, face) in faces.iter().enumerate() {
         for &(edge, forward) in &face.edges {
@@ -344,7 +347,7 @@ fn bodies(faces: Vec<Bounded>) -> Vec<Body> {
         }
     }
     let mut taken: Vec<Option<Bounded>> = faces.into_iter().map(Some).collect();
-    let mut out = Vec::with_capacity(pieces.len());
+    let mut shells = Vec::with_capacity(pieces.len());
     for (first, members) in pieces {
         let edges_pair_up = closed.get(&first).copied().unwrap_or(false);
         let turned = edges_pair_up.then(|| turns(first, &neighbors)).flatten();
@@ -352,15 +355,111 @@ fn bodies(faces: Vec<Bounded>) -> Vec<Body> {
             .iter()
             .filter_map(|&index| taken.get_mut(index).and_then(Option::take))
             .collect();
-        let closed = turned.is_some_and(|turned| close(&mut piece, &members, &turned));
-        out.push(Body {
-            faces: piece.into_iter().map(|bounded| bounded.face).collect(),
+        let closed = turned.and_then(|turned| close(&mut piece, &members, &turned));
+        shells.push(Shell {
+            faces: piece,
             closed,
-            layer: None,
-            hidden: false,
         });
     }
-    out
+    let holders = holders(&shells)?;
+    let mut cavities: BTreeMap<usize, Vec<Vec<Face>>> = BTreeMap::new();
+    for (shell, holder) in shells.iter_mut().zip(&holders) {
+        if let Some(holder) = *holder {
+            let faces = std::mem::take(&mut shell.faces).into_iter();
+            let inward = faces.map(|mut bounded| {
+                bounded.flip();
+                bounded.face
+            });
+            cavities.entry(holder).or_default().push(inward.collect());
+        }
+    }
+    let kept = shells.into_iter().enumerate().zip(&holders);
+    let kept = kept.filter(|(_, holder)| holder.is_none());
+    Ok(kept
+        .map(|((index, shell), _)| Body {
+            faces: shell.faces.into_iter().map(|b| b.face).collect(),
+            cavities: cavities.remove(&index).unwrap_or_default(),
+            closed: shell.closed.is_some(),
+            layer: None,
+            hidden: false,
+        })
+        .collect())
+}
+
+struct Shell {
+    faces: Vec<Bounded>,
+    closed: Option<Closed>,
+}
+
+struct Closed {
+    volume: f64,
+    /// The file has most of its area facing the inside.
+    inward: bool,
+    low: Point,
+    high: Point,
+}
+
+/// For each shell that is a cavity, the body it is in: the smallest one around it. In the file a
+/// cavity's faces look into it, away from the material. A shell that looks outward is a separate
+/// body, wherever it is.
+fn holders(shells: &[Shell]) -> Result<Vec<Option<usize>>, Error> {
+    let mut work = 0_usize;
+    let mut out = Vec::with_capacity(shells.len());
+    let solids: Vec<_> = shells
+        .iter()
+        .enumerate()
+        .filter_map(|(index, shell)| Some((index, shell, shell.closed.as_ref()?)))
+        .filter(|(_, _, closed)| !closed.inward)
+        .collect();
+    for shell in shells {
+        let inward = shell.closed.as_ref().filter(|closed| closed.inward);
+        let corner = shell.faces.first().and_then(|b| b.face.outer.first());
+        let Some((inner, &corner)) = inward.zip(corner) else {
+            out.push(None);
+            continue;
+        };
+        let mut best: Option<(f64, usize)> = None;
+        work += solids.len();
+        for &(index, solid, closed) in &solids {
+            let around = closed.low.iter().zip(&inner.low).all(|(a, b)| a <= b)
+                && closed.high.iter().zip(&inner.high).all(|(a, b)| a >= b);
+            if !around || best.is_some_and(|(volume, _)| volume <= closed.volume) {
+                continue;
+            }
+            work += solid.faces.iter().map(|b| b.edges.len()).sum::<usize>();
+            if work > MOST_CAVITY_WORK {
+                return Err(Error::TooComplex {
+                    what: "steps to match cavities to bodies",
+                    limit: MOST_CAVITY_WORK as u64,
+                });
+            }
+            if holds(solid, corner) {
+                best = Some((closed.volume, index));
+            }
+        }
+        out.push(best.map(|(_, index)| index));
+    }
+    Ok(out)
+}
+
+/// Whether a point is inside an outward shell: its faces then cover the whole view around it.
+fn holds(shell: &Shell, at: Point) -> bool {
+    let mut covered = 0.0;
+    for points in shell.faces.iter().flat_map(Bounded::loops) {
+        let Some(&base) = points.first() else {
+            continue;
+        };
+        let a = minus(base, at);
+        for pair in points.windows(2) {
+            let &[b, c] = pair else { continue };
+            let (b, c) = (minus(b, at), minus(c, at));
+            let (la, lb, lc) = (length(a), length(b), length(c));
+            let across = dot(a, cross(b, c));
+            let along = la * lb * lc + dot(a, b) * lc + dot(b, c) * la + dot(c, a) * lb;
+            covered += 2.0 * across.atan2(along);
+        }
+    }
+    covered > 2.0 * std::f64::consts::PI
 }
 
 /// Which faces of a piece to flip so that all face the same side of the shell, or nothing for a
@@ -384,12 +483,14 @@ fn turns(first: usize, neighbors: &[Vec<(usize, bool)>]) -> Option<HashMap<usize
     Some(turned)
 }
 
-/// Turns the faces outward and says whether they enclose a volume. A flat shell is left as it was.
-fn close(piece: &mut [Bounded], members: &[usize], turned: &HashMap<usize, bool>) -> bool {
+/// Turns the faces outward and measures the volume they enclose. A flat shell is left as it was.
+fn close(
+    piece: &mut [Bounded],
+    members: &[usize],
+    turned: &HashMap<usize, bool>,
+) -> Option<Closed> {
     let flips = |index: &usize| turned.get(index).copied().unwrap_or(false);
-    let Some(&base) = piece.first().and_then(|bounded| bounded.face.outer.first()) else {
-        return false;
-    };
+    let base = *piece.first()?.face.outer.first()?;
     let (mut volume, mut size) = (0.0, 0.0);
     for (bounded, index) in piece.iter().zip(members) {
         let sign = if flips(index) { -1.0 } else { 1.0 };
@@ -404,14 +505,30 @@ fn close(piece: &mut [Bounded], members: &[usize], turned: &HashMap<usize, bool>
         }
     }
     if !volume.is_finite() || volume.abs() <= size * FLAT {
-        return false;
+        return None;
     }
+    let mut outward = 0.0;
+    let (mut low, mut high) = (base, base);
     for (bounded, index) in piece.iter_mut().zip(members) {
-        if flips(index) != (volume < 0.0) {
+        let flip = flips(index) != (volume < 0.0);
+        let area = length(area_vector(&bounded.face.outer));
+        outward += if flip { -area } else { area };
+        if flip {
             bounded.flip();
         }
+        for point in &bounded.face.outer {
+            for ((low, high), value) in low.iter_mut().zip(&mut high).zip(point) {
+                *low = low.min(*value);
+                *high = high.max(*value);
+            }
+        }
     }
-    true
+    Some(Closed {
+        volume: volume.abs(),
+        inward: outward < 0.0,
+        low,
+        high,
+    })
 }
 
 /// The area of a loop along the normal it winds counterclockwise about.
@@ -422,8 +539,7 @@ fn area_vector(points: &[Point]) -> Point {
     let mut sum = [0.0; 3];
     for pair in points.windows(2) {
         if let &[a, b] = pair {
-            let ([ax, ay, az], [bx, by, bz]) = (minus(a, base), minus(b, base));
-            let cross = [ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx];
+            let cross = cross(minus(a, base), minus(b, base));
             for (total, value) in sum.iter_mut().zip(cross) {
                 *total += value / 2.0;
             }
@@ -434,6 +550,10 @@ fn area_vector(points: &[Point]) -> Point {
 
 fn minus([a, b, c]: Point, [x, y, z]: Point) -> Point {
     [a - x, b - y, c - z]
+}
+
+fn cross([a, b, c]: Point, [x, y, z]: Point) -> Point {
+    [b * z - c * y, c * x - a * z, a * y - b * x]
 }
 
 fn dot([a, b, c]: Point, [x, y, z]: Point) -> f64 {
@@ -619,6 +739,86 @@ mod tests {
             assert_eq!(summary(&bodies), [(6, true)]);
             assert!((volume(&bodies[0]) - 6.0).abs() < 1e-6, "{flipped}");
         }
+    }
+
+    /// Boxes in one group, each with whether its faces look inward.
+    fn nested(boxes: &[(Point, Point, bool)]) -> Vec<Body> {
+        let (mut points, mut faces) = (Vec::new(), Vec::new());
+        for &(from, to, inward) in boxes {
+            let mut own = box_faces(points.len());
+            if inward {
+                own.iter_mut().for_each(|face| face[0].reverse());
+            }
+            faces.extend(own);
+            points.extend(corners(from, to));
+        }
+        mapped(&shape(&points, &faces))
+    }
+
+    fn cavities(bodies: &[Body]) -> Vec<usize> {
+        bodies.iter().map(|body| body.cavities.len()).collect()
+    }
+
+    #[test]
+    fn a_sealed_cavity_stays_in_its_body_and_keeps_facing_inward() {
+        // The cavity comes first in the file, and a second box is around neither.
+        let cavity = ([4.0; 3], [6.0; 3], true);
+        let around = ([0.0; 3], [10.0; 3], false);
+        let bodies = nested(&[cavity, around, ([20.0; 3], [40.0; 3], false)]);
+        assert_eq!(summary(&bodies), [(6, true), (6, true)]);
+        assert_eq!(cavities(&bodies), [1, 0]);
+        let inner = Body {
+            faces: bodies[0].cavities[0].clone(),
+            ..bodies[1].clone()
+        };
+        assert!((volume(&inner) + 8.0).abs() < 1e-6);
+        assert!((volume(&bodies[0]) - 1000.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_solid_inside_a_solid_stays_its_own_body() {
+        let bodies = nested(&[([0.0; 3], [10.0; 3], false), ([4.0; 3], [6.0; 3], false)]);
+        assert_eq!(cavities(&bodies), [0, 0]);
+    }
+
+    #[test]
+    fn a_cavity_belongs_to_the_smallest_body_around_it() {
+        let bodies = nested(&[
+            ([0.0; 3], [20.0; 3], false),
+            ([1.0; 3], [19.0; 3], true),
+            ([4.0; 3], [12.0; 3], false),
+            ([6.0; 3], [8.0; 3], true),
+        ]);
+        assert_eq!(cavities(&bodies), [1, 1]);
+        assert!((volume(&bodies[0]) - 8000.0).abs() < 1e-6);
+        assert!((volume(&bodies[1]) - 512.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn an_inward_shell_in_the_notch_of_a_body_is_a_solid() {
+        // An L-shaped body whose outline box is around the other shell, but not its material.
+        let outline = [
+            [0., 0.],
+            [10., 0.],
+            [10., 3.],
+            [3., 3.],
+            [3., 10.],
+            [0., 10.],
+        ];
+        let mut points: Vec<Point> = Vec::new();
+        for z in [0.0, 10.0] {
+            points.extend(outline.map(|[x, y]| [x, y, z]));
+        }
+        let mut faces = vec![vec![(0..6).rev().collect()], vec![(6..12).collect()]];
+        faces.extend((0..6).map(|i| vec![vec![i, (i + 1) % 6, (i + 1) % 6 + 6, i + 6]]));
+        let mut inner = box_faces(12);
+        inner.iter_mut().for_each(|face| face[0].reverse());
+        faces.extend(inner);
+        points.extend(corners([5.0; 3], [7.0; 3]));
+        let bodies = mapped(&shape(&points, &faces));
+        assert_eq!(summary(&bodies), [(8, true), (6, true)]);
+        assert_eq!(cavities(&bodies), [0, 0]);
+        assert!((volume(&bodies[1]) - 8.0).abs() < 1e-6);
     }
 
     #[test]

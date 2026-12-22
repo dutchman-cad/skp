@@ -37,7 +37,7 @@ fn placed_points(doc: &dutchman_skp::Document) -> Vec<[f64; 3]> {
         doc.parts[part]
             .bodies
             .iter()
-            .flat_map(|b| b.faces.iter())
+            .flat_map(|b| b.all_faces())
             .flat_map(|f| f.outer.iter().chain(f.holes.iter().flatten()))
             .copied()
             .collect::<Vec<_>>()
@@ -90,7 +90,7 @@ fn every_fixture_matches_its_expected_file() {
             .parts
             .iter()
             .flat_map(|p| p.bodies.iter())
-            .map(|b| b.faces.len())
+            .map(|b| b.all_faces().count())
             .sum();
         assert_eq!(faces, expected.faces, "{name}: face count");
         let closed: Vec<bool> = doc

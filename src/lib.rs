@@ -41,6 +41,8 @@ pub struct Face {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Body {
     pub faces: Vec<Face>,
+    /// Sealed hollows inside a closed body, each a closed shell whose faces look into the hollow.
+    pub cavities: Vec<Vec<Face>>,
     /// True when the faces close into a watertight shell. An open body stays a surface body;
     /// holes are never patched to force a solid. The outer loops of a closed body run
     /// counterclockwise seen from outside.
@@ -49,6 +51,13 @@ pub struct Body {
     pub layer: Option<String>,
     /// Hidden in SketchUp, directly or through its tag.
     pub hidden: bool,
+}
+
+impl Body {
+    /// Every face, those of the cavities included.
+    pub fn all_faces(&self) -> impl Iterator<Item = &Face> {
+        self.faces.iter().chain(self.cavities.iter().flatten())
+    }
 }
 
 /// A component definition (or a group's own geometry). Every instance of it shares this one copy.

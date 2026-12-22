@@ -55,9 +55,9 @@ fn measure(doc: &Document) -> (usize, usize, usize, [f64; 3]) {
     let (mut low, mut high) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
     for (part, m) in root.into_iter().chain(placed) {
         for body in &doc.parts[part].bodies {
-            faces += body.faces.len();
+            faces += body.all_faces().count();
             *if body.closed { &mut closed } else { &mut open } += 1;
-            for p in body.faces.iter().flat_map(|face| &face.outer) {
+            for p in body.all_faces().flat_map(|face| &face.outer) {
                 for axis in 0..3 {
                     let at =
                         m[axis] * p[0] + m[axis + 4] * p[1] + m[axis + 8] * p[2] + m[axis + 12];

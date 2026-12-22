@@ -96,7 +96,8 @@ fn factor(linear: &Linear) -> Option<(Linear, Linear)> {
 fn scaled(part: &Part, rest: &Linear) -> Part {
     let mut part = part.clone();
     if *rest != IDENTITY {
-        let faces = part.bodies.iter_mut().flat_map(|body| &mut body.faces);
+        let bodies = part.bodies.iter_mut();
+        let faces = bodies.flat_map(|b| b.faces.iter_mut().chain(b.cavities.iter_mut().flatten()));
         for Face { outer, holes, .. } in faces {
             for point in outer.iter_mut().chain(holes.iter_mut().flatten()) {
                 *point = apply(rest, *point);
@@ -174,7 +175,8 @@ mod tests {
             color: None,
         };
         let body = Body {
-            faces: vec![face],
+            faces: vec![face.clone()],
+            cavities: vec![vec![face]],
             closed: false,
             layer: None,
             hidden: false,
@@ -207,7 +209,8 @@ mod tests {
             minus(apply(&linear, point), origin, -1.0)
         };
         let points = doc.instances.iter().map(|instance| {
-            let mut points = doc.parts[instance.part].bodies[0].faces[0].outer.clone();
+            let faces = doc.parts[instance.part].bodies[0].all_faces();
+            let mut points: Vec<_> = faces.flat_map(|face| face.outer.clone()).collect();
             let mut at = Some(instance);
             while let Some(instance) = at {
                 points.iter_mut().for_each(|p| *p = place(instance, *p));

@@ -55,7 +55,10 @@ fn box_group() -> Vec<u8> {
     skp.to_bytes().unwrap()
 }
 
-const FIXTURES: &[(&str, fn() -> Vec<u8>)] = &[("box-group.skp", box_group)];
+/// A file name in `tests/fixtures/` and the function that writes it.
+type Fixture = (&'static str, fn() -> Vec<u8>);
+
+const FIXTURES: &[Fixture] = &[("box-group.skp", box_group)];
 
 #[test]
 fn our_fixtures_are_what_this_code_writes() {

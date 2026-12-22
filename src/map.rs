@@ -48,7 +48,16 @@ fn place(model: &SkpModel, limits: &Limits, doc: &mut Document) -> Result<(), Er
     let mut parts: HashMap<EntityId, usize> = HashMap::new();
     let mut stack = Vec::new();
     let mut name_bytes = 0;
-    push_children(model, model.root(), None, 1, doc, limits, &mut stack)?;
+    let mut visited = 0;
+    push_children(
+        model,
+        model.root(),
+        None,
+        1,
+        limits,
+        &mut visited,
+        &mut stack,
+    )?;
     while let Some(next) = stack.pop() {
         if next.depth > limits.max_depth {
             return Err(Error::TooComplex {
@@ -92,8 +101,8 @@ fn place(model: &SkpModel, limits: &Limits, doc: &mut Document) -> Result<(), Er
             definition,
             Some(placed),
             next.depth + 1,
-            doc,
             limits,
+            &mut visited,
             &mut stack,
         )?;
     }
@@ -105,14 +114,15 @@ fn push_children<'a>(
     definition: &'a Definition,
     parent: Option<usize>,
     depth: usize,
-    doc: &Document,
     limits: &Limits,
+    visited: &mut usize,
     stack: &mut Vec<Pending<'a>>,
 ) -> Result<(), Error> {
     // Counted before they are stored: components nested in components multiply, so a small file
     // can describe more placements than fit in memory.
-    let total = doc.instances.len() + stack.len() + definition.instances.len();
-    if total > limits.max_instances {
+    // Pictures count too, or skipping them could take forever.
+    *visited += definition.instances.len();
+    if *visited > limits.max_instances {
         return Err(Error::TooComplex {
             what: "placed components",
             limit: limits.max_instances as u64,
@@ -571,6 +581,18 @@ mod tests {
     }
 
     #[test]
+    fn a_tilted_flat_shell_is_not_closed_by_rounding() {
+        for step in 1..50 {
+            let (sin, cos) = (f64::from(step) * 0.031).sin_cos();
+            let tilt = |[x, y, _]: Point| [x * cos + 7.3, y + 0.1, x * sin - 5.9];
+            let points: Vec<_> = corners([0.0; 3], [1.7; 3]).into_iter().map(tilt).collect();
+            let faces = [vec![vec![0, 1, 3, 2]], vec![vec![3, 1, 0, 2]]];
+            let bodies = mapped(&shape(&points, &faces));
+            assert_eq!(summary(&bodies), [(2, false)], "{step}");
+        }
+    }
+
+    #[test]
     fn separate_pieces_are_separate_bodies() {
         let mut points = corners([0.0; 3], [1.0; 3]);
         points.extend(corners([5.0; 3], [6.0; 3]));
@@ -770,5 +792,17 @@ mod tests {
         model.definitions.get_mut(&1).unwrap().is_image = true;
         let doc = document(&model, &Limits::default()).unwrap();
         assert_eq!(doc, Document::default());
+    }
+
+    #[test]
+    fn many_copies_of_many_pictures_are_refused() {
+        let mut model = chain(2, 2000, None);
+        let placement = model.root().instances[0].clone();
+        model.root_mut().instances = vec![placement; 2000];
+        model.definitions.get_mut(&2).unwrap().is_image = true;
+        assert!(matches!(
+            document(&model, &Limits::default()),
+            Err(Error::TooComplex { .. })
+        ));
     }
 }

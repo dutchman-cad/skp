@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use crate::{Document, Error, Face, Instance, Part, Point};
+use crate::{Document, Error, Face, Instance, Limits, Part, Point};
 
 type Linear = [[f64; 3]; 3];
 
@@ -16,10 +16,11 @@ impl Document {
     /// The same model with every transform a rotation and a move, possibly mirrored, for programs
     /// that can't place a scaled copy. A part placed at another scale becomes a part of its own
     /// with the scale applied to its points; copies at the same scale still share one part.
-    pub fn with_rigid_placements(&self) -> Result<Document, Error> {
+    pub fn with_rigid_placements(&self, limits: &Limits) -> Result<Document, Error> {
         let mut out = Document::default();
         let mut parts: HashMap<(usize, [i64; 9]), usize> = HashMap::new();
         // What is applied to the geometry of each instance's part, to carry down to its children.
+        let mut copied = 0_usize;
         let mut applied: Vec<Linear> = Vec::with_capacity(self.instances.len());
         if let Some(root) = self.root {
             out.root = Some(0);
@@ -40,6 +41,14 @@ impl Document {
                 Some(&part) => part,
                 None => {
                     let source = self.parts.get(instance.part).ok_or_else(broken)?;
+                    // Each new scale copies the whole part, so many of them could fill memory.
+                    copied = copied.saturating_add(bytes(source));
+                    if copied > limits.max_copied_bytes {
+                        return Err(Error::TooComplex {
+                            what: "bytes of parts copied for their scale",
+                            limit: limits.max_copied_bytes as u64,
+                        });
+                    }
                     out.parts.push(scaled(source, &rest));
                     parts.insert(key, out.parts.len() - 1);
                     out.parts.len() - 1
@@ -54,6 +63,14 @@ impl Document {
         }
         Ok(out)
     }
+}
+
+/// About how much memory a copy of a part takes.
+fn bytes(part: &Part) -> usize {
+    let faces = part.bodies.iter().flat_map(|body| &body.faces);
+    let loops = faces.flat_map(|face| std::iter::once(&face.outer).chain(&face.holes));
+    let points = loops.map(|points| 64 + size_of_val(points.as_slice()));
+    size_of::<Part>() + part.name.len() + points.sum::<usize>()
 }
 
 fn broken() -> Error {
@@ -222,7 +239,7 @@ mod tests {
     }
 
     fn check(doc: &Document) -> Document {
-        let rigid = doc.with_rigid_placements().unwrap();
+        let rigid = doc.with_rigid_placements(&Limits::default()).unwrap();
         for instance in &rigid.instances {
             let (linear, _) = split(&instance.transform);
             let square = multiply(&columns(&linear), &linear);
@@ -281,6 +298,41 @@ mod tests {
     fn a_flattened_component_is_refused() {
         let flat = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 0.0]];
         let doc = document(vec![placed(0, None, flat, [0.0; 3])]);
-        assert!(doc.with_rigid_placements().is_err());
+        assert!(doc.with_rigid_placements(&Limits::default()).is_err());
+    }
+
+    #[test]
+    fn a_big_part_at_many_scales_is_refused() {
+        let mut doc = Document::default();
+        let points = vec![[1.0, 2.0, 3.0]; 1000];
+        let face = Face {
+            outer: points,
+            holes: Vec::new(),
+            color: None,
+        };
+        doc.parts.push(Part {
+            name: "Big".into(),
+            bodies: vec![Body {
+                faces: vec![face],
+                closed: false,
+                layer: None,
+                hidden: false,
+            }],
+        });
+        let limits = Limits {
+            max_copied_bytes: 100_000,
+            ..Limits::default()
+        };
+        let scale = |s: f64| [[s, 0.0, 0.0], [0.0, s, 0.0], [0.0, 0.0, s]];
+        for _ in 0..10 {
+            doc.instances.push(placed(0, None, scale(2.0), [0.0; 3]));
+        }
+        assert!(doc.with_rigid_placements(&limits).is_ok());
+        for step in 3..13 {
+            doc.instances
+                .push(placed(0, None, scale(f64::from(step)), [0.0; 3]));
+        }
+        let refused = doc.with_rigid_placements(&limits);
+        assert!(matches!(refused, Err(Error::TooComplex { .. })));
     }
 }

@@ -1,0 +1,8 @@
+{
+  "parts": 1,
+  "instances": 1,
+  "faces": 5,
+  "bbox": [[0, 0, 0], [60, 35, 20]],
+  "closed": [false],
+  "cavities": [0]
+}

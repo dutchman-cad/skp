@@ -15,7 +15,7 @@ const OFF_PLANE: f64 = 1e-4;
 /// stay apart unless they turn less than 0.0001 radians each.
 const TILT: f64 = 1e-8;
 
-/// How often a face may be compared with a plane, so that a face with very many corners and
+/// How many planes a face may be compared with, so that a face with very many corners and
 /// neighbors can't take forever. It is then left as it is.
 const MOST_TRIES: u8 = 8;
 
@@ -37,7 +37,7 @@ pub(crate) fn coplanar(faces: Vec<Bounded>, closed: bool) -> Vec<Bounded> {
     let mut order: Vec<usize> = (0..faces.len()).collect();
     let size = |index: &usize| areas.get(*index).map_or(0.0, |&area| length(area));
     order.sort_by(|a, b| size(b).total_cmp(&size(a)));
-    let mut tries = vec![0_u8; faces.len()];
+    let mut tries = vec![(0_u8, usize::MAX); faces.len()];
     let mut taken = vec![false; faces.len()];
     let mut joined: HashMap<usize, Bounded> = HashMap::new();
     let mut gone: HashSet<usize> = HashSet::new();
@@ -65,7 +65,7 @@ fn region(
     areas: &[Point],
     uses: &HashMap<EntityId, Vec<usize>>,
     closed: bool,
-    tries: &mut [u8],
+    tries: &mut [(u8, usize)],
     taken: &mut [bool],
 ) -> Option<Vec<usize>> {
     let claim = |taken: &mut [bool], index: usize| {
@@ -100,8 +100,12 @@ fn region(
             if !level || !face.looks_like(look, closed) {
                 continue;
             }
+            // Once for each plane, however many edges lead here.
             match tries.get_mut(next) {
-                Some(tries) if *tries < MOST_TRIES => *tries += 1,
+                Some((tries, last)) if *tries < MOST_TRIES && *last != seed => {
+                    *tries += 1;
+                    *last = seed;
+                }
                 _ => continue,
             }
             let off = |&point: &Point| dot(minus(point, base), normal).abs() > OFF_PLANE;
@@ -312,31 +316,59 @@ mod tests {
     }
 
     #[test]
-    fn an_outline_that_touches_itself_is_left_alone() {
-        // Three of the four squares around the middle, and a triangle that meets it from the
-        // fourth: the outline would pass the middle twice.
-        let mut points = grid(0.0);
-        points.extend([[1.2, 1.8, 0.0], [1.8, 1.2, 0.0], [3.0, 1.0, 0.0]]);
-        let after = coplanar(
-            faces(
-                &points,
-                &[
-                    (LEFT, PLAIN),
-                    (RIGHT, PLAIN),
-                    (&[&[3, 4, 7, 6]], PLAIN),
-                    (&[&[4, 10, 9]], PLAIN),
-                    (&[&[5, 11, 10]], PLAIN),
-                    (&[&[4, 5, 10]], (None, None, None, true)),
-                    (&[&[9, 10, 7]], PLAIN),
-                ],
-            ),
-            true,
-        );
-        let area = total(&after)[2];
-        assert!((area - 4.0).abs() < 1.0, "{area}");
-        for face in &after {
-            let corners: HashSet<_> = face.edges.iter().map(|side| side.from.0).collect();
-            assert_eq!(corners.len(), face.edges.len());
+    fn a_wide_bend_is_seen_by_its_height_when_its_angle_is_tiny() {
+        for (lift, wanted) in [(5e-5, 1), (0.05, 2)] {
+            let wide: Vec<Point> = grid(lift)
+                .iter()
+                .map(|&[x, y, z]| [x * 1000.0, y * 1000.0, z])
+                .collect();
+            let bent = faces(&wide, &[(LEFT, PLAIN), (RIGHT, PLAIN)]);
+            assert_eq!(coplanar(bent, true).len(), wanted, "{lift}");
         }
+    }
+
+    #[test]
+    fn many_edges_to_a_face_off_the_plane_do_not_keep_it_from_its_own() {
+        // A level face, then a narrow and a wide one on the same slight slope. The first two
+        // share nine edges.
+        let slope = |x: f64| x * 5e-5;
+        let mut points: Vec<Point> = (0..10).map(|y| [0.0, f64::from(y), 0.0]).collect();
+        points.extend([[-100.0, 9.0, 0.0], [-100.0, 0.0, 0.0]]);
+        for x in [10.0, 60.0] {
+            points.extend([[x, 0.0, slope(x)], [x, 9.0, slope(x)]]);
+        }
+        let level: Vec<usize> = (0..12).collect();
+        let narrow: Vec<usize> = [12, 13].into_iter().chain((0..10).rev()).collect();
+        let three = faces(
+            &points,
+            &[
+                (&[&level], PLAIN),
+                (&[&narrow], PLAIN),
+                (&[&[12, 14, 15, 13]], PLAIN),
+            ],
+        );
+        assert_eq!(coplanar(three, true).len(), 2);
+    }
+
+    #[test]
+    fn an_outline_that_touches_itself_is_left_alone() {
+        // Four by four squares without two that meet at a corner, so that two openings touch.
+        let points: Vec<Point> = (0..25)
+            .map(|i| [f64::from(i % 5), f64::from(i / 5), 0.0])
+            .collect();
+        let squares = (0..16).map(|i| i / 4 * 5 + i % 4);
+        let squares = squares.map(|a| vec![a, a + 1, a + 6, a + 5]);
+        let squares: Vec<Vec<usize>> = squares.collect();
+        let count = |without: &[usize]| {
+            let kept = squares.iter().enumerate();
+            let kept = kept.filter(|(index, _)| !without.contains(index));
+            let loops: Vec<[&[usize]; 1]> = kept.map(|(_, square)| [square.as_slice()]).collect();
+            let loops: Vec<_> = loops.iter().map(|l| (l.as_slice(), PLAIN)).collect();
+            let after = coplanar(faces(&points, &loops), true);
+            assert_eq!(total(&after), [0.0, 0.0, (16 - without.len()) as f64]);
+            after.len()
+        };
+        assert_eq!(count(&[5]), 1);
+        assert_eq!(count(&[5, 10]), 14);
     }
 }

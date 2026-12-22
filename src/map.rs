@@ -551,15 +551,21 @@ fn busy(work: usize) -> Result<(), Error> {
     Ok(())
 }
 
-/// Whether an outward shell is around another one. The first corner that isn't on the outward
-/// shell itself decides, as a cavity may touch the outside with some of its corners.
+/// Whether an outward shell is around another one. The first corner, or else the first middle of
+/// an edge, that isn't on the outward shell itself decides, as a cavity may touch the outside.
 fn holds(solid: &Shell, inner: &Shell, work: &mut usize) -> Result<bool, Error> {
     const CLEAR: f64 = 1e-6;
     let cost = solid.faces.iter().map(|b| b.edges.len()).sum::<usize>();
-    for &corner in inner.faces.iter().flat_map(|b| &b.face.outer) {
+    let sides = || inner.faces.iter().flat_map(|b| &b.edges);
+    let corners = sides().map(|side| side.from.1);
+    let middles = sides().map(|side| {
+        let ([a, b, c], [x, y, z]) = (side.from.1, side.to.1);
+        [(a + x) / 2.0, (b + y) / 2.0, (c + z) / 2.0]
+    });
+    for point in corners.chain(middles) {
         *work += cost;
         busy(*work)?;
-        let covered = covered(solid, corner);
+        let covered = covered(solid, point);
         if covered.abs() < CLEAR {
             return Ok(false);
         }
@@ -931,6 +937,32 @@ mod tests {
         assert_eq!(summary(&bodies), [(6, true)]);
         assert_eq!(cavities(&bodies), [1]);
         assert_eq!(bodies[0].cavities[0].len(), 4);
+    }
+
+    #[test]
+    fn a_cavity_may_touch_the_outside_with_every_corner() {
+        let mut points = corners([0.0; 3], [10.0; 3]);
+        for axis in 0..3 {
+            for end in [0.0, 10.0] {
+                let mut point = [5.0; 3];
+                point[axis] = end;
+                points.push(point);
+            }
+        }
+        let mut faces = box_faces(0);
+        for (x, y, z) in (0..8).map(|i| (8 + (i & 1), 10 + (i >> 1 & 1), 12 + (i >> 2))) {
+            // Looking inward: each step to the far side of an axis turns the triangle over.
+            let outward = (x + y + z) % 2 == 1;
+            let around = if outward {
+                vec![x, z, y]
+            } else {
+                vec![x, y, z]
+            };
+            faces.push(vec![around]);
+        }
+        let bodies = mapped(&shape(&points, &faces));
+        assert_eq!(summary(&bodies), [(6, true)]);
+        assert_eq!(cavities(&bodies), [1]);
     }
 
     #[test]

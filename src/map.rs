@@ -32,13 +32,14 @@ pub(crate) fn document(model: &SkpModel, limits: &Limits) -> Result<Document, Er
     }
     let mut doc = Document::default();
     let tags = Tags::new(model);
+    let look = Look { model, tags: &tags };
     let mut budget = Budget::new(limits);
     if !model.root().faces.is_empty() {
         doc.root = Some(0);
         doc.parts
-            .push(part(model.root(), "Model", &tags, &mut budget)?);
+            .push(part(model.root(), "Model", &look, &mut budget)?);
     }
-    place(model, limits, &tags, &mut budget, &mut doc)?;
+    place(&look, limits, &mut budget, &mut doc)?;
     doc.unnamed_tags = budget.unnamed_tags;
     Ok(doc)
 }
@@ -53,12 +54,12 @@ struct Pending<'a> {
 /// Walks the placements from the model root, parents before children and in file order, adding a
 /// part the first time a definition is placed.
 fn place(
-    model: &SkpModel,
+    look: &Look,
     limits: &Limits,
-    tags: &Tags,
     budget: &mut Budget,
     doc: &mut Document,
 ) -> Result<(), Error> {
+    let Look { model, tags } = *look;
     let mut parts: HashMap<EntityId, usize> = HashMap::new();
     let mut stack = Vec::new();
     let mut visited = 0;
@@ -86,7 +87,7 @@ fn place(
             Some(&index) => index,
             None => {
                 doc.parts
-                    .push(part(definition, &definition.name, tags, budget)?);
+                    .push(part(definition, &definition.name, look, budget)?);
                 parts.insert(definition.id, doc.parts.len() - 1);
                 doc.parts.len() - 1
             }
@@ -103,6 +104,7 @@ fn place(
             transform: transform(&next.placement.matrix)?,
             layer: budget.keep(tags.name(tag))?,
             hidden: next.placement.hidden || tags.hidden(tag),
+            color: look.paint(next.placement.material_id),
         });
         push_children(
             model,
@@ -203,20 +205,39 @@ fn transform(matrix: &[f64]) -> Result<[f64; 16], Error> {
     }
 }
 
+/// What faces and placements look up in the model by number: their tag and their paint.
+struct Look<'a> {
+    model: &'a SkpModel,
+    tags: &'a Tags,
+}
+
+impl Look<'_> {
+    /// The color of a material. Its opacity is kept apart from the color in the file, and the
+    /// color's own fourth value means nothing to SketchUp.
+    fn paint(&self, material: Option<EntityId>) -> Option<Paint> {
+        let material = self.model.material_by_id(material?)?;
+        let [red, green, blue, _] = material.color;
+        let opacity = (material.transparency.clamp(0.0, 1.0) * 255.0).round() as u8;
+        Some([red, green, blue, opacity])
+    }
+}
+
+type Paint = [u8; 4];
+
 fn part(
     definition: &Definition,
     name: &str,
-    tags: &Tags,
+    look: &Look,
     budget: &mut Budget,
 ) -> Result<Part, Error> {
     let faces = definition.faces.values();
-    budget.unnamed_tags += faces.clone().filter(|face| tags.unnamed(face)).count();
+    budget.unnamed_tags += faces.clone().filter(|face| look.tags.unnamed(face)).count();
     let faces = faces
-        .map(|face| Bounded::new(definition, face, tags))
+        .map(|face| Bounded::new(definition, face, look))
         .collect::<Result<Vec<_>, _>>()?;
     Ok(Part {
         name: name.to_owned(),
-        bodies: bodies(faces, tags, budget)?,
+        bodies: bodies(faces, look.tags, budget)?,
     })
 }
 
@@ -226,10 +247,12 @@ struct Bounded {
     edges: Vec<(EntityId, bool)>,
     tag: Option<usize>,
     hidden: bool,
+    front: Option<Paint>,
+    back: Option<Paint>,
 }
 
 impl Bounded {
-    fn new(definition: &Definition, face: &openskp::Face, tags: &Tags) -> Result<Self, Error> {
+    fn new(definition: &Definition, face: &openskp::Face, look: &Look) -> Result<Self, Error> {
         let mut loops = face.loops.iter().map(|edges| boundary(definition, edges));
         let (outer, mut edges) = loops
             .next()
@@ -245,8 +268,10 @@ impl Bounded {
             holes.push(points);
             edges.append(&mut around);
         }
-        let tag = tags.of_face(face);
-        let hidden = face.hidden || tags.hidden(tag);
+        let tag = look.tags.of_face(face);
+        let hidden = face.hidden || look.tags.hidden(tag);
+        let (front, back) = (face.material_id, face.back_material_id);
+        let (front, back) = (look.paint(front), look.paint(back));
         let color = None;
         let face = Face {
             outer,
@@ -258,13 +283,26 @@ impl Bounded {
             edges,
             tag,
             hidden,
+            front,
+            back,
         })
+    }
+
+    /// The face with the paint of the side that shows. In a closed body that is its front, which
+    /// looks out by now. Both sides of an open face show, and the front counts first.
+    fn painted(self, closed: bool) -> Face {
+        let back = self.back.filter(|_| !closed);
+        Face {
+            color: self.front.or(back),
+            ..self.face
+        }
     }
 
     fn flip(&mut self) {
         self.face.outer.reverse();
         self.face.holes.iter_mut().for_each(|hole| hole.reverse());
         reverse(&mut self.edges);
+        std::mem::swap(&mut self.front, &mut self.back);
     }
 
     fn loops(&self) -> impl Iterator<Item = &Vec<Point>> {
@@ -388,7 +426,7 @@ fn bodies(faces: Vec<Bounded>, tags: &Tags, budget: &mut Budget) -> Result<Vec<B
             let faces = std::mem::take(&mut shell.faces).into_iter();
             let inward = faces.map(|mut bounded| {
                 bounded.flip();
-                bounded.face
+                bounded.painted(true)
             });
             cavities.entry(holder).or_default().push(inward.collect());
         }
@@ -398,14 +436,15 @@ fn bodies(faces: Vec<Bounded>, tags: &Tags, budget: &mut Budget) -> Result<Vec<B
         if holder.is_some() {
             continue;
         }
+        let closed = shell.closed.is_some();
         let tag = shell.faces.first().and_then(|bounded| bounded.tag);
         let shared = shell.faces.iter().all(|bounded| bounded.tag == tag);
         out.push(Body {
             layer: budget.keep(tags.name(tag.filter(|_| shared)))?,
             hidden: shell.faces.iter().all(|bounded| bounded.hidden),
-            faces: shell.faces.into_iter().map(|b| b.face).collect(),
+            faces: shell.faces.into_iter().map(|b| b.painted(closed)).collect(),
             cavities: cavities.remove(&index).unwrap_or_default(),
-            closed: shell.closed.is_some(),
+            closed,
         });
     }
     Ok(out)
@@ -697,8 +736,10 @@ mod tests {
     }
 
     fn untagged(definition: &Definition) -> Result<Part, Error> {
-        let tags = Tags::new(&SkpModel::default());
-        part(definition, "", &tags, &mut Budget::new(&Limits::default()))
+        let model = &SkpModel::default();
+        let tags = &Tags::new(model);
+        let look = Look { model, tags };
+        part(definition, "", &look, &mut Budget::new(&Limits::default()))
     }
 
     fn mapped(definition: &Definition) -> Vec<Body> {
@@ -880,6 +921,10 @@ mod tests {
                         color: None,
                     },
                     edges: Vec::new(),
+                    tag: None,
+                    hidden: false,
+                    front: None,
+                    back: None,
                 }],
                 closed: Some(Closed {
                     volume: 1.0,

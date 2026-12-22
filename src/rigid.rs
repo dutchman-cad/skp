@@ -221,6 +221,7 @@ mod tests {
             transform: join(&linear, origin),
             layer: None,
             hidden: false,
+            color: None,
         }
     }
 

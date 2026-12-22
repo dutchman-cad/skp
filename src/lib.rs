@@ -33,7 +33,9 @@ pub type Point = [f64; 3];
 pub struct Face {
     pub outer: Vec<Point>,
     pub holes: Vec<Vec<Point>>,
-    /// Base color as RGBA, if the face or its instance is painted.
+    /// Base color as RGBA, if the face itself is painted on the side that shows: the outside of a
+    /// closed body, or the front of an open one, then its back. An unpainted face takes the
+    /// [`Instance::color`] it is placed with.
     pub color: Option<[u8; 4]>,
 }
 
@@ -82,6 +84,9 @@ pub struct Instance {
     /// This placement is hidden in SketchUp, directly or through its tag. What is nested in it is
     /// then out of sight too, but is marked only if it is hidden itself.
     pub hidden: bool,
+    /// The paint on this placement, as RGBA. It colors the unpainted faces of its part and of
+    /// everything nested in it, unless a placement nearer to the face is painted too.
+    pub color: Option<[u8; 4]>,
 }
 
 /// What a `.skp` file holds, in millimeters.

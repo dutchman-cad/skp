@@ -19,6 +19,7 @@
 )]
 
 mod map;
+mod rigid;
 
 use std::fmt;
 

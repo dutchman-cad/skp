@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use crate::{Document, Error, Face, Instance, Limits, Part, Point};
+use crate::{Body, Document, Error, Face, Instance, Limits, Part, Point};
 
 type Linear = [[f64; 3]; 3];
 
@@ -68,12 +68,18 @@ impl Document {
     }
 }
 
-/// About how much memory a copy of a part takes.
+/// About how much memory a copy of a part takes, with everything it owns.
 fn bytes(part: &Part) -> usize {
-    let faces = part.bodies.iter().flat_map(|body| body.all_faces());
-    let loops = faces.flat_map(|face| std::iter::once(&face.outer).chain(&face.holes));
-    let points = loops.map(|points| 64 + size_of_val(points.as_slice()));
-    size_of::<Part>() + part.name.len() + points.sum::<usize>()
+    let bodies = part.bodies.iter().map(|body| {
+        let faces = body.all_faces().map(|face| {
+            let loops = std::iter::once(&face.outer).chain(&face.holes);
+            let points = loops.map(|points| 64 + size_of_val(points.as_slice()));
+            size_of::<Face>() + points.sum::<usize>()
+        });
+        let tag = body.layer.as_ref().map_or(0, String::len);
+        size_of::<Body>() + tag + faces.sum::<usize>()
+    });
+    size_of::<Part>() + part.name.len() + bodies.sum::<usize>()
 }
 
 fn broken() -> Error {
@@ -182,7 +188,6 @@ fn unit(p: Point, largest: f64) -> Option<Point> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Body;
 
     fn close(a: &[f64], b: &[f64]) -> bool {
         a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-9)
@@ -341,5 +346,25 @@ mod tests {
         }
         let refused = doc.with_rigid_placements(&limits);
         assert!(matches!(refused, Err(Error::TooComplex { .. })));
+    }
+
+    #[test]
+    fn long_tag_names_count_toward_the_copies() {
+        let mut doc = document(Vec::new());
+        for body in &mut doc.parts[0].bodies {
+            body.layer = Some("x".repeat(10_000));
+        }
+        let limits = Limits {
+            max_copied_bytes: 100_000,
+            ..Limits::default()
+        };
+        for step in 2..22 {
+            let s = f64::from(step);
+            let scale = [[s, 0.0, 0.0], [0.0, s, 0.0], [0.0, 0.0, s]];
+            doc.instances.push(placed(0, None, scale, [0.0; 3]));
+        }
+        assert!(doc.with_rigid_placements(&limits).is_err());
+        doc.parts[0].bodies[0].layer = None;
+        assert!(doc.with_rigid_placements(&limits).is_ok());
     }
 }

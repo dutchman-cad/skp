@@ -476,8 +476,7 @@ fn holders(shells: &[Shell], work: &mut usize) -> Result<Vec<Option<usize>>, Err
         .collect();
     for shell in shells {
         let inward = shell.closed.as_ref().filter(|closed| closed.inward);
-        let corner = shell.faces.first().and_then(|b| b.face.outer.first());
-        let Some((inner, &corner)) = inward.zip(corner) else {
+        let Some(inner) = inward else {
             out.push(None);
             continue;
         };
@@ -490,9 +489,7 @@ fn holders(shells: &[Shell], work: &mut usize) -> Result<Vec<Option<usize>>, Err
             if !around || best.is_some_and(|(volume, _)| volume <= closed.volume) {
                 continue;
             }
-            *work += solid.faces.iter().map(|b| b.edges.len()).sum::<usize>();
-            busy(*work)?;
-            if holds(solid, corner) {
+            if holds(solid, shell, work)? {
                 best = Some((closed.volume, index));
             }
         }
@@ -511,10 +508,28 @@ fn busy(work: usize) -> Result<(), Error> {
     Ok(())
 }
 
-/// Whether a point is inside an outward shell: its faces then cover the whole view around it, a
-/// solid angle of 4 pi. From a point on the shell they cover at most 3 pi at a square inner edge,
-/// and from outside none. A point on the shell is not inside.
-fn holds(shell: &Shell, at: Point) -> bool {
+/// Whether an outward shell is around another one. The first corner that isn't on the outward
+/// shell itself decides, as a cavity may touch the outside with some of its corners.
+fn holds(solid: &Shell, inner: &Shell, work: &mut usize) -> Result<bool, Error> {
+    const CLEAR: f64 = 1e-6;
+    let cost = solid.faces.iter().map(|b| b.edges.len()).sum::<usize>();
+    for &corner in inner.faces.iter().flat_map(|b| &b.face.outer) {
+        *work += cost;
+        busy(*work)?;
+        let covered = covered(solid, corner);
+        if covered.abs() < CLEAR {
+            return Ok(false);
+        }
+        if (covered - 4.0 * std::f64::consts::PI).abs() < CLEAR {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The solid angle an outward shell covers around a point: 4 pi from inside, nothing from
+/// outside, and something between the two from a point on the shell.
+fn covered(shell: &Shell, at: Point) -> f64 {
     let mut covered = 0.0;
     for points in shell.faces.iter().flat_map(Bounded::loops) {
         let Some(&base) = points.first() else {
@@ -534,7 +549,7 @@ fn holds(shell: &Shell, at: Point) -> bool {
             covered += 2.0 * across.atan2(along);
         }
     }
-    covered > 3.5 * std::f64::consts::PI
+    covered
 }
 
 /// Which faces of a piece to flip so that all face the same side of the shell, or nothing for a
@@ -855,6 +870,24 @@ mod tests {
         };
         assert!((volume(&inner) + 8.0).abs() < 1e-6);
         assert!((volume(&bodies[0]) - 1000.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_cavity_may_touch_the_outside_with_its_first_corner() {
+        let mut points = corners([0.0; 3], [10.0; 3]);
+        points.extend([
+            [0.0, 5.0, 5.0],
+            [4.0, 4.0, 4.0],
+            [4.0, 7.0, 4.0],
+            [4.0, 5.0, 7.0],
+        ]);
+        let mut faces = box_faces(0);
+        // Looking into the tetrahedron.
+        faces.extend([[8, 9, 10], [8, 10, 11], [8, 11, 9], [9, 11, 10]].map(|f| vec![f.to_vec()]));
+        let bodies = mapped(&shape(&points, &faces));
+        assert_eq!(summary(&bodies), [(6, true)]);
+        assert_eq!(cavities(&bodies), [1]);
+        assert_eq!(bodies[0].cavities[0].len(), 4);
     }
 
     #[test]

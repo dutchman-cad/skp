@@ -120,3 +120,34 @@ fn paint_on_a_group_stays_on_its_placement() {
         assert_eq!(rigid.instances[0].color, wanted);
     }
 }
+
+#[test]
+fn a_cavity_shows_the_paint_on_the_side_that_looks_into_it() {
+    for (front, back, wanted) in [(true, true, RED), (false, true, None)] {
+        let mut skp = create();
+        let red = skp.add_material("Red", [200, 10, 20], None).unwrap();
+        let blue = skp.add_material("Blue", [10, 20, 200], Some(0.5)).unwrap();
+        let mut out = skp.add_group(&GroupOptions::default()).unwrap();
+        for (low, size, cavity) in [(0.0, 10.0, false), (4.0, 2.0, true)] {
+            for corners in &BOX {
+                let mut points =
+                    corners.map(|i| [i & 1, i >> 1 & 1, i >> 2].map(|bit| low + size * bit as f64));
+                if cavity {
+                    points.reverse();
+                }
+                let options = FaceOptions {
+                    material: (cavity && front).then_some(red),
+                    back_material: (cavity && back).then_some(blue),
+                    ..Default::default()
+                };
+                out.add_face(&points, &options).unwrap();
+            }
+        }
+        out.close().unwrap();
+        let doc = dutchman_skp::read(&skp.to_bytes().unwrap(), &Limits::default()).unwrap();
+        let body = &doc.parts[0].bodies[0];
+        assert_eq!((body.faces.len(), body.cavities.len()), (6, 1));
+        assert!(body.cavities[0].iter().all(|face| face.color == wanted));
+        assert!(body.faces.iter().all(|face| face.color.is_none()));
+    }
+}

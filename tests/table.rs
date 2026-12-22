@@ -86,7 +86,7 @@ fn table() {
         let bytes = std::fs::read(path).unwrap();
         let start = Instant::now();
         let read = dutchman_skp::read(&bytes, &Limits::default());
-        let rigid = read.and_then(|doc| Ok((doc.with_rigid_placements()?, doc)));
+        let rigid = read.and_then(|doc| Ok((doc.with_rigid_placements(&Limits::default())?, doc)));
         let ms = start.elapsed().as_millis();
         match rigid {
             Ok((rigid, doc)) => {

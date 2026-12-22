@@ -30,11 +30,12 @@ pub(crate) fn document(model: &SkpModel, limits: &Limits) -> Result<Document, Er
         });
     }
     let mut doc = Document::default();
+    let mut work = 0;
     if !model.root().faces.is_empty() {
         doc.root = Some(0);
-        doc.parts.push(part(model.root(), "Model")?);
+        doc.parts.push(part(model.root(), "Model", &mut work)?);
     }
-    place(model, limits, &mut doc)?;
+    place(model, limits, &mut work, &mut doc)?;
     Ok(doc)
 }
 
@@ -47,7 +48,12 @@ struct Pending<'a> {
 
 /// Walks the placements from the model root, parents before children and in file order, adding a
 /// part the first time a definition is placed.
-fn place(model: &SkpModel, limits: &Limits, doc: &mut Document) -> Result<(), Error> {
+fn place(
+    model: &SkpModel,
+    limits: &Limits,
+    work: &mut usize,
+    doc: &mut Document,
+) -> Result<(), Error> {
     let mut parts: HashMap<EntityId, usize> = HashMap::new();
     let mut stack = Vec::new();
     let mut name_bytes = 0;
@@ -75,7 +81,7 @@ fn place(model: &SkpModel, limits: &Limits, doc: &mut Document) -> Result<(), Er
         let index = match parts.get(&definition.id) {
             Some(&index) => index,
             None => {
-                doc.parts.push(part(definition, &definition.name)?);
+                doc.parts.push(part(definition, &definition.name, work)?);
                 parts.insert(definition.id, doc.parts.len() - 1);
                 doc.parts.len() - 1
             }
@@ -198,14 +204,14 @@ fn transform(matrix: &[f64]) -> Result<[f64; 16], Error> {
     }
 }
 
-fn part(definition: &Definition, name: &str) -> Result<Part, Error> {
+fn part(definition: &Definition, name: &str, work: &mut usize) -> Result<Part, Error> {
     let faces = definition.faces.values();
     let faces = faces
         .map(|face| Bounded::new(definition, face))
         .collect::<Result<Vec<_>, _>>()?;
     Ok(Part {
         name: name.to_owned(),
-        bodies: bodies(faces)?,
+        bodies: bodies(faces, work)?,
     })
 }
 
@@ -307,7 +313,7 @@ fn boundary(definition: &Definition, edges: &[CoEdge]) -> Result<Boundary, Error
 
 /// Splits faces into the pieces that hang together through shared edges, in the order of each
 /// piece's first face, and turns the faces of a closed piece outward.
-fn bodies(faces: Vec<Bounded>) -> Result<Vec<Body>, Error> {
+fn bodies(faces: Vec<Bounded>, work: &mut usize) -> Result<Vec<Body>, Error> {
     let mut uses: BTreeMap<EntityId, Vec<(usize, bool)>> = BTreeMap::new();
     for (index, face) in faces.iter().enumerate() {
         for &(edge, forward) in &face.edges {
@@ -361,7 +367,7 @@ fn bodies(faces: Vec<Bounded>) -> Result<Vec<Body>, Error> {
             closed,
         });
     }
-    let holders = holders(&shells)?;
+    let holders = holders(&shells, work)?;
     let mut cavities: BTreeMap<usize, Vec<Vec<Face>>> = BTreeMap::new();
     for (shell, holder) in shells.iter_mut().zip(&holders) {
         if let Some(holder) = *holder {
@@ -401,9 +407,8 @@ struct Closed {
 
 /// For each shell that is a cavity, the body it is in: the smallest one around it. In the file a
 /// cavity's faces look into it, away from the material. A shell that looks outward is a separate
-/// body, wherever it is.
-fn holders(shells: &[Shell]) -> Result<Vec<Option<usize>>, Error> {
-    let mut work = 0_usize;
+/// body, wherever it is. `work` counts over the whole file.
+fn holders(shells: &[Shell], work: &mut usize) -> Result<Vec<Option<usize>>, Error> {
     let mut out = Vec::with_capacity(shells.len());
     let solids: Vec<_> = shells
         .iter()
@@ -419,20 +424,16 @@ fn holders(shells: &[Shell]) -> Result<Vec<Option<usize>>, Error> {
             continue;
         };
         let mut best: Option<(f64, usize)> = None;
-        work += solids.len();
+        *work += solids.len();
+        busy(*work)?;
         for &(index, solid, closed) in &solids {
             let around = closed.low.iter().zip(&inner.low).all(|(a, b)| a <= b)
                 && closed.high.iter().zip(&inner.high).all(|(a, b)| a >= b);
             if !around || best.is_some_and(|(volume, _)| volume <= closed.volume) {
                 continue;
             }
-            work += solid.faces.iter().map(|b| b.edges.len()).sum::<usize>();
-            if work > MOST_CAVITY_WORK {
-                return Err(Error::TooComplex {
-                    what: "steps to match cavities to bodies",
-                    limit: MOST_CAVITY_WORK as u64,
-                });
-            }
+            *work += solid.faces.iter().map(|b| b.edges.len()).sum::<usize>();
+            busy(*work)?;
             if holds(solid, corner) {
                 best = Some((closed.volume, index));
             }
@@ -442,7 +443,19 @@ fn holders(shells: &[Shell]) -> Result<Vec<Option<usize>>, Error> {
     Ok(out)
 }
 
-/// Whether a point is inside an outward shell: its faces then cover the whole view around it.
+fn busy(work: usize) -> Result<(), Error> {
+    if work > MOST_CAVITY_WORK {
+        return Err(Error::TooComplex {
+            what: "steps to match cavities to bodies",
+            limit: MOST_CAVITY_WORK as u64,
+        });
+    }
+    Ok(())
+}
+
+/// Whether a point is inside an outward shell: its faces then cover the whole view around it, a
+/// solid angle of 4 pi. From a point on the shell they cover at most 3 pi at a square inner edge,
+/// and from outside none. A point on the shell is not inside.
 fn holds(shell: &Shell, at: Point) -> bool {
     let mut covered = 0.0;
     for points in shell.faces.iter().flat_map(Bounded::loops) {
@@ -455,11 +468,15 @@ fn holds(shell: &Shell, at: Point) -> bool {
             let (b, c) = (minus(b, at), minus(c, at));
             let (la, lb, lc) = (length(a), length(b), length(c));
             let across = dot(a, cross(b, c));
+            // Seen edge on, a triangle covers nothing. Rounding would make it half the view.
+            if across.abs() <= FLAT * la * lb * lc {
+                continue;
+            }
             let along = la * lb * lc + dot(a, b) * lc + dot(b, c) * la + dot(c, a) * lb;
             covered += 2.0 * across.atan2(along);
         }
     }
-    covered > 2.0 * std::f64::consts::PI
+    covered > 3.5 * std::f64::consts::PI
 }
 
 /// Which faces of a piece to flip so that all face the same side of the shell, or nothing for a
@@ -661,7 +678,7 @@ mod tests {
     }
 
     fn mapped(definition: &Definition) -> Vec<Body> {
-        part(definition, "").unwrap().bodies
+        part(definition, "", &mut 0).unwrap().bodies
     }
 
     fn summary(bodies: &[Body]) -> Vec<(usize, bool)> {
@@ -796,6 +813,16 @@ mod tests {
 
     #[test]
     fn an_inward_shell_in_the_notch_of_a_body_is_a_solid() {
+        // In mid-air, then standing on the same ground plane as the body.
+        for (from, to) in [([5.0; 3], [7.0; 3]), ([5.0, 5.5, 0.0], [5.4, 5.9, 2.0])] {
+            let bodies = beside_notch(from, to);
+            assert_eq!(summary(&bodies), [(8, true), (6, true)]);
+            assert_eq!(cavities(&bodies), [0, 0]);
+            assert!(volume(&bodies[1]) > 0.1);
+        }
+    }
+
+    fn beside_notch(from: Point, to: Point) -> Vec<Body> {
         // An L-shaped body whose outline box is around the other shell, but not its material.
         let outline = [
             [0., 0.],
@@ -814,11 +841,33 @@ mod tests {
         let mut inner = box_faces(12);
         inner.iter_mut().for_each(|face| face[0].reverse());
         faces.extend(inner);
-        points.extend(corners([5.0; 3], [7.0; 3]));
-        let bodies = mapped(&shape(&points, &faces));
-        assert_eq!(summary(&bodies), [(8, true), (6, true)]);
-        assert_eq!(cavities(&bodies), [0, 0]);
-        assert!((volume(&bodies[1]) - 8.0).abs() < 1e-6);
+        points.extend(corners(from, to));
+        mapped(&shape(&points, &faces))
+    }
+
+    #[test]
+    fn cavity_work_is_limited_even_when_nothing_is_around_anything() {
+        let shells: Vec<Shell> = (0..2000)
+            .map(|index| Shell {
+                faces: vec![Bounded {
+                    face: Face {
+                        outer: vec![[0.0; 3]; 3],
+                        holes: Vec::new(),
+                        color: None,
+                    },
+                    edges: Vec::new(),
+                }],
+                closed: Some(Closed {
+                    volume: 1.0,
+                    inward: index % 2 == 0,
+                    low: [f64::from(index); 3],
+                    high: [f64::from(index) + 0.5; 3],
+                }),
+            })
+            .collect();
+        assert!(holders(&shells, &mut 0).is_ok());
+        let mut nearly = MOST_CAVITY_WORK - 500_000;
+        assert!(holders(&shells, &mut nearly).is_err());
     }
 
     #[test]
@@ -934,11 +983,11 @@ mod tests {
     fn a_broken_boundary_is_refused() {
         let points = corners([0.0; 3], [1.0; 3]);
         let whole = shape(&points, &box_faces(0));
-        assert!(part(&whole, "").is_ok());
+        assert!(part(&whole, "", &mut 0).is_ok());
         let refused = |change: &dyn Fn(&mut Definition)| {
             let mut broken = whole.clone();
             change(&mut broken);
-            match part(&broken, "") {
+            match part(&broken, "", &mut 0) {
                 Err(Error::Unreadable(why)) => why,
                 other => panic!("{other:?}"),
             }

@@ -67,7 +67,7 @@ impl Document {
 
 /// About how much memory a copy of a part takes.
 fn bytes(part: &Part) -> usize {
-    let faces = part.bodies.iter().flat_map(|body| &body.faces);
+    let faces = part.bodies.iter().flat_map(|body| body.all_faces());
     let loops = faces.flat_map(|face| std::iter::once(&face.outer).chain(&face.holes));
     let points = loops.map(|points| 64 + size_of_val(points.as_slice()));
     size_of::<Part>() + part.name.len() + points.sum::<usize>()
@@ -314,6 +314,7 @@ mod tests {
             name: "Big".into(),
             bodies: vec![Body {
                 faces: vec![face],
+                cavities: Vec::new(),
                 closed: false,
                 layer: None,
                 hidden: false,

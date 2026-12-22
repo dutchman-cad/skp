@@ -74,18 +74,22 @@ impl Tags {
     }
 }
 
-/// Counts the names copied into the document. Every placed copy and every body holds its own, so
-/// one long name in a small file can add up to more than fits in memory.
-pub(crate) struct Names {
+/// What a file has used up of the limits that count over the whole of it.
+pub(crate) struct Budget {
+    /// Bytes of names copied into the document. Every placed copy and every body holds its own,
+    /// so one long name in a small file can add up to more than fits in memory.
     used: usize,
     limit: usize,
+    /// Steps spent to match cavities to bodies.
+    pub(crate) cavity_work: usize,
 }
 
-impl Names {
+impl Budget {
     pub(crate) fn new(limits: &Limits) -> Self {
         Self {
             used: 0,
             limit: limits.max_name_bytes,
+            cavity_work: 0,
         }
     }
 

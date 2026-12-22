@@ -135,6 +135,8 @@ pub struct Limits {
     pub max_instances: usize,
     /// Bytes of names over all placed components.
     pub max_name_bytes: usize,
+    /// Memory for the copies [`Document::with_rigid_placements`] makes of parts at other scales.
+    pub max_copied_bytes: usize,
     /// How deep components may nest.
     pub max_depth: usize,
 }
@@ -145,6 +147,7 @@ impl Default for Limits {
             max_bytes: 1 << 30,
             max_instances: 1_000_000,
             max_name_bytes: 64 << 20,
+            max_copied_bytes: 1 << 30,
             max_depth: 100,
         }
     }

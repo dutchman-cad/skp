@@ -6,6 +6,8 @@
 
 use dutchman_skp::{Document, Limits};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
 use std::time::Instant;
 
 fn samples() -> PathBuf {
@@ -91,30 +93,60 @@ fn print_table(folder: &Path) {
     files.sort();
     println!("| File | Parts | Placed | Faces | Closed | Open | Size (mm) | ms |");
     println!("|---|---|---|---|---|---|---|---|");
-    let mut refused = 0;
-    for path in &files {
-        let name = path.strip_prefix(folder).unwrap().display();
-        let bytes = std::fs::read(path).unwrap();
-        let start = Instant::now();
-        let read = dutchman_skp::read(&bytes, &Limits::default());
-        let rigid = read.and_then(|doc| Ok((doc.with_rigid_placements()?, doc)));
-        let ms = start.elapsed().as_millis();
-        match rigid {
-            Ok((rigid, doc)) => {
-                let (faces, closed, open, [x, y, z]) = measure(&doc);
-                let same = measure(&rigid);
-                assert_eq!((faces, closed, open), (same.0, same.1, same.2), "{name}");
-                for (a, b) in [x, y, z].iter().zip(same.3) {
-                    assert!((a - b).abs() <= a * 1e-9 + 1e-6, "{name}: {a} became {b}");
-                }
-                let (parts, placed) = (doc.parts.len(), doc.instances.len());
-                println!("| {name} | {parts} | {placed} | {faces} | {closed} | {open} | {x:.2} x {y:.2} x {z:.2} | {ms} |");
-            }
-            Err(why) => {
-                refused += 1;
-                println!("| {name} | refused: {why} | | | | | | {ms} |");
-            }
+    // A few at a time: the biggest files take most of the time.
+    let next = AtomicUsize::new(0);
+    let rows: Mutex<Vec<Option<Row>>> = Mutex::new(files.iter().map(|_| None).collect());
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| loop {
+                let index = next.fetch_add(1, Ordering::Relaxed);
+                let Some(path) = files.get(index) else { break };
+                let row = row(folder, path);
+                rows.lock().unwrap()[index] = Some(row);
+            });
         }
+    });
+    let mut refused = 0;
+    for row in rows.into_inner().unwrap().into_iter().flatten() {
+        refused += usize::from(row.refused);
+        println!("{}", row.text);
     }
     println!("{} files, {refused} refused", files.len());
+}
+
+struct Row {
+    text: String,
+    refused: bool,
+}
+
+fn row(folder: &Path, path: &Path) -> Row {
+    let name = path.strip_prefix(folder).unwrap().display();
+    let bytes = std::fs::read(path).unwrap();
+    let start = Instant::now();
+    let read = dutchman_skp::read(&bytes, &Limits::default());
+    let rigid = read.and_then(|doc| Ok((doc.with_rigid_placements(&Limits::default())?, doc)));
+    let ms = start.elapsed().as_millis();
+    let (rigid, doc) = match rigid {
+        Ok(both) => both,
+        Err(why) => {
+            return Row {
+                text: format!("| {name} | refused: {why} | | | | | | {ms} |"),
+                refused: true,
+            }
+        }
+    };
+    let (faces, closed, open, [x, y, z]) = measure(&doc);
+    let same = measure(&rigid);
+    assert_eq!((faces, closed, open), (same.0, same.1, same.2), "{name}");
+    for (a, b) in [x, y, z].iter().zip(same.3) {
+        assert!((a - b).abs() <= a * 1e-9 + 1e-6, "{name}: {a} became {b}");
+    }
+    let (parts, placed) = (doc.parts.len(), doc.instances.len());
+    let size = format!("{x:.2} x {y:.2} x {z:.2}");
+    Row {
+        text: format!(
+            "| {name} | {parts} | {placed} | {faces} | {closed} | {open} | {size} | {ms} |"
+        ),
+        refused: false,
+    }
 }

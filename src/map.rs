@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use openskp::{CoEdge, Definition, EntityId, SkpModel};
 
+use crate::merge::{coplanar, points};
 use crate::tags::{Budget, Tags};
 use crate::{Body, Document, Error, Face, Instance, Limits, Part, Point};
 
@@ -222,7 +223,7 @@ impl Look<'_> {
     }
 }
 
-type Paint = [u8; 4];
+pub(crate) type Paint = [u8; 4];
 
 fn part(
     definition: &Definition,
@@ -242,13 +243,22 @@ fn part(
 }
 
 /// A face with the edges of its loops, each with the direction it is walked in.
-struct Bounded {
-    face: Face,
-    edges: Vec<(EntityId, bool)>,
-    tag: Option<usize>,
-    hidden: bool,
-    front: Option<Paint>,
-    back: Option<Paint>,
+pub(crate) struct Bounded {
+    pub(crate) face: Face,
+    pub(crate) edges: Vec<Side>,
+    pub(crate) tag: Option<usize>,
+    pub(crate) hidden: bool,
+    pub(crate) front: Option<Paint>,
+    pub(crate) back: Option<Paint>,
+}
+
+/// One edge as a face walks it.
+#[derive(Clone, Copy)]
+pub(crate) struct Side {
+    pub(crate) edge: EntityId,
+    pub(crate) forward: bool,
+    pub(crate) from: (EntityId, Point),
+    pub(crate) to: (EntityId, Point),
 }
 
 impl Bounded {
@@ -305,19 +315,39 @@ impl Bounded {
         std::mem::swap(&mut self.front, &mut self.back);
     }
 
-    fn loops(&self) -> impl Iterator<Item = &Vec<Point>> {
+    /// Whether nothing one can see tells the two faces apart.
+    pub(crate) fn looks_like(&self, other: &Bounded, closed: bool) -> bool {
+        (self.tag, self.hidden, self.front) == (other.tag, other.hidden, other.front)
+            && (closed || self.back == other.back)
+    }
+
+    /// A face that looks like this one, with another outline.
+    pub(crate) fn outlined(&self, outer: Vec<Side>, holes: Vec<Vec<Side>>) -> Bounded {
+        Bounded {
+            face: Face {
+                outer: points(&outer),
+                holes: holes.iter().map(|hole| points(hole)).collect(),
+                color: None,
+            },
+            edges: std::iter::once(outer).chain(holes).flatten().collect(),
+            ..*self
+        }
+    }
+
+    pub(crate) fn loops(&self) -> impl Iterator<Item = &Vec<Point>> {
         std::iter::once(&self.face.outer).chain(&self.face.holes)
     }
 }
 
-fn reverse(edges: &mut [(EntityId, bool)]) {
+fn reverse(edges: &mut [Side]) {
     edges.reverse();
-    for (_, forward) in edges {
-        *forward = !*forward;
+    for side in edges {
+        side.forward = !side.forward;
+        std::mem::swap(&mut side.from, &mut side.to);
     }
 }
 
-type Boundary = (Vec<Point>, Vec<(EntityId, bool)>);
+type Boundary = (Vec<Point>, Vec<Side>);
 
 /// The points and edges of one loop, in order, after checking that each edge starts where the
 /// last ended.
@@ -356,11 +386,20 @@ fn boundary(definition: &Definition, edges: &[CoEdge]) -> Result<Boundary, Error
             Err(unreadable("a vertex has no usable position"))
         }
     };
-    let points = ends.iter().map(point).collect::<Result<_, _>>()?;
-    let walked = edges
-        .iter()
-        .map(|used| (used.edge_id, used.orientation >= 0));
-    Ok((points, walked.collect()))
+    let points = ends.iter().map(point).collect::<Result<Vec<_>, _>>()?;
+    let corners = ends.iter().map(|end| end.0).zip(points.iter().copied());
+    let next = corners.clone().cycle().skip(1);
+    let walked = edges.iter().zip(corners.zip(next));
+    let walked = walked.map(|(used, (from, to))| Side {
+        edge: used.edge_id,
+        forward: used.orientation >= 0,
+        from,
+        to,
+    });
+    {
+        let walked = walked.collect();
+        Ok((points, walked))
+    }
 }
 
 /// Splits faces into the pieces that hang together through shared edges, in the order of each
@@ -368,8 +407,10 @@ fn boundary(definition: &Definition, edges: &[CoEdge]) -> Result<Boundary, Error
 fn bodies(faces: Vec<Bounded>, tags: &Tags, budget: &mut Budget) -> Result<Vec<Body>, Error> {
     let mut uses: BTreeMap<EntityId, Vec<(usize, bool)>> = BTreeMap::new();
     for (index, face) in faces.iter().enumerate() {
-        for &(edge, forward) in &face.edges {
-            uses.entry(edge).or_default().push((index, forward));
+        for side in &face.edges {
+            uses.entry(side.edge)
+                .or_default()
+                .push((index, side.forward));
         }
     }
     let mut groups = Groups::new(faces.len());
@@ -423,12 +464,11 @@ fn bodies(faces: Vec<Bounded>, tags: &Tags, budget: &mut Budget) -> Result<Vec<B
     let mut cavities: BTreeMap<usize, Vec<Vec<Face>>> = BTreeMap::new();
     for (shell, holder) in shells.iter_mut().zip(&holders) {
         if let Some(holder) = *holder {
-            let faces = std::mem::take(&mut shell.faces).into_iter();
-            let inward = faces.map(|mut bounded| {
-                bounded.flip();
-                bounded.painted(true)
-            });
-            cavities.entry(holder).or_default().push(inward.collect());
+            let mut faces = std::mem::take(&mut shell.faces);
+            faces.iter_mut().for_each(Bounded::flip);
+            let faces = coplanar(faces, true).into_iter();
+            let faces = faces.map(|bounded| bounded.painted(true)).collect();
+            cavities.entry(holder).or_default().push(faces);
         }
     }
     let mut out = Vec::new();
@@ -442,7 +482,10 @@ fn bodies(faces: Vec<Bounded>, tags: &Tags, budget: &mut Budget) -> Result<Vec<B
         out.push(Body {
             layer: budget.keep(tags.name(tag.filter(|_| shared)))?,
             hidden: shell.faces.iter().all(|bounded| bounded.hidden),
-            faces: shell.faces.into_iter().map(|b| b.painted(closed)).collect(),
+            faces: coplanar(shell.faces, closed)
+                .into_iter()
+                .map(|bounded| bounded.painted(closed))
+                .collect(),
             cavities: cavities.remove(&index).unwrap_or_default(),
             closed,
         });
@@ -622,7 +665,7 @@ fn close(
 }
 
 /// The area of a loop along the normal it winds counterclockwise about.
-fn area_vector(points: &[Point]) -> Point {
+pub(crate) fn area_vector(points: &[Point]) -> Point {
     let Some(&base) = points.first() else {
         return [0.0; 3];
     };
@@ -638,7 +681,7 @@ fn area_vector(points: &[Point]) -> Point {
     sum
 }
 
-fn minus([a, b, c]: Point, [x, y, z]: Point) -> Point {
+pub(crate) fn minus([a, b, c]: Point, [x, y, z]: Point) -> Point {
     [a - x, b - y, c - z]
 }
 
@@ -646,11 +689,11 @@ fn cross([a, b, c]: Point, [x, y, z]: Point) -> Point {
     [b * z - c * y, c * x - a * z, a * y - b * x]
 }
 
-fn dot([a, b, c]: Point, [x, y, z]: Point) -> f64 {
+pub(crate) fn dot([a, b, c]: Point, [x, y, z]: Point) -> f64 {
     a * x + b * y + c * z
 }
 
-fn length(p: Point) -> f64 {
+pub(crate) fn length(p: Point) -> f64 {
     dot(p, p).sqrt()
 }
 

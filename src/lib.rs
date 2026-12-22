@@ -19,6 +19,7 @@
 )]
 
 mod map;
+mod merge;
 mod rigid;
 mod tags;
 
@@ -44,6 +45,7 @@ pub struct Face {
 /// definition are separate bodies.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Body {
+    /// Neighboring faces in one plane are joined when they look the same.
     pub faces: Vec<Face>,
     /// Sealed hollows inside a closed body, each a closed shell whose faces look into the hollow.
     pub cavities: Vec<Vec<Face>>,

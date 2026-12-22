@@ -700,10 +700,8 @@ mod tests {
 
     #[test]
     fn a_partly_read_file_is_refused() {
-        let model = SkpModel {
-            unread_root_entities: 2,
-            ..Default::default()
-        };
+        let mut model = SkpModel::default();
+        model.unread_root_entities = 2;
         assert_eq!(
             document(&model, &Limits::default()),
             Err(Error::Incomplete { unread: 2 })

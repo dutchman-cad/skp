@@ -159,8 +159,9 @@ impl std::error::Error for Error {}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
     pub max_bytes: u64,
-    /// The sizes of everything packed in the file, added up. Files since SketchUp 2021 are ZIP
-    /// containers, and older files are not packed.
+    /// The sizes of everything packed in the file, added up, each entry once. This limits what is
+    /// packed, not what reading takes in memory. Files since SketchUp 2021 are ZIP containers, and
+    /// older files are not packed.
     pub max_unpacked_bytes: u64,
     /// Placed components, counting each one inside every copy of what holds it.
     pub max_instances: usize,

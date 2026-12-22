@@ -39,6 +39,7 @@ pub(crate) fn document(model: &SkpModel, limits: &Limits) -> Result<Document, Er
             .push(part(model.root(), "Model", &tags, &mut budget)?);
     }
     place(model, limits, &tags, &mut budget, &mut doc)?;
+    doc.unnamed_tags = budget.unnamed_tags;
     Ok(doc)
 }
 
@@ -209,6 +210,7 @@ fn part(
     budget: &mut Budget,
 ) -> Result<Part, Error> {
     let faces = definition.faces.values();
+    budget.unnamed_tags += faces.clone().filter(|face| tags.unnamed(face)).count();
     let faces = faces
         .map(|face| Bounded::new(definition, face, tags))
         .collect::<Result<Vec<_>, _>>()?;
@@ -1166,6 +1168,7 @@ mod tests {
         assert_eq!(body(&number(7)), (Some("Notes"), true));
         assert_eq!(body(&number(0)), (None, false));
         assert_eq!(body(&number(8)), (None, false));
+        assert_eq!([7, 0, 8].map(|id| number(id).unnamed_tags), [0, 0, 6]);
     }
 
     #[test]

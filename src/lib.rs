@@ -92,6 +92,10 @@ pub struct Document {
     /// The part whose bodies sit at the model root, outside any instance, if there is loose
     /// geometry there.
     pub root: Option<usize>,
+    /// Faces with a tag that could not be named, counted once per part. Files from before
+    /// SketchUp 2021 give a face only the number of its tag, and the name is known when an edge
+    /// has the same tag. Such a face has no [`Body::layer`], and shows even if its tag is hidden.
+    pub unnamed_tags: usize,
 }
 
 /// Why a file was not read.

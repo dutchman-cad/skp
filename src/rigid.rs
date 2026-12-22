@@ -17,7 +17,10 @@ impl Document {
     /// that can't place a scaled copy. A part placed at another scale becomes a part of its own
     /// with the scale applied to its points; copies at the same scale still share one part.
     pub fn with_rigid_placements(&self, limits: &Limits) -> Result<Document, Error> {
-        let mut out = Document::default();
+        let mut out = Document {
+            unnamed_tags: self.unnamed_tags,
+            ..Document::default()
+        };
         let mut parts: HashMap<(usize, [i64; 9]), usize> = HashMap::new();
         // What is applied to the geometry of each instance's part, to carry down to its children.
         let mut copied = 0_usize;
@@ -206,6 +209,7 @@ mod tests {
             parts: vec![part("a"), part("b")],
             instances,
             root: None,
+            unnamed_tags: 0,
         }
     }
 

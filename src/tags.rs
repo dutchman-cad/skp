@@ -62,6 +62,12 @@ impl Tags {
         }
     }
 
+    /// Whether a face has a tag, but one whose name is not known.
+    pub(crate) fn unnamed(&self, face: &openskp::Face) -> bool {
+        let numbered = face.layer_id.is_some_and(|id| id != 0);
+        (numbered || !face.layer.is_empty()) && self.of_face(face).is_none()
+    }
+
     /// The name to show, which the untagged have none of.
     pub(crate) fn name(&self, tag: Option<usize>) -> Option<&str> {
         let tag = tag.filter(|_| tag != self.untagged)?;
@@ -82,6 +88,8 @@ pub(crate) struct Budget {
     limit: usize,
     /// Steps spent to match cavities to bodies.
     pub(crate) cavity_work: usize,
+    /// Faces with a tag that has no known name. Counted, not limited.
+    pub(crate) unnamed_tags: usize,
 }
 
 impl Budget {
@@ -90,6 +98,7 @@ impl Budget {
             used: 0,
             limit: limits.max_name_bytes,
             cavity_work: 0,
+            unnamed_tags: 0,
         }
     }
 

@@ -1,0 +1,7 @@
+{
+  "parts": 1,
+  "instances": 1,
+  "faces": 6,
+  "bbox": [[10, 20, 30], [110, 80, 70]],
+  "closed": [true]
+}

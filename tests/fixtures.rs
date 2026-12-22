@@ -1,11 +1,15 @@
 //! Runs every `.skp` in `tests/fixtures/` and checks it against the `.expected.json` beside it:
-//! face count, bounding box and closed/open per body. See tests/fixtures/README.md.
+//! parts, instances, faces, bounding box, and closed or open per body. See tests/fixtures/README.md.
 
 use serde::Deserialize;
 use std::path::Path;
 
 #[derive(Deserialize)]
 struct Expected {
+    /// Component definitions, each counted once.
+    parts: usize,
+    /// Placed instances, nested ones included.
+    instances: usize,
     /// Faces over every body of every part, counted once per part (not per instance).
     faces: usize,
     /// Bounding box of every placed face, in millimeters: [[min x, y, z], [max x, y, z]].
@@ -33,7 +37,7 @@ fn placed_points(doc: &dutchman_skp::Document) -> Vec<[f64; 3]> {
         doc.parts[part]
             .bodies
             .iter()
-            .flat_map(|b| b.faces.iter())
+            .flat_map(|b| b.all_faces())
             .flat_map(|f| f.outer.iter().chain(f.holes.iter().flatten()))
             .copied()
             .collect::<Vec<_>>()
@@ -80,11 +84,13 @@ fn every_fixture_matches_its_expected_file() {
         let doc = dutchman_skp::read(&bytes, &dutchman_skp::Limits::default())
             .unwrap_or_else(|e| panic!("{}: {e}", skp.display()));
         let name = skp.display();
+        assert_eq!(doc.parts.len(), expected.parts, "{name}: parts");
+        assert_eq!(doc.instances.len(), expected.instances, "{name}: instances");
         let faces: usize = doc
             .parts
             .iter()
             .flat_map(|p| p.bodies.iter())
-            .map(|b| b.faces.len())
+            .map(|b| b.all_faces().count())
             .sum();
         assert_eq!(faces, expected.faces, "{name}: face count");
         let closed: Vec<bool> = doc

@@ -10,10 +10,20 @@ It builds on the native Rust reader of [OpenSKP](https://github.com/iamahsanmehm
 
 ## Status
 
-Early. `dutchman_skp::read` parses the file and refuses a damaged one with a clear error. Mapping a
-readable file to a `Document` isn't written yet, so it returns `Error::NotImplemented`. The plan and
-a suggested first PR are in the [spec issue](https://github.com/dutchman-cad/skp/issues/1). Help is
-welcome.
+Early. `dutchman_skp::read` returns planar faces with their holes, bodies marked closed or open,
+each component once, and every placement with its transform, in millimeters. A damaged file, or one
+that could only be read in part, is refused with a clear error.
+
+Tags (layers) come with their names, and what is hidden, directly or through its tag, is marked. In
+files from before SketchUp 2021 the name of a face's tag is known only when an edge has the same
+tag. The reader counts the faces where it isn't.
+
+Paint comes as a color with its opacity, on the side of a face that shows, or on a whole placement.
+Textures are left out, and only their base color is kept.
+
+Neighboring faces that lie in one plane and look the same come as one face.
+Imported pictures are left out. The plan is in the
+[spec issue](https://github.com/dutchman-cad/skp/issues/1). Help is welcome.
 
 ## Running the tests
 
@@ -26,7 +36,7 @@ cargo fmt --check
 `tests/fixtures.rs` runs every `.skp` in `tests/fixtures/` against its expected file. See
 [tests/fixtures/README.md](tests/fixtures/README.md) for the format and which files may go there.
 
-## Licence
+## License
 
 Apache-2.0, like Dutchman's own crates. OpenSKP is MIT; see [ATTRIBUTION.md](ATTRIBUTION.md).
 Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request.

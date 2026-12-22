@@ -1,0 +1,1344 @@
+//! Maps the parsed file into a [`Document`]: inches to millimeters, loops to points, component
+//! definitions to parts, and placements to instances.
+
+use std::collections::{BTreeMap, HashMap};
+
+use openskp::{CoEdge, Definition, EntityId, SkpModel};
+
+use crate::merge::{coplanar, points};
+use crate::tags::{Budget, Tags};
+use crate::{Body, Document, Error, Face, Instance, Limits, Part, Point};
+
+/// SketchUp stores every length in inches, whatever unit the model displays.
+const MM_PER_INCH: f64 = 25.4;
+
+/// The volume of a shell, beside its area times its size, below which it is flat.
+const FLAT: f64 = 1e-9;
+
+/// Bounds the search for the body around each cavity. Real files stay far below it.
+const MOST_CAVITY_WORK: usize = 200_000_000;
+
+const IDENTITY: [f64; 16] = [
+    1.0, 0.0, 0.0, 0.0, //
+    0.0, 1.0, 0.0, 0.0, //
+    0.0, 0.0, 1.0, 0.0, //
+    0.0, 0.0, 0.0, 1.0,
+];
+
+pub(crate) fn document(model: &SkpModel, limits: &Limits) -> Result<Document, Error> {
+    if model.unread_root_entities > 0 {
+        return Err(Error::Incomplete {
+            unread: model.unread_root_entities,
+        });
+    }
+    let mut doc = Document::default();
+    let tags = Tags::new(model);
+    let look = Look { model, tags: &tags };
+    let mut budget = Budget::new(limits);
+    if !model.root().faces.is_empty() {
+        doc.root = Some(0);
+        doc.parts
+            .push(part(model.root(), "Model", &look, &mut budget)?);
+    }
+    place(&look, limits, &mut budget, &mut doc)?;
+    doc.unnamed_tags = budget.unnamed_tags;
+    Ok(doc)
+}
+
+/// One placement still to visit.
+struct Pending<'a> {
+    placement: &'a openskp::Instance,
+    parent: Option<usize>,
+    depth: usize,
+}
+
+/// Walks the placements from the model root, parents before children and in file order, adding a
+/// part the first time a definition is placed.
+fn place(
+    look: &Look,
+    limits: &Limits,
+    budget: &mut Budget,
+    doc: &mut Document,
+) -> Result<(), Error> {
+    let Look { model, tags } = *look;
+    let mut parts: HashMap<EntityId, usize> = HashMap::new();
+    let mut stack = Vec::new();
+    let mut visited = 0;
+    push_children(
+        model,
+        model.root(),
+        None,
+        1,
+        limits,
+        &mut visited,
+        &mut stack,
+    )?;
+    while let Some(next) = stack.pop() {
+        if next.depth > limits.max_depth {
+            return Err(Error::TooComplex {
+                what: "levels of nested components",
+                limit: limits.max_depth as u64,
+            });
+        }
+        let id = next.placement.ref_idx;
+        let definition = id
+            .and_then(|id| model.definitions.get(&id))
+            .ok_or_else(|| unreadable("a component placement names a missing definition"))?;
+        let index = match parts.get(&definition.id) {
+            Some(&index) => index,
+            None => {
+                doc.parts
+                    .push(part(definition, &definition.name, look, budget)?);
+                parts.insert(definition.id, doc.parts.len() - 1);
+                doc.parts.len() - 1
+            }
+        };
+        if contains_itself(doc, index, next.parent) {
+            return Err(unreadable("a component contains itself"));
+        }
+        let tag = tags.named(&next.placement.layer);
+        let placed = doc.instances.len();
+        doc.instances.push(Instance {
+            part: index,
+            parent: next.parent,
+            name: budget.keep(Some(&next.placement.name).filter(|name| !name.is_empty()))?,
+            transform: transform(&next.placement.matrix)?,
+            layer: budget.keep(tags.name(tag))?,
+            hidden: next.placement.hidden || tags.hidden(tag),
+            color: look.paint(next.placement.material_id),
+        });
+        push_children(
+            model,
+            definition,
+            Some(placed),
+            next.depth + 1,
+            limits,
+            &mut visited,
+            &mut stack,
+        )?;
+    }
+    Ok(())
+}
+
+fn push_children<'a>(
+    model: &SkpModel,
+    definition: &'a Definition,
+    parent: Option<usize>,
+    depth: usize,
+    limits: &Limits,
+    visited: &mut usize,
+    stack: &mut Vec<Pending<'a>>,
+) -> Result<(), Error> {
+    // Counted before they are stored: components nested in components multiply, so a small file
+    // can describe more placements than fit in memory.
+    // Pictures count too, or skipping them could take forever.
+    *visited += definition.instances.len();
+    if *visited > limits.max_instances {
+        return Err(Error::TooComplex {
+            what: "placed components",
+            limit: limits.max_instances as u64,
+        });
+    }
+    // An imported picture is stored as a placed rectangle. It is not part of the design.
+    let picture = |placement: &openskp::Instance| {
+        let placed = placement.ref_idx.and_then(|id| model.definitions.get(&id));
+        placed.is_some_and(|definition| definition.is_image)
+    };
+    let children = definition.instances.iter().rev();
+    let children = children.filter(|placement| !picture(placement));
+    stack.extend(children.map(|placement| Pending {
+        placement,
+        parent,
+        depth,
+    }));
+    Ok(())
+}
+
+/// Whether `part` is already placed somewhere above, which no real model can do.
+fn contains_itself(doc: &Document, part: usize, mut above: Option<usize>) -> bool {
+    while let Some(instance) = above.and_then(|index| doc.instances.get(index)) {
+        if instance.part == part {
+            return true;
+        }
+        above = instance.parent;
+    }
+    false
+}
+
+/// OpenSKP's 13 values are a row-major 3x3, a translation in inches, and a scale that applies to
+/// both. The result is column-major and in millimeters.
+fn transform(matrix: &[f64]) -> Result<[f64; 16], Error> {
+    let (values, scale) = match matrix {
+        [] => return Ok(IDENTITY),
+        [values @ .., scale] if values.len() == 12 => (values, *scale),
+        values if values.len() == 12 => (values, 1.0),
+        _ => return Err(unreadable("a component placement has a damaged transform")),
+    };
+    let &[a, b, c, d, e, f, g, h, i, x, y, z] = values else {
+        return Err(unreadable("a component placement has a damaged transform"));
+    };
+    let mut out = [
+        a,
+        d,
+        g,
+        0.0, //
+        b,
+        e,
+        h,
+        0.0, //
+        c,
+        f,
+        i,
+        0.0, //
+        x * MM_PER_INCH,
+        y * MM_PER_INCH,
+        z * MM_PER_INCH,
+        0.0,
+    ]
+    .map(|value| value * scale);
+    if let Some(last) = out.last_mut() {
+        *last = 1.0;
+    }
+    if out.iter().all(|value| value.is_finite()) {
+        Ok(out)
+    } else {
+        Err(unreadable("a component placement has a damaged transform"))
+    }
+}
+
+/// What faces and placements look up in the model by number: their tag and their paint.
+struct Look<'a> {
+    model: &'a SkpModel,
+    tags: &'a Tags,
+}
+
+impl Look<'_> {
+    /// The color of a material. Its opacity is kept apart from the color in the file, and the
+    /// color's own fourth value means nothing to SketchUp.
+    fn paint(&self, material: Option<EntityId>) -> Option<Paint> {
+        let material = self.model.material_by_id(material?)?;
+        let [red, green, blue, _] = material.color;
+        let opacity = (material.transparency.clamp(0.0, 1.0) * 255.0).round() as u8;
+        Some([red, green, blue, opacity])
+    }
+}
+
+pub(crate) type Paint = [u8; 4];
+
+fn part(
+    definition: &Definition,
+    name: &str,
+    look: &Look,
+    budget: &mut Budget,
+) -> Result<Part, Error> {
+    let faces = definition.faces.values();
+    budget.unnamed_tags += faces.clone().filter(|face| look.tags.unnamed(face)).count();
+    let faces = faces
+        .map(|face| Bounded::new(definition, face, look))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Part {
+        name: name.to_owned(),
+        bodies: bodies(faces, look.tags, budget)?,
+    })
+}
+
+/// A face with the edges of its loops, each with the direction it is walked in.
+pub(crate) struct Bounded {
+    pub(crate) face: Face,
+    pub(crate) edges: Vec<Side>,
+    pub(crate) tag: Option<usize>,
+    pub(crate) hidden: bool,
+    pub(crate) front: Option<Paint>,
+    pub(crate) back: Option<Paint>,
+}
+
+/// One edge as a face walks it.
+#[derive(Clone, Copy)]
+pub(crate) struct Side {
+    pub(crate) edge: EntityId,
+    pub(crate) forward: bool,
+    pub(crate) from: (EntityId, Point),
+    pub(crate) to: (EntityId, Point),
+}
+
+impl Bounded {
+    fn new(definition: &Definition, face: &openskp::Face, look: &Look) -> Result<Self, Error> {
+        let mut loops = face.loops.iter().map(|edges| boundary(definition, edges));
+        let (outer, mut edges) = loops
+            .next()
+            .ok_or_else(|| unreadable("a face has no boundary"))??;
+        let up = area_vector(&outer);
+        let mut holes = Vec::new();
+        for hole in loops {
+            let (mut points, mut around) = hole?;
+            if dot(area_vector(&points), up) > 0.0 {
+                points.reverse();
+                reverse(&mut around);
+            }
+            holes.push(points);
+            edges.append(&mut around);
+        }
+        let tag = look.tags.of_face(face);
+        let hidden = face.hidden || look.tags.hidden(tag);
+        let (front, back) = (face.material_id, face.back_material_id);
+        let (front, back) = (look.paint(front), look.paint(back));
+        let color = None;
+        let face = Face {
+            outer,
+            holes,
+            color,
+        };
+        Ok(Bounded {
+            face,
+            edges,
+            tag,
+            hidden,
+            front,
+            back,
+        })
+    }
+
+    /// The face with the paint of the side that shows. In a closed body that is its front, which
+    /// looks out by now. Both sides of an open face show, and the front counts first.
+    fn painted(self, closed: bool) -> Face {
+        let back = self.back.filter(|_| !closed);
+        Face {
+            color: self.front.or(back),
+            ..self.face
+        }
+    }
+
+    fn flip(&mut self) {
+        self.face.outer.reverse();
+        self.face.holes.iter_mut().for_each(|hole| hole.reverse());
+        reverse(&mut self.edges);
+        std::mem::swap(&mut self.front, &mut self.back);
+    }
+
+    /// Whether nothing one can see tells the two faces apart.
+    pub(crate) fn looks_like(&self, other: &Bounded, closed: bool) -> bool {
+        (self.tag, self.hidden, self.front) == (other.tag, other.hidden, other.front)
+            && (closed || self.back == other.back)
+    }
+
+    /// A face that looks like this one, with another outline.
+    pub(crate) fn outlined(&self, outer: Vec<Side>, holes: Vec<Vec<Side>>) -> Bounded {
+        Bounded {
+            face: Face {
+                outer: points(&outer),
+                holes: holes.iter().map(|hole| points(hole)).collect(),
+                color: None,
+            },
+            edges: std::iter::once(outer).chain(holes).flatten().collect(),
+            ..*self
+        }
+    }
+
+    pub(crate) fn loops(&self) -> impl Iterator<Item = &Vec<Point>> {
+        std::iter::once(&self.face.outer).chain(&self.face.holes)
+    }
+}
+
+fn reverse(edges: &mut [Side]) {
+    edges.reverse();
+    for side in edges {
+        side.forward = !side.forward;
+        std::mem::swap(&mut side.from, &mut side.to);
+    }
+}
+
+type Boundary = (Vec<Point>, Vec<Side>);
+
+/// The points and edges of one loop, in order, after checking that each edge starts where the
+/// last ended.
+fn boundary(definition: &Definition, edges: &[CoEdge]) -> Result<Boundary, Error> {
+    if edges.len() < 3 {
+        return Err(unreadable("a face boundary has fewer than three edges"));
+    }
+    let mut ends = Vec::with_capacity(edges.len());
+    for used in edges {
+        let edge = definition
+            .edges
+            .get(&used.edge_id)
+            .ok_or_else(|| unreadable("a face names a missing edge"))?;
+        if edge.v1_id == edge.v2_id {
+            return Err(unreadable("an edge has no length"));
+        }
+        ends.push(if used.orientation < 0 {
+            (edge.v2_id, edge.v1_id)
+        } else {
+            (edge.v1_id, edge.v2_id)
+        });
+    }
+    let next = ends.iter().cycle().skip(1);
+    if ends.iter().zip(next).any(|(edge, next)| edge.1 != next.0) {
+        return Err(unreadable("a face boundary is not a closed loop"));
+    }
+    let point = |(start, _): &(EntityId, EntityId)| {
+        let vertex = definition
+            .vertices
+            .get(start)
+            .ok_or_else(|| unreadable("an edge names a missing vertex"))?;
+        let point = [vertex.x, vertex.y, vertex.z].map(|value| value * MM_PER_INCH);
+        if point.iter().all(|value| value.is_finite()) {
+            Ok(point)
+        } else {
+            Err(unreadable("a vertex has no usable position"))
+        }
+    };
+    let points = ends.iter().map(point).collect::<Result<Vec<_>, _>>()?;
+    let corners = ends.iter().map(|end| end.0).zip(points.iter().copied());
+    let next = corners.clone().cycle().skip(1);
+    let walked = edges.iter().zip(corners.zip(next));
+    let walked = walked.map(|(used, (from, to))| Side {
+        edge: used.edge_id,
+        forward: used.orientation >= 0,
+        from,
+        to,
+    });
+    {
+        let walked = walked.collect();
+        Ok((points, walked))
+    }
+}
+
+/// Splits faces into the pieces that hang together through shared edges, in the order of each
+/// piece's first face, and turns the faces of a closed piece outward.
+fn bodies(faces: Vec<Bounded>, tags: &Tags, budget: &mut Budget) -> Result<Vec<Body>, Error> {
+    let mut uses: BTreeMap<EntityId, Vec<(usize, bool)>> = BTreeMap::new();
+    for (index, face) in faces.iter().enumerate() {
+        for side in &face.edges {
+            uses.entry(side.edge)
+                .or_default()
+                .push((index, side.forward));
+        }
+    }
+    let mut groups = Groups::new(faces.len());
+    for users in uses.values() {
+        for pair in users.windows(2) {
+            if let [a, b] = pair {
+                groups.join(a.0, b.0);
+            }
+        }
+    }
+    let mut pieces: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for index in 0..faces.len() {
+        pieces.entry(groups.first(index)).or_default().push(index);
+    }
+    let mut closed: BTreeMap<usize, bool> = pieces.keys().map(|&first| (first, true)).collect();
+    let mut neighbors: Vec<Vec<(usize, bool)>> = vec![Vec::new(); faces.len()];
+    for users in uses.values() {
+        match users.as_slice() {
+            // Neighbors that walk their edge the same way face opposite sides of the shell.
+            &[(a, one), (b, other)] if a != b => {
+                for (from, to) in [(a, b), (b, a)] {
+                    if let Some(list) = neighbors.get_mut(from) {
+                        list.push((to, one == other));
+                    }
+                }
+            }
+            users => {
+                let first = users.first().map(|user| groups.first(user.0));
+                if let Some(closed) = first.and_then(|first| closed.get_mut(&first)) {
+                    *closed = false;
+                }
+            }
+        }
+    }
+    let mut taken: Vec<Option<Bounded>> = faces.into_iter().map(Some).collect();
+    let mut shells = Vec::with_capacity(pieces.len());
+    for (first, members) in pieces {
+        let edges_pair_up = closed.get(&first).copied().unwrap_or(false);
+        let turned = edges_pair_up.then(|| turns(first, &neighbors)).flatten();
+        let mut piece: Vec<Bounded> = members
+            .iter()
+            .filter_map(|&index| taken.get_mut(index).and_then(Option::take))
+            .collect();
+        let closed = turned.and_then(|turned| close(&mut piece, &members, &turned));
+        shells.push(Shell {
+            faces: piece,
+            closed,
+        });
+    }
+    let holders = holders(&shells, &mut budget.cavity_work)?;
+    let mut cavities: BTreeMap<usize, Vec<Vec<Face>>> = BTreeMap::new();
+    for (shell, holder) in shells.iter_mut().zip(&holders) {
+        if let Some(holder) = *holder {
+            let mut faces = std::mem::take(&mut shell.faces);
+            faces.iter_mut().for_each(Bounded::flip);
+            let faces = coplanar(faces, true).into_iter();
+            let faces = faces.map(|bounded| bounded.painted(true)).collect();
+            cavities.entry(holder).or_default().push(faces);
+        }
+    }
+    let mut out = Vec::new();
+    for ((index, shell), holder) in shells.into_iter().enumerate().zip(&holders) {
+        if holder.is_some() {
+            continue;
+        }
+        let closed = shell.closed.is_some();
+        let tag = shell.faces.first().and_then(|bounded| bounded.tag);
+        let shared = shell.faces.iter().all(|bounded| bounded.tag == tag);
+        out.push(Body {
+            layer: budget.keep(tags.name(tag.filter(|_| shared)))?,
+            hidden: shell.faces.iter().all(|bounded| bounded.hidden),
+            faces: coplanar(shell.faces, closed)
+                .into_iter()
+                .map(|bounded| bounded.painted(closed))
+                .collect(),
+            cavities: cavities.remove(&index).unwrap_or_default(),
+            closed,
+        });
+    }
+    Ok(out)
+}
+
+struct Shell {
+    faces: Vec<Bounded>,
+    closed: Option<Closed>,
+}
+
+struct Closed {
+    volume: f64,
+    /// The file has most of its area facing the inside.
+    inward: bool,
+    low: Point,
+    high: Point,
+}
+
+/// For each shell that is a cavity, the body it is in: the smallest one around it. In the file a
+/// cavity's faces look into it, away from the material. A shell that looks outward is a separate
+/// body, wherever it is. `work` counts over the whole file.
+fn holders(shells: &[Shell], work: &mut usize) -> Result<Vec<Option<usize>>, Error> {
+    let mut out = Vec::with_capacity(shells.len());
+    let solids: Vec<_> = shells
+        .iter()
+        .enumerate()
+        .filter_map(|(index, shell)| Some((index, shell, shell.closed.as_ref()?)))
+        .filter(|(_, _, closed)| !closed.inward)
+        .collect();
+    for shell in shells {
+        let inward = shell.closed.as_ref().filter(|closed| closed.inward);
+        let Some(inner) = inward else {
+            out.push(None);
+            continue;
+        };
+        let mut best: Option<(f64, usize)> = None;
+        *work += solids.len();
+        busy(*work)?;
+        for &(index, solid, closed) in &solids {
+            let around = closed.low.iter().zip(&inner.low).all(|(a, b)| a <= b)
+                && closed.high.iter().zip(&inner.high).all(|(a, b)| a >= b);
+            if !around || best.is_some_and(|(volume, _)| volume <= closed.volume) {
+                continue;
+            }
+            if holds(solid, shell, work)? {
+                best = Some((closed.volume, index));
+            }
+        }
+        out.push(best.map(|(_, index)| index));
+    }
+    Ok(out)
+}
+
+fn busy(work: usize) -> Result<(), Error> {
+    if work > MOST_CAVITY_WORK {
+        return Err(Error::TooComplex {
+            what: "steps to match cavities to bodies",
+            limit: MOST_CAVITY_WORK as u64,
+        });
+    }
+    Ok(())
+}
+
+/// Whether an outward shell is around another one. The first corner, or else the first middle of
+/// an edge, that isn't on the outward shell itself decides, as a cavity may touch the outside.
+fn holds(solid: &Shell, inner: &Shell, work: &mut usize) -> Result<bool, Error> {
+    const CLEAR: f64 = 1e-6;
+    let cost = solid.faces.iter().map(|b| b.edges.len()).sum::<usize>();
+    let sides = || inner.faces.iter().flat_map(|b| &b.edges);
+    let corners = sides().map(|side| side.from.1);
+    let middles = sides().map(|side| {
+        let ([a, b, c], [x, y, z]) = (side.from.1, side.to.1);
+        [(a + x) / 2.0, (b + y) / 2.0, (c + z) / 2.0]
+    });
+    for point in corners.chain(middles) {
+        *work += cost;
+        busy(*work)?;
+        let covered = covered(solid, point);
+        if covered.abs() < CLEAR {
+            return Ok(false);
+        }
+        if (covered - 4.0 * std::f64::consts::PI).abs() < CLEAR {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The solid angle an outward shell covers around a point: 4 pi from inside, nothing from
+/// outside, and something between the two from a point on the shell.
+fn covered(shell: &Shell, at: Point) -> f64 {
+    let mut covered = 0.0;
+    for points in shell.faces.iter().flat_map(Bounded::loops) {
+        let Some(&base) = points.first() else {
+            continue;
+        };
+        let a = minus(base, at);
+        for pair in points.windows(2) {
+            let &[b, c] = pair else { continue };
+            let (b, c) = (minus(b, at), minus(c, at));
+            let (la, lb, lc) = (length(a), length(b), length(c));
+            let across = dot(a, cross(b, c));
+            // Seen edge on, a triangle covers nothing. Rounding would make it half the view.
+            if across.abs() <= FLAT * la * lb * lc {
+                continue;
+            }
+            let along = la * lb * lc + dot(a, b) * lc + dot(b, c) * la + dot(c, a) * lb;
+            covered += 2.0 * across.atan2(along);
+        }
+    }
+    covered
+}
+
+/// Which faces of a piece to flip so that all face the same side of the shell, or nothing for a
+/// one-sided surface, which encloses no volume.
+fn turns(first: usize, neighbors: &[Vec<(usize, bool)>]) -> Option<HashMap<usize, bool>> {
+    let mut turned = HashMap::from([(first, false)]);
+    let mut queue = vec![(first, false)];
+    while let Some((face, flip)) = queue.pop() {
+        for &(next, opposed) in neighbors.get(face).into_iter().flatten() {
+            let wanted = flip != opposed;
+            match turned.get(&next) {
+                Some(&have) if have != wanted => return None,
+                Some(_) => {}
+                None => {
+                    turned.insert(next, wanted);
+                    queue.push((next, wanted));
+                }
+            }
+        }
+    }
+    Some(turned)
+}
+
+/// Turns the faces outward and measures the volume they enclose. A flat shell is left as it was.
+fn close(
+    piece: &mut [Bounded],
+    members: &[usize],
+    turned: &HashMap<usize, bool>,
+) -> Option<Closed> {
+    let flips = |index: &usize| turned.get(index).copied().unwrap_or(false);
+    let base = *piece.first()?.face.outer.first()?;
+    let (mut volume, mut size) = (0.0, 0.0);
+    for (bounded, index) in piece.iter().zip(members) {
+        let sign = if flips(index) { -1.0 } else { 1.0 };
+        for points in bounded.loops() {
+            let area = area_vector(points);
+            let Some(&on_plane) = points.first() else {
+                continue;
+            };
+            let from_base = minus(on_plane, base);
+            volume += sign * dot(area, from_base) / 3.0;
+            size += length(area) * length(from_base);
+        }
+    }
+    if !volume.is_finite() || volume.abs() <= size * FLAT {
+        return None;
+    }
+    let mut outward = 0.0;
+    let (mut low, mut high) = (base, base);
+    for (bounded, index) in piece.iter_mut().zip(members) {
+        let flip = flips(index) != (volume < 0.0);
+        let area = length(area_vector(&bounded.face.outer));
+        outward += if flip { -area } else { area };
+        if flip {
+            bounded.flip();
+        }
+        for point in &bounded.face.outer {
+            for ((low, high), value) in low.iter_mut().zip(&mut high).zip(point) {
+                *low = low.min(*value);
+                *high = high.max(*value);
+            }
+        }
+    }
+    Some(Closed {
+        volume: volume.abs(),
+        inward: outward < 0.0,
+        low,
+        high,
+    })
+}
+
+/// The area of a loop along the normal it winds counterclockwise about.
+pub(crate) fn area_vector(points: &[Point]) -> Point {
+    let Some(&base) = points.first() else {
+        return [0.0; 3];
+    };
+    let mut sum = [0.0; 3];
+    for pair in points.windows(2) {
+        if let &[a, b] = pair {
+            let cross = cross(minus(a, base), minus(b, base));
+            for (total, value) in sum.iter_mut().zip(cross) {
+                *total += value / 2.0;
+            }
+        }
+    }
+    sum
+}
+
+pub(crate) fn minus([a, b, c]: Point, [x, y, z]: Point) -> Point {
+    [a - x, b - y, c - z]
+}
+
+fn cross([a, b, c]: Point, [x, y, z]: Point) -> Point {
+    [b * z - c * y, c * x - a * z, a * y - b * x]
+}
+
+pub(crate) fn dot([a, b, c]: Point, [x, y, z]: Point) -> f64 {
+    a * x + b * y + c * z
+}
+
+pub(crate) fn length(p: Point) -> f64 {
+    dot(p, p).sqrt()
+}
+
+/// Union-find over face indices; each group is named by its lowest index.
+struct Groups(Vec<usize>);
+
+impl Groups {
+    fn new(count: usize) -> Self {
+        Groups((0..count).collect())
+    }
+
+    fn first(&mut self, mut index: usize) -> usize {
+        while let Some(&up) = self.0.get(index) {
+            if up == index {
+                break;
+            }
+            let above = self.0.get(up).copied().unwrap_or(up);
+            if let Some(slot) = self.0.get_mut(index) {
+                *slot = above;
+            }
+            index = above;
+        }
+        index
+    }
+
+    fn join(&mut self, a: usize, b: usize) {
+        let (a, b) = (self.first(a), self.first(b));
+        if let Some(slot) = self.0.get_mut(a.max(b)) {
+            *slot = a.min(b);
+        }
+    }
+}
+
+fn unreadable(why: &str) -> Error {
+    Error::Unreadable(why.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A definition with these faces, each a list of loops over the corner numbers. Edges between
+    /// the same two corners are shared, as in a SketchUp file.
+    fn shape(corners: &[Point], faces: &[Vec<Vec<usize>>]) -> Definition {
+        let mut definition = Definition::default();
+        for (index, &[x, y, z]) in corners.iter().enumerate() {
+            let id = index as EntityId + 1;
+            let vertex = openskp::Vertex { id, x, y, z };
+            definition.vertices.insert(id, vertex);
+        }
+        let mut known: HashMap<(usize, usize), EntityId> = HashMap::new();
+        for (index, loops) in faces.iter().enumerate() {
+            let mut face = openskp::Face::default();
+            for corners in loops {
+                let next = corners.iter().cycle().skip(1);
+                let walked = corners.iter().zip(next).map(|(&a, &b)| {
+                    let count = known.len() as EntityId + 1;
+                    let edge_id = *known.entry((a.min(b), a.max(b))).or_insert(count);
+                    let edge = openskp::Edge {
+                        id: edge_id,
+                        v1_id: a.min(b) as EntityId + 1,
+                        v2_id: a.max(b) as EntityId + 1,
+                        ..Default::default()
+                    };
+                    definition.edges.insert(edge_id, edge);
+                    let orientation = if a < b { 1 } else { -1 };
+                    CoEdge {
+                        edge_id,
+                        orientation,
+                    }
+                });
+                face.loops.push(walked.collect());
+            }
+            definition.faces.insert(index as EntityId, face);
+        }
+        definition
+    }
+
+    fn corners(from: Point, to: Point) -> Vec<Point> {
+        let pick = |i: usize, axis: usize| if (i >> axis) & 1 == 0 { from } else { to }[axis];
+        (0..8)
+            .map(|i| [pick(i, 0), pick(i, 1), pick(i, 2)])
+            .collect()
+    }
+
+    /// The faces of a box over corners numbered as [`corners`] does, turned outward.
+    fn box_faces(first: usize) -> Vec<Vec<Vec<usize>>> {
+        [
+            [0, 2, 3, 1],
+            [4, 5, 7, 6],
+            [0, 1, 5, 4],
+            [2, 6, 7, 3],
+            [0, 4, 6, 2],
+            [1, 3, 7, 5],
+        ]
+        .map(|face| vec![face.map(|corner| corner + first).to_vec()])
+        .to_vec()
+    }
+
+    fn untagged(definition: &Definition) -> Result<Part, Error> {
+        let model = &SkpModel::default();
+        let tags = &Tags::new(model);
+        let look = Look { model, tags };
+        part(definition, "", &look, &mut Budget::new(&Limits::default()))
+    }
+
+    fn mapped(definition: &Definition) -> Vec<Body> {
+        untagged(definition).unwrap().bodies
+    }
+
+    fn summary(bodies: &[Body]) -> Vec<(usize, bool)> {
+        bodies.iter().map(|b| (b.faces.len(), b.closed)).collect()
+    }
+
+    /// Cubic inches, positive when the faces are turned outward.
+    fn volume(body: &Body) -> f64 {
+        let faces = body.faces.iter();
+        let loops = faces.flat_map(|face| std::iter::once(&face.outer).chain(&face.holes));
+        let sum: f64 = loops.map(|p| dot(area_vector(p), p[0]) / 3.0).sum();
+        sum / MM_PER_INCH.powi(3)
+    }
+
+    #[test]
+    fn a_shell_is_closed_only_when_every_edge_joins_two_faces() {
+        let points = corners([0.0; 3], [1.0; 3]);
+        let mut faces = box_faces(0);
+        assert_eq!(summary(&mapped(&shape(&points, &faces))), [(6, true)]);
+        faces.pop();
+        assert_eq!(summary(&mapped(&shape(&points, &faces))), [(5, false)]);
+    }
+
+    #[test]
+    fn a_wall_inside_a_shell_keeps_it_open() {
+        let points = corners([0.0; 3], [1.0; 3]);
+        let mut faces = box_faces(0);
+        faces.push(vec![vec![0, 1, 7, 6]]);
+        assert_eq!(summary(&mapped(&shape(&points, &faces))), [(7, false)]);
+    }
+
+    #[test]
+    fn a_flat_shell_is_not_closed() {
+        let points = corners([0.0; 3], [1.0; 3]);
+        let faces = [vec![vec![0, 1, 3, 2]], vec![vec![0, 2, 3, 1]]];
+        assert_eq!(summary(&mapped(&shape(&points, &faces))), [(2, false)]);
+    }
+
+    #[test]
+    fn a_tilted_flat_shell_is_not_closed_by_rounding() {
+        for step in 1..50 {
+            let (sin, cos) = (f64::from(step) * 0.031).sin_cos();
+            let tilt = |[x, y, _]: Point| [x * cos + 7.3, y + 0.1, x * sin - 5.9];
+            let points: Vec<_> = corners([0.0; 3], [1.7; 3]).into_iter().map(tilt).collect();
+            let faces = [vec![vec![0, 1, 3, 2]], vec![vec![3, 1, 0, 2]]];
+            let bodies = mapped(&shape(&points, &faces));
+            assert_eq!(summary(&bodies), [(2, false)], "{step}");
+        }
+    }
+
+    #[test]
+    fn separate_pieces_are_separate_bodies() {
+        let mut points = corners([0.0; 3], [1.0; 3]);
+        points.extend(corners([5.0; 3], [6.0; 3]));
+        points.extend(corners([9.0; 3], [10.0; 3]));
+        let mut faces = box_faces(0);
+        faces.push(vec![vec![8, 9, 11]]);
+        faces.extend(box_faces(16));
+        let bodies = mapped(&shape(&points, &faces));
+        assert_eq!(summary(&bodies), [(6, true), (1, false), (6, true)]);
+    }
+
+    #[test]
+    fn closed_bodies_face_outward_whichever_way_the_file_has_them() {
+        // Far from the origin, so a wrong sign can't hide.
+        let points = corners([100.0; 3], [101.0, 102.0, 103.0]);
+        for flipped in 0..64 {
+            let mut faces = box_faces(0);
+            for (index, face) in faces.iter_mut().enumerate() {
+                if (flipped >> index) & 1 == 1 {
+                    face[0].reverse();
+                }
+            }
+            let bodies = mapped(&shape(&points, &faces));
+            assert_eq!(summary(&bodies), [(6, true)]);
+            assert!((volume(&bodies[0]) - 6.0).abs() < 1e-6, "{flipped}");
+        }
+    }
+
+    /// Boxes in one group, each with whether its faces look inward.
+    fn nested(boxes: &[(Point, Point, bool)]) -> Vec<Body> {
+        let (mut points, mut faces) = (Vec::new(), Vec::new());
+        for &(from, to, inward) in boxes {
+            let mut own = box_faces(points.len());
+            if inward {
+                own.iter_mut().for_each(|face| face[0].reverse());
+            }
+            faces.extend(own);
+            points.extend(corners(from, to));
+        }
+        mapped(&shape(&points, &faces))
+    }
+
+    fn cavities(bodies: &[Body]) -> Vec<usize> {
+        bodies.iter().map(|body| body.cavities.len()).collect()
+    }
+
+    #[test]
+    fn a_sealed_cavity_stays_in_its_body_and_keeps_facing_inward() {
+        // The cavity comes first in the file, and a second box is around neither.
+        let cavity = ([4.0; 3], [6.0; 3], true);
+        let around = ([0.0; 3], [10.0; 3], false);
+        let bodies = nested(&[cavity, around, ([20.0; 3], [40.0; 3], false)]);
+        assert_eq!(summary(&bodies), [(6, true), (6, true)]);
+        assert_eq!(cavities(&bodies), [1, 0]);
+        let inner = Body {
+            faces: bodies[0].cavities[0].clone(),
+            ..bodies[1].clone()
+        };
+        assert!((volume(&inner) + 8.0).abs() < 1e-6);
+        assert!((volume(&bodies[0]) - 1000.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_cavity_may_touch_the_outside_with_its_first_corner() {
+        let mut points = corners([0.0; 3], [10.0; 3]);
+        points.extend([
+            [0.0, 5.0, 5.0],
+            [4.0, 4.0, 4.0],
+            [4.0, 7.0, 4.0],
+            [4.0, 5.0, 7.0],
+        ]);
+        let mut faces = box_faces(0);
+        // Looking into the tetrahedron.
+        faces.extend([[8, 9, 10], [8, 10, 11], [8, 11, 9], [9, 11, 10]].map(|f| vec![f.to_vec()]));
+        let bodies = mapped(&shape(&points, &faces));
+        assert_eq!(summary(&bodies), [(6, true)]);
+        assert_eq!(cavities(&bodies), [1]);
+        assert_eq!(bodies[0].cavities[0].len(), 4);
+    }
+
+    #[test]
+    fn a_cavity_may_touch_the_outside_with_every_corner() {
+        let mut points = corners([0.0; 3], [10.0; 3]);
+        for axis in 0..3 {
+            for end in [0.0, 10.0] {
+                let mut point = [5.0; 3];
+                point[axis] = end;
+                points.push(point);
+            }
+        }
+        let mut faces = box_faces(0);
+        for (x, y, z) in (0..8).map(|i| (8 + (i & 1), 10 + (i >> 1 & 1), 12 + (i >> 2))) {
+            // Looking inward: each step to the far side of an axis turns the triangle over.
+            let outward = (x + y + z) % 2 == 1;
+            let around = if outward {
+                vec![x, z, y]
+            } else {
+                vec![x, y, z]
+            };
+            faces.push(vec![around]);
+        }
+        let bodies = mapped(&shape(&points, &faces));
+        assert_eq!(summary(&bodies), [(6, true)]);
+        assert_eq!(cavities(&bodies), [1]);
+    }
+
+    #[test]
+    fn a_solid_inside_a_solid_stays_its_own_body() {
+        let bodies = nested(&[([0.0; 3], [10.0; 3], false), ([4.0; 3], [6.0; 3], false)]);
+        assert_eq!(cavities(&bodies), [0, 0]);
+    }
+
+    #[test]
+    fn a_cavity_belongs_to_the_smallest_body_around_it() {
+        let bodies = nested(&[
+            ([0.0; 3], [20.0; 3], false),
+            ([1.0; 3], [19.0; 3], true),
+            ([4.0; 3], [12.0; 3], false),
+            ([6.0; 3], [8.0; 3], true),
+        ]);
+        assert_eq!(cavities(&bodies), [1, 1]);
+        assert!((volume(&bodies[0]) - 8000.0).abs() < 1e-6);
+        assert!((volume(&bodies[1]) - 512.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn an_inward_shell_in_the_notch_of_a_body_is_a_solid() {
+        // In mid-air, then standing on the same ground plane as the body.
+        for (from, to) in [([5.0; 3], [7.0; 3]), ([5.0, 5.5, 0.0], [5.4, 5.9, 2.0])] {
+            let bodies = beside_notch(from, to);
+            assert_eq!(summary(&bodies), [(8, true), (6, true)]);
+            assert_eq!(cavities(&bodies), [0, 0]);
+            assert!(volume(&bodies[1]) > 0.1);
+        }
+    }
+
+    fn beside_notch(from: Point, to: Point) -> Vec<Body> {
+        // An L-shaped body whose outline box is around the other shell, but not its material.
+        let outline = [
+            [0., 0.],
+            [10., 0.],
+            [10., 3.],
+            [3., 3.],
+            [3., 10.],
+            [0., 10.],
+        ];
+        let mut points: Vec<Point> = Vec::new();
+        for z in [0.0, 10.0] {
+            points.extend(outline.map(|[x, y]| [x, y, z]));
+        }
+        let mut faces = vec![vec![(0..6).rev().collect()], vec![(6..12).collect()]];
+        faces.extend((0..6).map(|i| vec![vec![i, (i + 1) % 6, (i + 1) % 6 + 6, i + 6]]));
+        let mut inner = box_faces(12);
+        inner.iter_mut().for_each(|face| face[0].reverse());
+        faces.extend(inner);
+        points.extend(corners(from, to));
+        mapped(&shape(&points, &faces))
+    }
+
+    #[test]
+    fn cavity_work_is_limited_even_when_nothing_is_around_anything() {
+        let shells: Vec<Shell> = (0..2000)
+            .map(|index| Shell {
+                faces: vec![Bounded {
+                    face: Face {
+                        outer: vec![[0.0; 3]; 3],
+                        holes: Vec::new(),
+                        color: None,
+                    },
+                    edges: Vec::new(),
+                    tag: None,
+                    hidden: false,
+                    front: None,
+                    back: None,
+                }],
+                closed: Some(Closed {
+                    volume: 1.0,
+                    inward: index % 2 == 0,
+                    low: [f64::from(index); 3],
+                    high: [f64::from(index) + 0.5; 3],
+                }),
+            })
+            .collect();
+        assert!(holders(&shells, &mut 0).is_ok());
+        let mut nearly = MOST_CAVITY_WORK - 500_000;
+        assert!(holders(&shells, &mut nearly).is_err());
+    }
+
+    #[test]
+    fn a_hole_through_a_box_is_kept_and_closed() {
+        let mut points = corners([0.0; 3], [3.0; 3]);
+        points.extend(corners([1.0, 1.0, 0.0], [2.0, 2.0, 3.0]));
+        let mut faces = box_faces(0);
+        faces.extend(box_faces(8).into_iter().skip(2));
+        for reversed in [false, true] {
+            let mut faces = faces.clone();
+            for (face, mut hole) in [(0, vec![8, 9, 11, 10]), (1, vec![12, 14, 15, 13])] {
+                if reversed {
+                    hole.reverse();
+                }
+                faces[face].push(hole);
+            }
+            let bodies = mapped(&shape(&points, &faces));
+            assert_eq!(summary(&bodies), [(10, true)]);
+            assert!((volume(&bodies[0]) - 24.0).abs() < 1e-6);
+            let holes: Vec<_> = bodies[0].faces.iter().map(|f| f.holes.len()).collect();
+            assert_eq!(holes, [1, 1, 0, 0, 0, 0, 0, 0, 0, 0]);
+        }
+    }
+
+    #[test]
+    fn transforms_become_column_major_millimeters_with_the_scale_folded_in() {
+        let rows = [1., 2., 3., 4., 5., 6., 7., 8., 9., 1., 2., 3.];
+        let mut scaled = rows.to_vec();
+        scaled.push(2.0);
+        let expected = [
+            2., 8., 14., 0., 4., 10., 16., 0., 6., 12., 18., 0., 50.8, 101.6, 152.4, 1.,
+        ];
+        let got = transform(&scaled).unwrap();
+        for (got, want) in got.iter().zip(expected) {
+            assert!((got - want).abs() < 1e-9, "{got} is not {want}");
+        }
+        assert_eq!(transform(&[]).unwrap(), IDENTITY);
+        assert!(transform(&rows).is_ok());
+        assert!(transform(&rows[..9]).is_err());
+        scaled[4] = f64::NAN;
+        assert!(transform(&scaled).is_err());
+    }
+
+    /// A model whose definition 1 holds `copies` placements of definition 2, and so on down.
+    fn chain(levels: i64, copies: usize, last: Option<i64>) -> SkpModel {
+        let place = |id| openskp::Instance {
+            ref_idx: Some(id),
+            ..Default::default()
+        };
+        let mut model = SkpModel::default();
+        model.root_mut().instances.push(place(1));
+        for id in 1..=levels {
+            let below = if id < levels { Some(id + 1) } else { last };
+            let definition = Definition {
+                id,
+                instances: below.map(|id| vec![place(id); copies]).unwrap_or_default(),
+                ..Default::default()
+            };
+            model.definitions.insert(id, definition);
+        }
+        model
+    }
+
+    #[test]
+    fn nested_placements_share_parts_and_name_their_parent() {
+        let doc = document(&chain(3, 2, None), &Limits::default()).unwrap();
+        assert_eq!(doc.parts.len(), 3);
+        let parents: Vec<_> = doc.instances.iter().map(|i| (i.part, i.parent)).collect();
+        assert_eq!(
+            parents,
+            [
+                (0, None),
+                (1, Some(0)),
+                (2, Some(1)),
+                (2, Some(1)),
+                (1, Some(0)),
+                (2, Some(4)),
+                (2, Some(4)),
+            ]
+        );
+    }
+
+    #[test]
+    fn runaway_nesting_is_refused() {
+        let limits = Limits::default();
+        assert!(matches!(
+            document(&chain(40, 2, None), &limits),
+            Err(Error::TooComplex { .. })
+        ));
+        assert!(matches!(
+            document(&chain(500, 1, None), &limits),
+            Err(Error::TooComplex { .. })
+        ));
+        for last in [1, 3, 99] {
+            assert!(matches!(
+                document(&chain(3, 1, Some(last)), &limits),
+                Err(Error::Unreadable(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn a_partly_read_file_is_refused() {
+        let mut model = SkpModel::default();
+        model.unread_root_entities = 2;
+        assert_eq!(
+            document(&model, &Limits::default()),
+            Err(Error::Incomplete { unread: 2 })
+        );
+    }
+
+    #[test]
+    fn a_broken_boundary_is_refused() {
+        let points = corners([0.0; 3], [1.0; 3]);
+        let whole = shape(&points, &box_faces(0));
+        assert!(untagged(&whole).is_ok());
+        let refused = |change: &dyn Fn(&mut Definition)| {
+            let mut broken = whole.clone();
+            change(&mut broken);
+            match untagged(&broken) {
+                Err(Error::Unreadable(why)) => why,
+                other => panic!("{other:?}"),
+            }
+        };
+        let first = |d: &mut Definition| d.faces.values_mut().next().unwrap().loops[0].clone();
+        let missing_edge = refused(&|d| {
+            let id = first(d)[0].edge_id;
+            d.edges.remove(&id);
+        });
+        assert!(missing_edge.contains("missing edge"), "{missing_edge}");
+        let gap = refused(&|d| {
+            d.faces.values_mut().next().unwrap().loops[0].remove(1);
+        });
+        assert!(gap.contains("not a closed loop"), "{gap}");
+        let missing_vertex = refused(&|d| {
+            d.vertices.remove(&1);
+        });
+        assert!(
+            missing_vertex.contains("missing vertex"),
+            "{missing_vertex}"
+        );
+        let no_length = refused(&|d| {
+            let id = first(d)[0].edge_id;
+            let edge = d.edges.get_mut(&id).unwrap();
+            edge.v2_id = edge.v1_id;
+        });
+        assert!(no_length.contains("no length"), "{no_length}");
+        let not_a_number = refused(&|d| d.vertices.get_mut(&1).unwrap().x = f64::NAN);
+        assert!(
+            not_a_number.contains("no usable position"),
+            "{not_a_number}"
+        );
+    }
+
+    #[test]
+    fn long_names_in_many_copies_are_refused() {
+        let mut model = chain(10, 2, None);
+        let deepest = model.definitions.get_mut(&9).unwrap();
+        for placement in &mut deepest.instances {
+            placement.name = "x".repeat(1 << 20);
+        }
+        assert!(matches!(
+            document(&model, &Limits::default()),
+            Err(Error::TooComplex { .. })
+        ));
+    }
+
+    #[test]
+    fn pictures_are_left_out() {
+        let mut model = chain(1, 1, None);
+        model.definitions.get_mut(&1).unwrap().is_image = true;
+        let doc = document(&model, &Limits::default()).unwrap();
+        assert_eq!(doc, Document::default());
+    }
+
+    #[test]
+    fn many_copies_of_many_pictures_are_refused() {
+        let mut model = chain(2, 2000, None);
+        let placement = model.root().instances[0].clone();
+        model.root_mut().instances = vec![placement; 2000];
+        model.definitions.get_mut(&2).unwrap().is_image = true;
+        assert!(matches!(
+            document(&model, &Limits::default()),
+            Err(Error::TooComplex { .. })
+        ));
+    }
+
+    /// A box in a group, in a model with the tags `Layer0`, `Legs`, and `Notes` (switched off).
+    fn tagged(change: impl FnOnce(&mut Definition, &mut openskp::Instance)) -> Document {
+        let mut model = chain(1, 0, None);
+        for (name, hidden) in [("Layer0", false), ("Legs", false), ("Notes", true)] {
+            model.layers.push(openskp::Layer {
+                name: name.into(),
+                hidden,
+                ..Default::default()
+            });
+        }
+        let mut boxed = shape(&corners([0.0; 3], [1.0; 3]), &box_faces(0));
+        boxed.id = 1;
+        let mut placement = model.root().instances[0].clone();
+        change(&mut boxed, &mut placement);
+        model.definitions.insert(1, boxed);
+        model.root_mut().instances = vec![placement];
+        document(&model, &Limits::default()).unwrap()
+    }
+
+    fn body(doc: &Document) -> (Option<&str>, bool) {
+        let body = &doc.parts[0].bodies[0];
+        (body.layer.as_deref(), body.hidden)
+    }
+
+    #[test]
+    fn a_placement_keeps_its_tag_and_is_hidden_through_it() {
+        for (layer, tag, hide, hidden) in [
+            ("", None, false, false),
+            ("", None, true, true),
+            ("Layer0", None, false, false),
+            ("Legs", Some("Legs"), false, false),
+            ("Notes", Some("Notes"), false, true),
+            ("Lost", None, false, false),
+        ] {
+            let doc = tagged(|_, placement| {
+                placement.layer = layer.into();
+                placement.hidden = hide;
+            });
+            let placed = &doc.instances[0];
+            assert_eq!(
+                (placed.layer.as_deref(), placed.hidden),
+                (tag, hidden),
+                "{layer}"
+            );
+            assert_eq!(body(&doc), (None, false), "{layer}");
+        }
+    }
+
+    #[test]
+    fn a_body_has_a_tag_only_when_all_its_faces_do() {
+        let all = tagged(|boxed, _| {
+            boxed
+                .faces
+                .values_mut()
+                .for_each(|f| f.layer = "Legs".into())
+        });
+        assert_eq!(body(&all), (Some("Legs"), false));
+        let but_one = tagged(|boxed, _| {
+            let faces = boxed.faces.values_mut().skip(1);
+            faces.for_each(|f| f.layer = "Legs".into());
+        });
+        assert_eq!(body(&but_one), (None, false));
+    }
+
+    #[test]
+    fn a_body_is_hidden_only_when_all_its_faces_are() {
+        // Some hidden one by one, the rest through their tag.
+        let hide = |face: &mut openskp::Face| match face.id % 2 {
+            0 => face.hidden = true,
+            _ => face.layer = "Notes".into(),
+        };
+        let all = tagged(|boxed, _| boxed.faces.values_mut().for_each(hide));
+        assert_eq!(body(&all), (None, true));
+        let but_one = tagged(|boxed, _| boxed.faces.values_mut().skip(1).for_each(hide));
+        assert_eq!(body(&but_one), (None, false));
+    }
+
+    #[test]
+    fn faces_in_older_files_get_their_tag_by_number() {
+        let number = |id| {
+            tagged(|boxed, _| {
+                boxed.faces.values_mut().for_each(|f| f.layer_id = Some(id));
+                let edge = boxed.edges.values_mut().next().unwrap();
+                (edge.layer, edge.layer_id) = ("Notes".into(), Some(7));
+            })
+        };
+        assert_eq!(body(&number(7)), (Some("Notes"), true));
+        assert_eq!(body(&number(0)), (None, false));
+        assert_eq!(body(&number(8)), (None, false));
+        assert_eq!([7, 0, 8].map(|id| number(id).unnamed_tags), [0, 0, 6]);
+    }
+
+    #[test]
+    fn one_long_tag_name_on_many_copies_is_refused() {
+        let mut model = chain(2, 100, None);
+        let name = "x".repeat(1000);
+        model.layers.push(openskp::Layer {
+            name: name.clone(),
+            ..Default::default()
+        });
+        let copies = &mut model.definitions.get_mut(&1).unwrap().instances;
+        copies.iter_mut().for_each(|copy| copy.layer = name.clone());
+        let limits = Limits {
+            max_name_bytes: 99_999,
+            ..Limits::default()
+        };
+        let refused = document(&model, &limits);
+        assert!(matches!(refused, Err(Error::TooComplex { .. })));
+    }
+}

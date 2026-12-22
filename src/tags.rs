@@ -1,0 +1,106 @@
+//! SketchUp's tags, called layers before 2020: their names, and which are switched off.
+
+use std::collections::HashMap;
+
+use openskp::{EntityId, SkpModel};
+
+use crate::{Error, Limits};
+
+/// What SketchUp calls the tag of everything that has none.
+const UNTAGGED: [&str; 2] = ["Layer0", "Untagged"];
+
+struct Tag {
+    name: String,
+    hidden: bool,
+}
+
+pub(crate) struct Tags {
+    tags: Vec<Tag>,
+    by_name: HashMap<String, usize>,
+    by_id: HashMap<EntityId, usize>,
+    untagged: Option<usize>,
+}
+
+impl Tags {
+    pub(crate) fn new(model: &SkpModel) -> Self {
+        let named = |layer: &openskp::Layer| Tag {
+            name: layer.name.clone(),
+            hidden: layer.hidden,
+        };
+        let tags: Vec<Tag> = model.layers.iter().map(named).collect();
+        let mut by_name = HashMap::new();
+        for (index, tag) in tags.iter().enumerate() {
+            by_name.entry(tag.name.clone()).or_insert(index);
+        }
+        // Faces in files from before SketchUp 2021 give only the number of their tag. Edges give
+        // both the number and the name.
+        let definitions = std::iter::once(model.root()).chain(model.definitions.values());
+        let by_id = definitions
+            .flat_map(|definition| definition.edges.values())
+            .filter_map(|edge| Some((edge.layer_id?, *by_name.get(&edge.layer)?)))
+            .collect();
+        let untagged = UNTAGGED.iter().find_map(|name| by_name.get(*name).copied());
+        Self {
+            tags,
+            by_name,
+            by_id,
+            untagged,
+        }
+    }
+
+    pub(crate) fn named(&self, name: &str) -> Option<usize> {
+        if name.is_empty() {
+            return self.untagged;
+        }
+        self.by_name.get(name).copied()
+    }
+
+    pub(crate) fn of_face(&self, face: &openskp::Face) -> Option<usize> {
+        match face.layer_id {
+            Some(id) if face.layer.is_empty() && id != 0 => self.by_id.get(&id).copied(),
+            _ => self.named(&face.layer),
+        }
+    }
+
+    /// The name to show, which the untagged have none of.
+    pub(crate) fn name(&self, tag: Option<usize>) -> Option<&str> {
+        let tag = tag.filter(|_| tag != self.untagged)?;
+        self.tags.get(tag).map(|tag| tag.name.as_str())
+    }
+
+    pub(crate) fn hidden(&self, tag: Option<usize>) -> bool {
+        tag.and_then(|tag| self.tags.get(tag))
+            .is_some_and(|tag| tag.hidden)
+    }
+}
+
+/// Counts the names copied into the document. Every placed copy and every body holds its own, so
+/// one long name in a small file can add up to more than fits in memory.
+pub(crate) struct Names {
+    used: usize,
+    limit: usize,
+}
+
+impl Names {
+    pub(crate) fn new(limits: &Limits) -> Self {
+        Self {
+            used: 0,
+            limit: limits.max_name_bytes,
+        }
+    }
+
+    pub(crate) fn keep<T: AsRef<str>>(&mut self, name: Option<T>) -> Result<Option<String>, Error> {
+        let Some(name) = name else {
+            return Ok(None);
+        };
+        let name = name.as_ref();
+        self.used = self.used.saturating_add(name.len());
+        if self.used > self.limit {
+            return Err(Error::TooComplex {
+                what: "bytes of component and tag names",
+                limit: self.limit as u64,
+            });
+        }
+        Ok(Some(name.to_owned()))
+    }
+}

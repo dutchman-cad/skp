@@ -20,6 +20,7 @@
 
 mod map;
 mod rigid;
+mod tags;
 
 use std::fmt;
 
@@ -47,9 +48,9 @@ pub struct Body {
     /// holes are never patched to force a solid. The outer loops of a closed body run
     /// counterclockwise seen from outside.
     pub closed: bool,
-    /// The SketchUp tag (layer) name, if any.
+    /// The SketchUp tag (layer) all its faces have. `None` when they are untagged or differ.
     pub layer: Option<String>,
-    /// Hidden in SketchUp, directly or through its tag.
+    /// Every face is hidden in SketchUp, directly or through its tag.
     pub hidden: bool,
 }
 
@@ -76,6 +77,10 @@ pub struct Instance {
     pub parent: Option<usize>,
     pub name: Option<String>,
     pub transform: [f64; 16],
+    /// The SketchUp tag (layer) of this placement, if any.
+    pub layer: Option<String>,
+    /// This placement is hidden in SketchUp, directly or through its tag. What is nested in it is
+    /// then out of sight too, but is marked only if it is hidden itself.
     pub hidden: bool,
 }
 

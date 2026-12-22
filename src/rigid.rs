@@ -198,6 +198,7 @@ mod tests {
             parent,
             name: None,
             transform: join(&linear, origin),
+            layer: None,
             hidden: false,
         }
     }

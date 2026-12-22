@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use openskp::{CoEdge, Definition, EntityId, SkpModel};
 
+use crate::tags::{Names, Tags};
 use crate::{Body, Document, Error, Face, Instance, Limits, Part, Point};
 
 /// SketchUp stores every length in inches, whatever unit the model displays.
@@ -30,11 +31,14 @@ pub(crate) fn document(model: &SkpModel, limits: &Limits) -> Result<Document, Er
         });
     }
     let mut doc = Document::default();
+    let tags = Tags::new(model);
+    let mut names = Names::new(limits);
     if !model.root().faces.is_empty() {
         doc.root = Some(0);
-        doc.parts.push(part(model.root(), "Model")?);
+        doc.parts
+            .push(part(model.root(), "Model", &tags, &mut names)?);
     }
-    place(model, limits, &mut doc)?;
+    place(model, limits, &tags, &mut names, &mut doc)?;
     Ok(doc)
 }
 
@@ -47,10 +51,15 @@ struct Pending<'a> {
 
 /// Walks the placements from the model root, parents before children and in file order, adding a
 /// part the first time a definition is placed.
-fn place(model: &SkpModel, limits: &Limits, doc: &mut Document) -> Result<(), Error> {
+fn place(
+    model: &SkpModel,
+    limits: &Limits,
+    tags: &Tags,
+    names: &mut Names,
+    doc: &mut Document,
+) -> Result<(), Error> {
     let mut parts: HashMap<EntityId, usize> = HashMap::new();
     let mut stack = Vec::new();
-    let mut name_bytes = 0;
     let mut visited = 0;
     push_children(
         model,
@@ -75,7 +84,8 @@ fn place(model: &SkpModel, limits: &Limits, doc: &mut Document) -> Result<(), Er
         let index = match parts.get(&definition.id) {
             Some(&index) => index,
             None => {
-                doc.parts.push(part(definition, &definition.name)?);
+                doc.parts
+                    .push(part(definition, &definition.name, tags, names)?);
                 parts.insert(definition.id, doc.parts.len() - 1);
                 doc.parts.len() - 1
             }
@@ -83,21 +93,15 @@ fn place(model: &SkpModel, limits: &Limits, doc: &mut Document) -> Result<(), Er
         if contains_itself(doc, index, next.parent) {
             return Err(unreadable("a component contains itself"));
         }
-        // Every copy holds its own name, so a long one inside many copies adds up.
-        name_bytes += next.placement.name.len();
-        if name_bytes > limits.max_name_bytes {
-            return Err(Error::TooComplex {
-                what: "bytes of component names",
-                limit: limits.max_name_bytes as u64,
-            });
-        }
+        let tag = tags.named(&next.placement.layer);
         let placed = doc.instances.len();
         doc.instances.push(Instance {
             part: index,
             parent: next.parent,
-            name: Some(next.placement.name.clone()).filter(|name| !name.is_empty()),
+            name: names.keep(Some(&next.placement.name).filter(|name| !name.is_empty()))?,
             transform: transform(&next.placement.matrix)?,
-            hidden: next.placement.hidden,
+            layer: names.keep(tags.name(tag))?,
+            hidden: next.placement.hidden || tags.hidden(tag),
         });
         push_children(
             model,
@@ -198,14 +202,19 @@ fn transform(matrix: &[f64]) -> Result<[f64; 16], Error> {
     }
 }
 
-fn part(definition: &Definition, name: &str) -> Result<Part, Error> {
+fn part(
+    definition: &Definition,
+    name: &str,
+    tags: &Tags,
+    names: &mut Names,
+) -> Result<Part, Error> {
     let faces = definition.faces.values();
     let faces = faces
-        .map(|face| Bounded::new(definition, face))
+        .map(|face| Bounded::new(definition, face, tags))
         .collect::<Result<Vec<_>, _>>()?;
     Ok(Part {
         name: name.to_owned(),
-        bodies: bodies(faces)?,
+        bodies: bodies(faces, tags, names)?,
     })
 }
 
@@ -213,10 +222,12 @@ fn part(definition: &Definition, name: &str) -> Result<Part, Error> {
 struct Bounded {
     face: Face,
     edges: Vec<(EntityId, bool)>,
+    tag: Option<usize>,
+    hidden: bool,
 }
 
 impl Bounded {
-    fn new(definition: &Definition, face: &openskp::Face) -> Result<Self, Error> {
+    fn new(definition: &Definition, face: &openskp::Face, tags: &Tags) -> Result<Self, Error> {
         let mut loops = face.loops.iter().map(|edges| boundary(definition, edges));
         let (outer, mut edges) = loops
             .next()
@@ -232,13 +243,20 @@ impl Bounded {
             holes.push(points);
             edges.append(&mut around);
         }
+        let tag = tags.of_face(face);
+        let hidden = face.hidden || tags.hidden(tag);
         let color = None;
         let face = Face {
             outer,
             holes,
             color,
         };
-        Ok(Bounded { face, edges })
+        Ok(Bounded {
+            face,
+            edges,
+            tag,
+            hidden,
+        })
     }
 
     fn flip(&mut self) {
@@ -307,7 +325,7 @@ fn boundary(definition: &Definition, edges: &[CoEdge]) -> Result<Boundary, Error
 
 /// Splits faces into the pieces that hang together through shared edges, in the order of each
 /// piece's first face, and turns the faces of a closed piece outward.
-fn bodies(faces: Vec<Bounded>) -> Result<Vec<Body>, Error> {
+fn bodies(faces: Vec<Bounded>, tags: &Tags, names: &mut Names) -> Result<Vec<Body>, Error> {
     let mut uses: BTreeMap<EntityId, Vec<(usize, bool)>> = BTreeMap::new();
     for (index, face) in faces.iter().enumerate() {
         for &(edge, forward) in &face.edges {
@@ -373,17 +391,22 @@ fn bodies(faces: Vec<Bounded>) -> Result<Vec<Body>, Error> {
             cavities.entry(holder).or_default().push(inward.collect());
         }
     }
-    let kept = shells.into_iter().enumerate().zip(&holders);
-    let kept = kept.filter(|(_, holder)| holder.is_none());
-    Ok(kept
-        .map(|((index, shell), _)| Body {
+    let mut out = Vec::new();
+    for ((index, shell), holder) in shells.into_iter().enumerate().zip(&holders) {
+        if holder.is_some() {
+            continue;
+        }
+        let tag = shell.faces.first().and_then(|bounded| bounded.tag);
+        let shared = shell.faces.iter().all(|bounded| bounded.tag == tag);
+        out.push(Body {
+            layer: names.keep(tags.name(tag.filter(|_| shared)))?,
+            hidden: shell.faces.iter().all(|bounded| bounded.hidden),
             faces: shell.faces.into_iter().map(|b| b.face).collect(),
             cavities: cavities.remove(&index).unwrap_or_default(),
             closed: shell.closed.is_some(),
-            layer: None,
-            hidden: false,
-        })
-        .collect())
+        });
+    }
+    Ok(out)
 }
 
 struct Shell {
@@ -660,8 +683,13 @@ mod tests {
         .to_vec()
     }
 
+    fn untagged(definition: &Definition) -> Result<Part, Error> {
+        let tags = Tags::new(&SkpModel::default());
+        part(definition, "", &tags, &mut Names::new(&Limits::default()))
+    }
+
     fn mapped(definition: &Definition) -> Vec<Body> {
-        part(definition, "").unwrap().bodies
+        untagged(definition).unwrap().bodies
     }
 
     fn summary(bodies: &[Body]) -> Vec<(usize, bool)> {
@@ -934,11 +962,11 @@ mod tests {
     fn a_broken_boundary_is_refused() {
         let points = corners([0.0; 3], [1.0; 3]);
         let whole = shape(&points, &box_faces(0));
-        assert!(part(&whole, "").is_ok());
+        assert!(untagged(&whole).is_ok());
         let refused = |change: &dyn Fn(&mut Definition)| {
             let mut broken = whole.clone();
             change(&mut broken);
-            match part(&broken, "") {
+            match untagged(&broken) {
                 Err(Error::Unreadable(why)) => why,
                 other => panic!("{other:?}"),
             }
@@ -1004,5 +1032,114 @@ mod tests {
             document(&model, &Limits::default()),
             Err(Error::TooComplex { .. })
         ));
+    }
+
+    /// A box in a group, in a model with the tags `Layer0`, `Legs`, and `Notes` (switched off).
+    fn tagged(change: impl FnOnce(&mut Definition, &mut openskp::Instance)) -> Document {
+        let mut model = chain(1, 0, None);
+        for (name, hidden) in [("Layer0", false), ("Legs", false), ("Notes", true)] {
+            model.layers.push(openskp::Layer {
+                name: name.into(),
+                hidden,
+                ..Default::default()
+            });
+        }
+        let mut boxed = shape(&corners([0.0; 3], [1.0; 3]), &box_faces(0));
+        boxed.id = 1;
+        let mut placement = model.root().instances[0].clone();
+        change(&mut boxed, &mut placement);
+        model.definitions.insert(1, boxed);
+        model.root_mut().instances = vec![placement];
+        document(&model, &Limits::default()).unwrap()
+    }
+
+    fn body(doc: &Document) -> (Option<&str>, bool) {
+        let body = &doc.parts[0].bodies[0];
+        (body.layer.as_deref(), body.hidden)
+    }
+
+    #[test]
+    fn a_placement_keeps_its_tag_and_is_hidden_through_it() {
+        for (layer, tag, hide, hidden) in [
+            ("", None, false, false),
+            ("", None, true, true),
+            ("Layer0", None, false, false),
+            ("Legs", Some("Legs"), false, false),
+            ("Notes", Some("Notes"), false, true),
+            ("Lost", None, false, false),
+        ] {
+            let doc = tagged(|_, placement| {
+                placement.layer = layer.into();
+                placement.hidden = hide;
+            });
+            let placed = &doc.instances[0];
+            assert_eq!(
+                (placed.layer.as_deref(), placed.hidden),
+                (tag, hidden),
+                "{layer}"
+            );
+            assert_eq!(body(&doc), (None, false), "{layer}");
+        }
+    }
+
+    #[test]
+    fn a_body_has_a_tag_only_when_all_its_faces_do() {
+        let all = tagged(|boxed, _| {
+            boxed
+                .faces
+                .values_mut()
+                .for_each(|f| f.layer = "Legs".into())
+        });
+        assert_eq!(body(&all), (Some("Legs"), false));
+        let but_one = tagged(|boxed, _| {
+            let faces = boxed.faces.values_mut().skip(1);
+            faces.for_each(|f| f.layer = "Legs".into());
+        });
+        assert_eq!(body(&but_one), (None, false));
+    }
+
+    #[test]
+    fn a_body_is_hidden_only_when_all_its_faces_are() {
+        // Some hidden one by one, the rest through their tag.
+        let hide = |face: &mut openskp::Face| match face.id % 2 {
+            0 => face.hidden = true,
+            _ => face.layer = "Notes".into(),
+        };
+        let all = tagged(|boxed, _| boxed.faces.values_mut().for_each(hide));
+        assert_eq!(body(&all), (None, true));
+        let but_one = tagged(|boxed, _| boxed.faces.values_mut().skip(1).for_each(hide));
+        assert_eq!(body(&but_one), (None, false));
+    }
+
+    #[test]
+    fn faces_in_older_files_get_their_tag_by_number() {
+        let number = |id| {
+            tagged(|boxed, _| {
+                boxed.faces.values_mut().for_each(|f| f.layer_id = Some(id));
+                let edge = boxed.edges.values_mut().next().unwrap();
+                (edge.layer, edge.layer_id) = ("Notes".into(), Some(7));
+            })
+        };
+        assert_eq!(body(&number(7)), (Some("Notes"), true));
+        assert_eq!(body(&number(0)), (None, false));
+        assert_eq!(body(&number(8)), (None, false));
+    }
+
+    #[test]
+    fn one_long_tag_name_on_many_copies_is_refused() {
+        let mut model = chain(2, 100, None);
+        let name = "x".repeat(1000);
+        model.layers.push(openskp::Layer {
+            name: name.clone(),
+            ..Default::default()
+        });
+        let copies = &mut model.definitions.get_mut(&1).unwrap().instances;
+        copies.iter_mut().for_each(|copy| copy.layer = name.clone());
+        let limits = Limits {
+            max_name_bytes: 99_999,
+            ..Limits::default()
+        };
+        let refused = document(&model, &limits);
+        assert!(matches!(refused, Err(Error::TooComplex { .. })));
     }
 }

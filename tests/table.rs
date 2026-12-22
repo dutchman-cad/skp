@@ -1,7 +1,8 @@
 //! A table of what the reader makes of a folder of `.skp` files, for checking public files that
 //! can't be kept here. Run it with
 //! `DUTCHMAN_SKP_FILES=<folder> cargo test --test table -- --ignored --nocapture`.
-//! Without the variable it reads the sample files in cargo's checkout of OpenSKP.
+//! Without the variable it reads the sample files in cargo's checkout of OpenSKP, and the folder
+//! `public-files` here if there is one. Never commit that folder.
 
 use dutchman_skp::{Document, Limits};
 use std::path::{Path, PathBuf};
@@ -74,15 +75,25 @@ fn measure(doc: &Document) -> (usize, usize, usize, [f64; 3]) {
 #[test]
 #[ignore = "reads files that are not in this repository"]
 fn table() {
-    let folder = std::env::var_os("DUTCHMAN_SKP_FILES").map_or_else(samples, PathBuf::from);
+    if let Some(folder) = std::env::var_os("DUTCHMAN_SKP_FILES") {
+        return print_table(Path::new(&folder));
+    }
+    print_table(&samples());
+    let more = Path::new(env!("CARGO_MANIFEST_DIR")).join("public-files");
+    if more.is_dir() {
+        print_table(&more);
+    }
+}
+
+fn print_table(folder: &Path) {
     let mut files = Vec::new();
-    collect(&folder, &mut files);
+    collect(folder, &mut files);
     files.sort();
     println!("| File | Parts | Placed | Faces | Closed | Open | Size (mm) | ms |");
     println!("|---|---|---|---|---|---|---|---|");
     let mut refused = 0;
     for path in &files {
-        let name = path.strip_prefix(&folder).unwrap().display();
+        let name = path.strip_prefix(folder).unwrap().display();
         let bytes = std::fs::read(path).unwrap();
         let start = Instant::now();
         let read = dutchman_skp::read(&bytes, &Limits::default());

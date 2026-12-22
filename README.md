@@ -15,7 +15,8 @@ each component once, and every placement with its transform, in millimeters. A d
 that could only be read in part, is refused with a clear error.
 
 Not done yet: tags (layers), hidden objects other than hidden placements, colors, and merging
-coplanar faces. Until then a hidden face is returned like any other. The plan is in the
+coplanar faces. Until then a hidden face is returned like any other.
+Imported pictures are left out. The plan is in the
 [spec issue](https://github.com/dutchman-cad/skp/issues/1). Help is welcome.
 
 ## Running the tests

@@ -26,7 +26,7 @@ use std::fmt;
 pub type Point = [f64; 3];
 
 /// A planar face: its outer boundary and any holes, each a closed loop of points in order
-/// (the last point is not repeated).
+/// (the last point is not repeated). Holes run the other way around from the outer boundary.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Face {
     pub outer: Vec<Point>,
@@ -41,7 +41,8 @@ pub struct Face {
 pub struct Body {
     pub faces: Vec<Face>,
     /// True when the faces close into a watertight shell. An open body stays a surface body;
-    /// holes are never patched to force a solid.
+    /// holes are never patched to force a solid. The outer loops of a closed body run
+    /// counterclockwise seen from outside.
     pub closed: bool,
     /// The SketchUp tag (layer) name, if any.
     pub layer: Option<String>,
@@ -117,6 +118,8 @@ pub struct Limits {
     pub max_bytes: u64,
     /// Placed components, counting each one inside every copy of what holds it.
     pub max_instances: usize,
+    /// Bytes of names over all placed components.
+    pub max_name_bytes: usize,
     /// How deep components may nest.
     pub max_depth: usize,
 }
@@ -126,6 +129,7 @@ impl Default for Limits {
         Limits {
             max_bytes: 1 << 30,
             max_instances: 1_000_000,
+            max_name_bytes: 64 << 20,
             max_depth: 100,
         }
     }

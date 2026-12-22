@@ -39,7 +39,11 @@ impl Document {
             let linear = multiply(&above, &linear);
             let origin = apply(&above, origin);
             let (rotation, rest) = factor(&linear).ok_or_else(flat)?;
-            let key = (instance.part, key(&rest));
+            // Far outside anything SketchUp can hold, where rounding would mix up two scales.
+            if !origin.iter().all(|at| at.is_finite()) {
+                return Err(vast());
+            }
+            let key = (instance.part, key(&rest).ok_or_else(vast)?);
             let part = match parts.get(&key) {
                 Some(&part) => part,
                 None => {
@@ -133,13 +137,24 @@ fn scaled(part: &Part, rest: &Linear) -> Part {
     part
 }
 
-/// Scales closer together than the tolerance share a part.
-fn key(rest: &Linear) -> [i64; 9] {
+fn vast() -> Error {
+    Error::Unreadable("a placement is too large to be real".into())
+}
+
+/// Scales closer together than the tolerance share a part. `None` for a scale too large to tell
+/// from its neighbors.
+fn key(rest: &Linear) -> Option<[i64; 9]> {
+    const MOST: f64 = (1_i64 << 53) as f64;
     let mut key = [0; 9];
     for (slot, value) in key.iter_mut().zip(rest.as_flattened()) {
-        *slot = (value / TOLERANCE).round() as i64;
+        let steps = (value / TOLERANCE).round();
+        // Written so that not-a-number is refused too.
+        if !(steps.abs() < MOST) {
+            return None;
+        }
+        *slot = steps as i64;
     }
-    key
+    Some(key)
 }
 
 fn split(transform: &[f64; 16]) -> (Linear, Point) {
@@ -365,6 +380,23 @@ mod tests {
         }
         assert!(doc.with_rigid_placements(&limits).is_err());
         doc.parts[0].bodies[0].layer = None;
+        assert!(doc.with_rigid_placements(&limits).is_ok());
+    }
+
+    #[test]
+    fn placements_too_large_to_be_real_are_refused() {
+        let scale = |s: f64| [[s, 0.0, 0.0], [0.0, s, 0.0], [0.0, 0.0, s]];
+        let limits = Limits::default();
+        for s in [1e13, 1e150] {
+            let doc = document(vec![placed(0, None, scale(s), [0.0; 3])]);
+            assert!(doc.with_rigid_placements(&limits).is_err(), "{s}");
+        }
+        let doc = document(vec![
+            placed(0, None, scale(2.0), [0.0; 3]),
+            placed(0, Some(0), scale(1.0), [f64::MAX, 0.0, 0.0]),
+        ]);
+        assert!(doc.with_rigid_placements(&limits).is_err());
+        let doc = document(vec![placed(0, None, scale(1000.0), [0.0; 3])]);
         assert!(doc.with_rigid_placements(&limits).is_ok());
     }
 }

@@ -1,12 +1,12 @@
 # Attribution
 
-This crate depends on the following project. Its notice is reproduced as its licence requires.
+This crate depends on the following project. Its notice is reproduced as its license requires.
 
 ## OpenSKP
 
 - Source: https://github.com/iamahsanmehmood/openskp, package `packages/rust` (crate `openskp`
   1.7.0), commit 8a61f6ac55562ca4d5eb3e849aee051a14a4d79b
-- Licence: MIT
+- License: MIT
 
 ```text
 MIT License

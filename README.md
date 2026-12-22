@@ -2,7 +2,7 @@
 
 A SketchUp (`.skp`) reader for [Dutchman](https://github.com/dutchman-cad/dutchman), written in Rust.
 It turns a `.skp` file into planar faces with their holes, grouped into bodies, parts (component
-definitions, each kept once) and placed instances, in millimeters. Dutchman maps that into its own
+definitions, each kept once), and placed instances, in millimeters. Dutchman maps that into its own
 model behind an optional `import-skp` feature, so SketchUp files open in Dutchman and, through the
 Dutchman plugin, in SolidCraft.
 

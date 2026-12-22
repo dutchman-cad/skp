@@ -14,8 +14,11 @@ Early. `dutchman_skp::read` returns planar faces with their holes, bodies marked
 each component once, and every placement with its transform, in millimeters. A damaged file, or one
 that could only be read in part, is refused with a clear error.
 
-Not done yet: tags (layers), hidden objects other than hidden placements, colors, and merging
-coplanar faces. Until then a hidden face is returned like any other.
+Tags (layers) come with their names, and what is hidden, directly or through its tag, is marked. In
+files from before SketchUp 2021 the name of a face's tag is known only when an edge has the same
+tag. The reader counts the faces where it isn't.
+
+Not done yet: colors, and merging coplanar faces.
 Imported pictures are left out. The plan is in the
 [spec issue](https://github.com/dutchman-cad/skp/issues/1). Help is welcome.
 

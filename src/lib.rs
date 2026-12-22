@@ -5,9 +5,20 @@
 //! Dutchman maps a [`Document`] into its own model behind its optional `import-skp` feature; this
 //! crate knows nothing about Dutchman or SolidCraft.
 //!
-//! Status: the file is parsed and checked (a damaged file is refused with a clear error), but the
-//! mapping to a [`Document`] is not written yet, so a readable file returns
-//! [`Error::NotImplemented`]. See the README for how to help.
+//! A damaged file, or one that could only be read in part, is refused with a clear error. See the
+//! README for what is not mapped yet.
+
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing
+    )
+)]
+
+mod map;
 
 use std::fmt;
 
@@ -24,7 +35,8 @@ pub struct Face {
     pub color: Option<[u8; 4]>,
 }
 
-/// Faces that belong together: the loose geometry of one group or component definition.
+/// Faces that hang together through shared edges. Separate pieces of one group or component
+/// definition are separate bodies.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Body {
     pub faces: Vec<Face>,
@@ -38,6 +50,7 @@ pub struct Body {
 }
 
 /// A component definition (or a group's own geometry). Every instance of it shares this one copy.
+/// It has no bodies when it only holds other components. A definition placed nowhere is left out.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Part {
     pub name: String,
@@ -72,8 +85,10 @@ pub enum Error {
     Unreadable(String),
     /// The file is larger than the caller allows.
     TooLarge { bytes: u64, limit: u64 },
-    /// The file parsed, but this step of the mapping is not written yet.
-    NotImplemented(&'static str),
+    /// Only part of the file could be read, so opening it would lose geometry.
+    Incomplete { unread: usize },
+    /// The file describes more than the caller allows.
+    TooComplex { what: &'static str, limit: u64 },
 }
 
 impl fmt::Display for Error {
@@ -83,7 +98,13 @@ impl fmt::Display for Error {
             Error::TooLarge { bytes, limit } => {
                 write!(f, "the file is {bytes} bytes, over the {limit}-byte limit")
             }
-            Error::NotImplemented(what) => write!(f, "not implemented yet: {what}"),
+            Error::Incomplete { unread } => write!(
+                f,
+                "only part of the file could be read: {unread} top-level objects are missing"
+            ),
+            Error::TooComplex { what, limit } => {
+                write!(f, "the file has more than {limit} {what}")
+            }
         }
     }
 }
@@ -94,11 +115,19 @@ impl std::error::Error for Error {}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
     pub max_bytes: u64,
+    /// Placed components, counting each one inside every copy of what holds it.
+    pub max_instances: usize,
+    /// How deep components may nest.
+    pub max_depth: usize,
 }
 
 impl Default for Limits {
     fn default() -> Self {
-        Limits { max_bytes: 1 << 30 }
+        Limits {
+            max_bytes: 1 << 30,
+            max_instances: 1_000_000,
+            max_depth: 100,
+        }
     }
 }
 
@@ -114,10 +143,8 @@ pub fn read(bytes: &[u8], limits: &Limits) -> Result<Document, Error> {
     let parsed =
         std::panic::catch_unwind(|| openskp::parse_skp(bytes, &openskp::ParseOptions::default()))
             .map_err(|_| Error::Unreadable("the reader stopped on this file".into()))?;
-    let _model = parsed.map_err(|e| Error::Unreadable(e.to_string()))?;
-    Err(Error::NotImplemented(
-        "mapping SketchUp faces, groups and components to a Document",
-    ))
+    let model = parsed.map_err(|e| Error::Unreadable(e.to_string()))?;
+    map::document(&model, limits)
 }
 
 #[cfg(test)]
@@ -149,7 +176,10 @@ mod tests {
 
     #[test]
     fn a_file_over_the_limit_is_refused_before_parsing() {
-        let limits = Limits { max_bytes: 4 };
+        let limits = Limits {
+            max_bytes: 4,
+            ..Limits::default()
+        };
         assert_eq!(
             read(&[0; 8], &limits),
             Err(Error::TooLarge { bytes: 8, limit: 4 })

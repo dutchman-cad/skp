@@ -5,8 +5,9 @@
 //! Dutchman maps a [`Document`] into its own model behind its optional `import-skp` feature; this
 //! crate knows nothing about Dutchman or SolidCraft.
 //!
-//! A damaged file, or one that could only be read in part, is refused with a clear error, and so
-//! is a file without any faces. See the README for what is not mapped yet.
+//! A file that is seen to be damaged, or could only be read in part, is refused with a clear error,
+//! and so is a file without any faces. Not all damage can be seen. See the README for that, and
+//! for what is not mapped yet.
 
 #![cfg_attr(
     not(test),

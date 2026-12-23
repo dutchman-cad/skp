@@ -1353,7 +1353,9 @@ pub(crate) mod tests {
         let mut model = chain(1, 1, None);
         model.definitions.get_mut(&1).unwrap().is_image = true;
         let doc = document(&model, &Limits::default()).unwrap();
-        assert_eq!(doc, Document::default());
+        let mut expected = Document::default();
+        expected.left_out.pictures = 1;
+        assert_eq!(doc, expected);
     }
 
     #[test]

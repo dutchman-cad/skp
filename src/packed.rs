@@ -1,6 +1,9 @@
 //! Files since SketchUp 2021 are ZIP containers. OpenSKP is given a copy of the container with
 //! only the entries this crate uses, so pictures and styles are never unpacked, and what reading
 //! unpacks has a limit that is known beforehand.
+//!
+//! This follows how OpenSKP 1.7.0 looks for entries. Later versions look in another order, so check
+//! it again when the pinned version changes.
 
 use std::collections::{BTreeMap, BTreeSet};
 

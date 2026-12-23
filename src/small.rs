@@ -42,9 +42,11 @@ fn square(p: Point) -> f64 {
 /// Whether a triangle with these two sides is so high over any side up to `longest`, both
 /// squared, that its corners are clear of the lines across from them. A side ends at a corner that
 /// is clear of another side, so it is longer than the limit too, and there is an area. Not "too
-/// low", so that what is no number is not taken for high.
+/// low", so that what is no number is not taken for high. With all corners in one place both
+/// squares are zero, so `longest` has to be clear of the limit, too.
 fn high(twice_area: Point, longest: f64, limit: f64) -> bool {
-    square(twice_area) >= CLEAR * CLEAR * limit * limit * longest
+    let clear = CLEAR * CLEAR * limit * limit;
+    longest >= clear && square(twice_area) >= clear * longest
 }
 
 fn small(longest: f64, limit: f64) -> bool {
@@ -180,6 +182,12 @@ mod tests {
             let corner = random.below(points.len());
             points[corner][2] = off * height.min(size);
         }
+        // All in one place, or about.
+        if random.below(20) == 0 {
+            let shrink = random.of(&[0.0, 1e-170, 1e-12]);
+            let corners = points.iter_mut().flatten();
+            corners.for_each(|value| *value *= shrink);
+        }
         // Turned, and then moved away.
         let (s, c) = random.of(&[0.0, 0.7, 2.1]).sin_cos();
         let (t, e) = random.of(&[0.0, 0.4]).sin_cos();
@@ -229,6 +237,10 @@ mod tests {
         for outer in [
             &[a, c, b, d][..],
             &[a, b, b],
+            &[a, a, a],
+            &[b, b, b, b],
+            // So near that the squares are too small to be a number.
+            &[a, [1e-170, 0.0, 0.0], [0.0, 1e-170, 0.0]],
             &[a, b, c, a],
             &[a, b, [f64::NAN; 3]],
             &[a, b, c, [f64::INFINITY; 3]],

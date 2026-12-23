@@ -148,8 +148,7 @@ fn key(rest: &Linear) -> Option<[i64; 9]> {
     let mut key = [0; 9];
     for (slot, value) in key.iter_mut().zip(rest.as_flattened()) {
         let steps = (value / TOLERANCE).round();
-        // Written so that not-a-number is refused too.
-        if !(steps.abs() < MOST) {
+        if steps.is_nan() || steps.abs() >= MOST {
             return None;
         }
         *slot = steps as i64;

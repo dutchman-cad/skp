@@ -9,5 +9,6 @@
   "body_tags": [null],
   "parents": [null],
   "transforms": [[[1, 0, 0], [0, 1, 0], [0, 0, 1], [10, 20, 30]]],
-  "unit": "Millimeter"
+  "unit": "Millimeter",
+  "volume": 240000
 }

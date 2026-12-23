@@ -76,6 +76,7 @@ privately, a client's or employer's model, or anything whose license you can't s
 | `two-boxes.skp` | Ours, written by `tests/make_fixtures.rs`: two separate boxes in one group | CC0-1.0 |
 | `packed-box-group.skp` | Ours, written by `tests/make_packed_fixtures.rs`: a 100 x 60 x 40 mm box in a group moved by 10, 20, 30 mm, in a file that shows millimeters | CC0-1.0 |
 | `packed-mirrored-and-scaled.skp` | Ours, written by `tests/make_packed_fixtures.rs`: a 30 x 20 x 10 mm component placed as it is, and mirrored and scaled | CC0-1.0 |
+| `packed-nested-turns.skp` | Ours, written by `tests/make_packed_fixtures.rs`: the box of `nested-turns.skp`, nested three deep in the same way | CC0-1.0 |
 | `packed-tagged-plate.skp` | Ours, written by `tests/make_packed_fixtures.rs`: a 90 x 50 x 8 mm plate with a 24-sided hole, a tag, and a painted top | CC0-1.0 |
 
 ## The arithmetic
@@ -169,8 +170,26 @@ The box spans 30 x 20 x 10. The second placement scales it by (-2, 1.5, 1) and m
 Together with the first: x -70..30, y 0..70, z 0..15. With rigid placements the second one needs a
 part of its own, at twice the length and 1.5 times the width: 2 parts.
 
+### `packed-nested-turns.skp`
+
+The same boxes and placements as in `nested-turns.skp`, so the same values.
+
 ### `packed-tagged-plate.skp`
 
 The plate and its hole are those of `holed-plate.skp`. It is loose geometry at the model root, so
 there is one part and no instance. Every face has the tag `Cover`, so the body has it, and only the
 top, at z 8, is painted: (200, 10, 20), opaque.
+
+### Volumes
+
+In cubic millimeters, every placed closed body together. A mirrored one counts as positive.
+
+| File | Volume |
+|---|---|
+| `box-group.skp`, `packed-box-group.skp` | 100 x 60 x 40 = 240,000 |
+| `holed-plate.skp`, `packed-tagged-plate.skp` | 90 x 50 x 8 = 36,000, less 8 times the hole, 24 triangles of 12 x 12 x sin(15 degrees) / 2 = 447.2393: 32,422.0855 |
+| `nested-turns.skp`, `packed-nested-turns.skp` | 10 x 4 x 2 = 80 |
+| `hollow-box.skp` | 80 x 60 x 40 = 192,000, less 50 x 40 x 20 = 40,000: 152,000 |
+| `two-boxes.skp` | 30 x 20 x 10 = 6,000 and 15 x 25 x 35 = 13,125: 19,125 |
+| `mirrored-and-scaled.skp` | The wedge is 30 x 20 x 10 / 2 = 3,000, times 1 + 1 + 8 + 2.25: 36,750 |
+| `packed-mirrored-and-scaled.skp` | 30 x 20 x 10 = 6,000, times 1 + 3: 24,000 |

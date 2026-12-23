@@ -52,7 +52,8 @@ static ALLOCATOR: Watching = Watching;
 
 const MOST_ALLOCATED: usize = 256 << 20;
 const CASE_TIME: Duration = Duration::from_secs(3);
-const TOTAL_TIME: Duration = Duration::from_secs(20);
+/// Far above what it takes, as a busy machine may be many times slower. `CASE_TIME` finds the hangs.
+const TOTAL_TIME: Duration = Duration::from_secs(120);
 
 fn limits() -> Limits {
     Limits {

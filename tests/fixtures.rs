@@ -48,6 +48,9 @@ struct Expected {
     face_colors: Option<Vec<FaceColor>>,
     /// Parts once every placement is a rotation and a move.
     rigid_parts: Option<usize>,
+    /// Volume of every placed closed body together, cavities and holes taken off, in cubic
+    /// millimeters.
+    volume: Option<f64>,
     /// The unit the file shows lengths in, such as `Millimeter`.
     unit: Option<String>,
 }
@@ -97,6 +100,53 @@ fn placed_points(doc: &dutchman_skp::Document) -> Vec<[f64; 3]> {
         }
     }
     out
+}
+
+/// The volume inside these faces, which is negative when they look inward.
+fn volume<'a>(faces: impl IntoIterator<Item = &'a dutchman_skp::Face>) -> f64 {
+    let mut six = 0.0;
+    for face in faces {
+        for around in std::iter::once(&face.outer).chain(&face.holes) {
+            let [a, b, c] = around[0];
+            for pair in around.windows(2) {
+                let ([d, e, f], [g, h, i]) = (pair[0], pair[1]);
+                six += a * (e * i - f * h) + b * (f * g - d * i) + c * (d * h - e * g);
+            }
+        }
+    }
+    six / 6.0
+}
+
+/// How many times larger a placement makes a volume, whatever way around.
+fn growth(m: &[f64; 16]) -> f64 {
+    let turned = m[0] * (m[5] * m[10] - m[6] * m[9]) - m[1] * (m[4] * m[10] - m[6] * m[8])
+        + m[2] * (m[4] * m[9] - m[5] * m[8]);
+    turned.abs()
+}
+
+/// The volume of every placed closed body. Each has to look outward, as a part of its own.
+fn placed_volume(doc: &dutchman_skp::Document, name: &str) -> f64 {
+    let of_part = |part: usize| -> f64 {
+        let closed = doc.parts[part].bodies.iter().filter(|b| b.closed);
+        closed
+            .map(|body| {
+                let size = volume(body.all_faces());
+                assert!(size > 0.0, "{name}: part {part} is inside out: {size}");
+                size
+            })
+            .sum()
+    };
+    let mut total = doc.root.map(of_part).unwrap_or_default();
+    for instance in &doc.instances {
+        let mut size = of_part(instance.part) * growth(&instance.transform);
+        let mut at = instance.parent;
+        while let Some(parent) = at {
+            size *= growth(&doc.instances[parent].transform);
+            at = doc.instances[parent].parent;
+        }
+        total += size;
+    }
+    total
 }
 
 fn bbox<'a>(points: impl IntoIterator<Item = &'a [f64; 3]>) -> Bbox {
@@ -276,6 +326,13 @@ fn every_fixture_matches_its_expected_file() {
                 "{name}: bounding box {what} is {got:?}, expected {:?}",
                 expected.bbox
             );
+            let got = placed_volume(doc, &format!("{name} {what}"));
+            if let Some(wanted) = expected.volume {
+                assert!(
+                    (got - wanted).abs() <= wanted * 1e-6,
+                    "{name}: volume {what} is {got}, expected {wanted}"
+                );
+            }
         }
     }
 }

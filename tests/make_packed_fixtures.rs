@@ -70,6 +70,12 @@ fn placement(id: u32, definition: u32, stretch: Point, to: Point) -> Vec<u8> {
     common::placement(id, definition, &matrix)
 }
 
+/// A placement by where the x, y, and z axes point, and a move in millimeters.
+fn turned(id: u32, definition: u32, axes: [Point; 3], to: Point) -> Vec<u8> {
+    let ([[a, b, c], [d, e, f], [g, h, i]], [x, y, z]) = (axes, mm(to));
+    common::placement(id, definition, &[a, b, c, d, e, f, g, h, i, x, y, z, 1.0])
+}
+
 /// The records that give the number that faces use for a tag or a material.
 fn id_of(id: u32) -> Vec<u8> {
     record(0xDC05, &number(0xDE05, id))
@@ -121,6 +127,24 @@ fn mirrored_and_scaled() -> Vec<u8> {
     file(&[block, record(0xF601, &root.concat())], Vec::new())
 }
 
+/// The same boxes in boxes as `nested-turns.skp`: a 10 x 4 x 2 mm box turned a quarter turn about y
+/// in the arm, the arm about x in the assembly, and the assembly about z.
+fn nested_turns() -> Vec<u8> {
+    let about_y = [[0.0, 0.0, -1.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]];
+    let about_x = [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0]];
+    let about_z = [[0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]];
+    let tip = turned(2100, 1000, about_y, [5.0, 7.0, 9.0]);
+    let arm = turned(2101, 1001, about_x, [40.0, 50.0, 60.0]);
+    let assembly = turned(2000, 1002, about_z, [100.0, 200.0, 300.0]);
+    let records = [
+        definition(1000, "Tip", COMPONENT, &solid_box([10.0, 4.0, 2.0])),
+        definition(1001, "Arm", COMPONENT, &tip),
+        definition(1002, "Assembly", COMPONENT, &arm),
+        record(0xF601, &assembly),
+    ];
+    file(&records, Vec::new())
+}
+
 /// A 90 x 50 x 8 mm plate at the model root, with a 24-sided hole of radius 12 mm through it,
 /// centered at 25, 20. Every face has the tag `Cover`, and the top is painted red.
 fn tagged_plate() -> Vec<u8> {
@@ -168,6 +192,7 @@ type Fixture = (&'static str, fn() -> Vec<u8>);
 const FIXTURES: &[Fixture] = &[
     ("packed-box-group.skp", box_group),
     ("packed-mirrored-and-scaled.skp", mirrored_and_scaled),
+    ("packed-nested-turns.skp", nested_turns),
     ("packed-tagged-plate.skp", tagged_plate),
 ];
 

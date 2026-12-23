@@ -483,6 +483,16 @@ fn check(document: &Document, limits: &Limits) -> Result<(), String> {
     for body in document.parts.iter().flat_map(|part| &part.bodies) {
         ensure(!body.faces.is_empty(), "a body without faces")?;
         ensure(
+            body.closed == body.open.is_none(),
+            "a body that is closed and open",
+        )?;
+        ensure(
+            body.open
+                .iter()
+                .all(|open| open.at.iter().all(|value| value.is_finite())),
+            "a place to look that is not finite",
+        )?;
+        ensure(
             body.closed || body.cavities.is_empty(),
             "a cavity in an open body",
         )?;

@@ -19,9 +19,10 @@ pub struct LeftOut {
     pub pictures: usize,
     /// Edges that no face uses. Each straight segment counts, those of arcs and circles too.
     pub edges: usize,
-    /// Texts and labels.
+    /// Texts and labels, as far as OpenSKP reads them.
     pub texts: usize,
-    /// Dimensions.
+    /// Linear dimensions, as far as OpenSKP reads them. It doesn't read those of radius and
+    /// diameter.
     pub dimensions: usize,
     /// Guide lines and guide points.
     pub guides: usize,

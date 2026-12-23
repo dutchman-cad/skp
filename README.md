@@ -53,6 +53,17 @@ SketchUp 3 files have no soft edges to go by, so none are found in them.
 
 The plan is in the [spec issue](https://github.com/dutchman-cad/skp/issues/1). Help is welcome.
 
+## When a file reads wrongly
+
+```sh
+cargo run -q --release --example describe -- file.skp
+```
+
+This prints what the reader found: the overall size, and counts of parts, placements, bodies, faces,
+colors, tags, and hidden things. It leaves out the names of parts, placements, and tags, so you can
+put the text in a bug report in place of a private file. `--names` adds them. Without `-q`, cargo
+prints the name of the file too. Never attach a private file or one from 3D Warehouse.
+
 ## Running the tests
 
 ```sh

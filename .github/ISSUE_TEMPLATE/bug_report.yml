@@ -1,0 +1,44 @@
+name: A file reads wrongly
+description: A SketchUp file is refused, or comes out different from what SketchUp shows.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Never attach a private file, or one from 3D Warehouse.** This page is public. The text
+        below takes the place of the file.
+  - type: textarea
+    id: describe
+    attributes:
+      label: What the reader found
+      description: |
+        In a checkout of this repository, run
+        `cargo run -q --release --example describe -- file.skp` and paste all it prints, or the
+        error. It has counts and sizes, and no names of parts, placements, or tags. Don't add
+        `--names` unless those names may be public. Keep the `-q`: without it cargo prints the
+        name of the file too.
+      render: text
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: SketchUp version
+      description: The version that saved the file, such as SketchUp 2024 on Windows.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+      description: |
+        What SketchUp shows, and what is different here. Sizes, and counts from Model Info >
+        Statistics, help most.
+    validations:
+      required: true
+  - type: checkboxes
+    id: no-files
+    attributes:
+      label: Files
+      options:
+        - label: I have not attached a private file or one from 3D Warehouse.
+          required: true

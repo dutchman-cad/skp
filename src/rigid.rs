@@ -71,6 +71,7 @@ impl Document {
                 ..instance.clone()
             });
         }
+        (out.invalid_faces, out.unchecked_faces) = crate::loops::count(&out.parts);
         Ok(out)
     }
 }
@@ -155,6 +156,7 @@ fn scaled(part: &Part, rest: &Linear) -> Option<Part> {
                 .filter_map(|c| c.transformed(|p| apply(rest, p)))
                 .collect();
         }
+        crate::loops::rescaled(&mut part.bodies);
     }
     Some(part)
 }
@@ -255,6 +257,8 @@ mod tests {
             root: None,
             unnamed_tags: 0,
             left_out: Default::default(),
+            invalid_faces: 0,
+            unchecked_faces: 0,
             unit: None,
             version: None,
         }

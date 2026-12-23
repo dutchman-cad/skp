@@ -7,6 +7,7 @@ use openskp::{CoEdge, Definition, EntityId, SkpModel};
 
 use crate::cylinders;
 use crate::info;
+use crate::loops;
 use crate::merge::{coplanar, points};
 use crate::tags::{Budget, Tags};
 use crate::{
@@ -60,6 +61,7 @@ pub(crate) fn document(
     place(&look, limits, &mut budget, &mut doc)?;
     doc.unnamed_tags = budget.unnamed_tags;
     doc.left_out = crate::left_out::count(model);
+    (doc.invalid_faces, doc.unchecked_faces) = loops::count(&doc.parts);
     Ok(doc)
 }
 
@@ -270,10 +272,11 @@ fn part(
     let faces = faces
         .map(|face| Bounded::new(definition, face, look))
         .collect::<Result<Vec<_>, _>>()?;
+    let (faces, short) = loops::clean(faces);
     Ok(Part {
         name: name.to_owned(),
         guid: info::guid(&definition.guid),
-        bodies: bodies(definition, faces, look.tags, budget)?,
+        bodies: bodies(definition, faces, &short, look.tags, budget)?,
     })
 }
 
@@ -442,6 +445,7 @@ fn boundary(definition: &Definition, edges: &[CoEdge]) -> Result<Boundary, Error
 fn bodies(
     definition: &Definition,
     faces: Vec<Bounded>,
+    short: &HashSet<EntityId>,
     tags: &Tags,
     budget: &mut Budget,
 ) -> Result<Vec<Body>, Error> {
@@ -508,7 +512,14 @@ fn bodies(
             closed,
         });
     }
-    let holders = holders(&shells, &mut budget.cavity_work)?;
+    let mut holders = holders(&shells, &mut budget.cavity_work)?;
+    let faces = shells.iter().map(|shell| shell.faces.as_slice());
+    let opened = loops::stay_open(faces, short, &mut holders);
+    for (shell, at) in shells.iter_mut().zip(opened) {
+        if let Some(at) = at.filter(|_| shell.closed.is_ok()) {
+            shell.closed = Err(Open::whole(OpenReason::ShortEdge, at));
+        }
+    }
     let mut cavities: BTreeMap<usize, Vec<Vec<Bounded>>> = BTreeMap::new();
     for (shell, holder) in shells.iter_mut().zip(&holders) {
         if let Some(holder) = *holder {

@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use openskp::EntityId;
 
+use crate::loops::{self, Check};
 use crate::map::{area_vector, dot, length, minus, Bounded, Side};
 use crate::Point;
 
@@ -20,8 +21,8 @@ const TILT: f64 = 1e-8;
 const MOST_TRIES: u8 = 8;
 
 /// Joins what can be joined, each result in the place of its first face. Faces with different
-/// paint, tags, or visibility stay apart. When the joined outline touches itself, the faces are
-/// left as they were.
+/// paint, tags, or visibility stay apart. When the joined loops would touch themselves or each
+/// other, the faces are left as they were.
 pub(crate) fn coplanar(faces: Vec<Bounded>, closed: bool) -> Vec<Bounded> {
     if faces.len() < 2 {
         return faces;
@@ -174,7 +175,9 @@ fn join(
         }
     }
     let look = faces.get(*region.first()?)?;
-    Some(look.outlined(outer?, holes))
+    let joined = look.outlined(outer?, holes);
+    // Not when a kernel would refuse it, such as where two openings touch.
+    (loops::check(&joined.face) == Check::Valid).then_some(joined)
 }
 
 pub(crate) fn points(sides: &[Side]) -> Vec<Point> {

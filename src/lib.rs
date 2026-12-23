@@ -22,6 +22,7 @@
 mod cylinders;
 mod info;
 mod left_out;
+mod loops;
 mod map;
 mod merge;
 mod open;
@@ -129,6 +130,12 @@ pub struct Document {
     pub unnamed_tags: usize,
     /// What the file holds that is not read, for the caller to tell the user.
     pub left_out: LeftOut,
+    /// Faces that a CAD kernel is likely to refuse, counted once per part: a loop has two corners
+    /// in one place, or crosses or touches itself or another, or a hole is not inside the outer
+    /// loop. They are kept as they are.
+    pub invalid_faces: usize,
+    /// Faces with too many corners close together to check for that, counted once per part.
+    pub unchecked_faces: usize,
     /// The unit the file shows lengths in, for display only: the document is in millimeters.
     /// `None` when the file doesn't say, or says it in a way we don't read, as files from before
     /// SketchUp 2021 do.

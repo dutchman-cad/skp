@@ -34,6 +34,9 @@ pub enum OpenReason {
     OneSided,
     /// Every edge joins two faces, but the shell is flat, so it encloses nothing.
     NoVolume,
+    /// An edge is too short for its ends to count as two corners, and the faces around it can't
+    /// all drop one.
+    ShortEdge,
 }
 
 impl Open {

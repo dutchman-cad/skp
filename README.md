@@ -29,8 +29,11 @@ circular cylinders, full and partial, in `Body::cylinders`, with the faces each 
 the points of its two rims, so that the faces beside it can take the same arcs. A cylinder is
 reported only where the file states two arcs of one radius on one axis, joined by faces with soft
 or smooth edges that turn at most 30 degrees each, with every corner on its arc, flat ends, and no
-edge or arc of the same body between the facets and the true surface. Faces inside that space with
-no edge in it, and other bodies, are not checked. The facets lie inside the true surface, by at most
+edge of the same body between the facets and the true surface. Of two cylinders of one body with
+parallel axes, neither is reported when their true circles cross, or one enters the space between
+the other's facets and surface. With other axes, both are left out unless their boxes are apart or
+one is inside the other. A face that reaches into that space with no edge there, and other bodies,
+are not checked. The facets lie inside the true surface, by at most
 3.4% of the radius, and 0.86% at SketchUp's usual 24 sides to a circle;
 `Cylinder::volume_change` gives the difference in volume. Cones and spheres are not reported.
 SketchUp 3 files have no soft edges to go by, so none are found in them.

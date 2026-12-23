@@ -15,6 +15,9 @@ const NEAR: f64 = 1e-6;
 /// How far angles may be off, in radians.
 const ANGLE: f64 = 1e-6;
 
+/// How near the end of a sweep a crossing counts as at the end, in radians.
+const AT_END: f64 = 1e-5;
+
 /// The most one facet may turn, so that a hexagon stays a hexagon: 12 sides to a full turn.
 const MOST_TURN: f64 = PI / 6.0;
 
@@ -102,18 +105,7 @@ impl Cylinder {
         flat(minus(point, center), self.axis)
     }
 
-    /// The middle of every arc on both rims.
-    fn middles(&self) -> impl Iterator<Item = Point> + '_ {
-        let [low, high] = self.centers;
-        let up = minus(high, low);
-        self.chords().flat_map(move |(a, b)| {
-            let toward = unit(plus(self.radial(a), self.radial(b)));
-            let middle = plus(low, toward.map(|value| value * self.radius));
-            [middle, plus(middle, up)]
-        })
-    }
-
-    /// Whether nothing comes between the facets and the true surface, where it would cross it.
+    /// Whether no edge comes between the facets and the true surface, where it would cross it.
     fn clear_of(&self, segments: &[(Point, Point)], work: &mut usize) -> bool {
         if !spend(work, self.faces.len().saturating_mul(segments.len())) {
             return false;
@@ -164,6 +156,113 @@ impl Cylinder {
             low
         };
         length(plus(p, step.map(|value| value * nearest))) < self.radius - tolerance
+    }
+
+    /// Whether the two surfaces may cross, or one may cross the other's facets. Exact for parallel
+    /// axes. Any others must be surely nested, as those apart are ruled out by their boxes.
+    fn clashes(&self, other: &Cylinder) -> bool {
+        if length(cross(self.axis, other.axis)) > ANGLE {
+            return !(self.holds(other) || other.holds(self));
+        }
+        let [base, _] = self.centers;
+        let [low, high] = other.centers.map(|c| dot(minus(c, base), self.axis));
+        let tolerance = self.radius * NEAR;
+        // Ends that only touch count, as the two rims then share a plane.
+        if low.min(high) > self.height() + tolerance || low.max(high) < -tolerance {
+            return false;
+        }
+        self.circles_cross(other) || self.entered_by(other) || other.entered_by(self)
+    }
+
+    /// Whether all of `other` is inside the facets of this one, seen along its axis.
+    fn holds(&self, other: &Cylinder) -> bool {
+        let reach = self
+            .chords()
+            .map(|(a, b)| dot(self.radial(a), unit(plus(self.radial(a), self.radial(b)))))
+            .fold(self.radius, f64::min);
+        other
+            .centers
+            .iter()
+            .all(|&center| length(self.radial(center)) + other.radius < reach - self.radius * NEAR)
+    }
+
+    /// Whether two parallel arcs pass through each other. Arcs that touch, or meet where both
+    /// end, do not.
+    fn circles_cross(&self, other: &Cylinder) -> bool {
+        let [center, _] = other.centers;
+        let between = self.radial(center);
+        let distance = length(between);
+        let (r, s) = (self.radius, other.radius);
+        let depth = (r + s - distance).min(distance - (r - s).abs());
+        if depth <= (r + s) * NEAR {
+            return false;
+        }
+        let along = (distance * distance + r * r - s * s) / (2.0 * distance);
+        let aside = (r * r - along * along).max(0.0).sqrt();
+        let toward = between.map(|value| value / distance);
+        let across = cross(self.axis, toward);
+        [aside, -aside].iter().any(|&aside| {
+            let point = plus(
+                toward.map(|value| value * along),
+                across.map(|value| value * aside),
+            );
+            let there = flat(minus(point, between), other.axis);
+            match (self.ends_at(point), other.ends_at(there)) {
+                (Some(one), Some(two)) => !(one && two),
+                _ => false,
+            }
+        })
+    }
+
+    /// Nothing when the sweep does not reach `radial`, and whether it ends there when it does.
+    fn ends_at(&self, radial: Point) -> Option<bool> {
+        if self.sweep >= TAU - ANGLE {
+            return Some(false);
+        }
+        let angle = turn(self.start, radial, self.axis).rem_euclid(TAU);
+        if angle <= AT_END || angle >= TAU - AT_END || (angle - self.sweep).abs() <= AT_END {
+            return Some(true);
+        }
+        (angle < self.sweep).then_some(false)
+    }
+
+    /// Whether the arc of `other`, with a parallel axis, comes between a facet of this cylinder
+    /// and its true surface.
+    fn entered_by(&self, other: &Cylinder) -> bool {
+        let [center, _] = other.centers;
+        let offset = self.radial(center);
+        let x = flat(other.start, self.axis);
+        let y = flat(cross(other.axis, other.start), self.axis);
+        let tolerance = self.radius * NEAR;
+        let (r, s) = (self.radius - tolerance, other.radius);
+        // Inside the circle, `inside` is above zero at the angle it is taken at.
+        let inside = [
+            r * r - dot(offset, offset) - s * s,
+            -2.0 * s * dot(offset, x),
+            -2.0 * s * dot(offset, y),
+        ];
+        self.chords().any(|(a, b)| {
+            let toward = unit(plus(self.radial(a), self.radial(b)));
+            let reach = dot(self.radial(a), toward);
+            // Likewise beyond the facet.
+            let beyond = [
+                dot(offset, toward) - reach - tolerance,
+                s * dot(x, toward),
+                s * dot(y, toward),
+            ];
+            both_above_zero(inside, beyond, other.sweep)
+        })
+    }
+
+    /// The low and high corners of a box around the whole circles of both ends.
+    fn bounds(&self) -> (Point, Point) {
+        let [one, two] = self.centers;
+        let reach = self
+            .axis
+            .map(|along| self.radius * ((1.0 - along * along).max(0.0).sqrt() + NEAR));
+        let low = [0, 1, 2].map(|i| pick(one, i).min(pick(two, i)) - pick(reach, i));
+        let high = [0, 1, 2].map(|i| pick(one, i).max(pick(two, i)) + pick(reach, i));
+        (low, high)
     }
 
     /// The cylinder moved by the linear map `apply`, which must not mirror, or nothing when it is
@@ -244,13 +343,85 @@ pub(crate) fn find(
         .iter()
         .filter_map(|(&arcs, facets)| cylinder(definition, arcs, facets, &all, &uses, closed, work))
         .collect();
-    // The middles of the arcs count too, as two true surfaces may cross where their facets don't.
-    let mut near: Vec<(Point, Point)> = edges.into_values().collect();
-    near.extend(found.iter().flat_map(Cylinder::middles).map(|p| (p, p)));
+    let near: Vec<(Point, Point)> = edges.into_values().collect();
+    let Some(clashing) = clashing(&found, work) else {
+        return Vec::new();
+    };
     found
         .into_iter()
-        .filter(|found| found.clear_of(&near, work))
+        .zip(clashing)
+        .filter(|(found, clashes)| !clashes && found.clear_of(&near, work))
+        .map(|(found, _)| found)
         .collect()
+}
+
+/// Which cylinders may cross another one of the body, or nothing when there is too much to check.
+fn clashing(found: &[Cylinder], work: &mut usize) -> Option<Vec<bool>> {
+    // Only those whose boxes meet can cross. In order of the low side along x, each needs to be
+    // held against the ones that start before it ends.
+    let mut boxes: Vec<(usize, &Cylinder, Point, Point)> = found
+        .iter()
+        .enumerate()
+        .map(|(index, cylinder)| {
+            let (low, high) = cylinder.bounds();
+            (index, cylinder, low, high)
+        })
+        .collect();
+    boxes.sort_by(|a, b| {
+        let ([a, ..], [b, ..]) = (a.2, b.2);
+        a.total_cmp(&b)
+    });
+    let mut out = vec![false; found.len()];
+    for (at, &(i, one, low, high)) in boxes.iter().enumerate() {
+        for &(j, two, from, to) in boxes.iter().skip(at + 1) {
+            let ([start, ..], [end, ..]) = (from, high);
+            if start > end {
+                break;
+            }
+            if !spend(work, 1) {
+                return None;
+            }
+            let apart = low.iter().zip(&to).any(|(low, to)| low > to)
+                || from.iter().zip(&high).any(|(from, high)| from > high);
+            if apart {
+                continue;
+            }
+            if !spend(work, one.faces.len().saturating_add(two.faces.len())) {
+                return None;
+            }
+            if one.clashes(two) {
+                for index in [i, j] {
+                    if let Some(slot) = out.get_mut(index) {
+                        *slot = true;
+                    }
+                }
+            }
+        }
+    }
+    Some(out)
+}
+
+/// Whether `k + m cos t + n sin t` is above zero for both of these at some `t` from 0 to `sweep`.
+fn both_above_zero(one: [f64; 3], two: [f64; 3], sweep: f64) -> bool {
+    // Neither changes its sign between the places where one of them is zero.
+    let mut at = vec![0.0, sweep];
+    for [k, m, n] in [one, two] {
+        let size = m.hypot(n);
+        if size > 0.0 && k.abs() <= size {
+            let (middle, half) = (n.atan2(m), (-k / size).acos());
+            let zeros = [middle - half, middle + half].map(|t| t.rem_euclid(TAU));
+            at.extend(zeros.into_iter().filter(|&t| t < sweep));
+        }
+    }
+    at.sort_by(f64::total_cmp);
+    at.windows(2).any(|pair| {
+        let &[from, to] = pair else { return false };
+        let (sin, cos) = ((from + to) / 2.0).sin_cos();
+        to - from > ANGLE
+            && [one, two]
+                .iter()
+                .all(|[k, m, n]| k + m * cos + n * sin > 0.0)
+    })
 }
 
 fn facet(
@@ -321,15 +492,15 @@ fn circle(arc: &ArcCurve) -> Option<Circle> {
     })
 }
 
-/// Whether an arc says it covers `angle`, or a full turn when `full`.
+/// Whether an arc says it covers `angle`, or a full turn when `full`. It runs counterclockwise
+/// from its start to its end angle. A full circle has the two equal in older files, and a turn
+/// apart in newer ones. Anything else is taken to say nothing.
 fn covers(arc: &ArcCurve, angle: f64, full: bool) -> bool {
-    if full || arc.is_full_circle() {
-        return full && arc.is_full_circle();
-    }
     let stated = arc.end_angle - arc.start_angle;
-    [stated.abs(), stated.rem_euclid(TAU)]
-        .iter()
-        .any(|stated| (stated - angle).abs() <= ANGLE)
+    if full {
+        return stated.abs() <= ANGLE || (stated - TAU).abs() <= ANGLE;
+    }
+    angle > ANGLE && (stated - angle).abs() <= ANGLE
 }
 
 /// One facet along a cylinder: its position in the group, and the generators it is entered and
@@ -528,6 +699,10 @@ fn turn(u: Point, v: Point, axis: Point) -> f64 {
 fn flat(v: Point, axis: Point) -> Point {
     let along = dot(v, axis);
     minus(v, axis.map(|value| value * along))
+}
+
+fn pick(point: Point, axis: usize) -> f64 {
+    point.get(axis).copied().unwrap_or_default()
 }
 
 fn plus([a, b, c]: Point, [x, y, z]: Point) -> Point {
@@ -908,5 +1083,178 @@ mod tests {
         shape.definition.arcs.clear();
         let doc: Document = shape.read(true);
         assert!(doc.parts[0].bodies[0].cylinders.is_empty());
+    }
+
+    /// Two 24-sided holes of radius 10 through a 70 x 40 x 10 mm plate, their rings turned a
+    /// quarter step, with `apart` between the axes.
+    fn two_holes(apart: f64) -> Body {
+        let mut shape = Shape::default();
+        let mut outline = |z| {
+            [[0.0, 0.0], [70.0, 0.0], [70.0, 40.0], [0.0, 40.0]]
+                .map(|[x, y]| shape.corner([x, y, z]))
+                .to_vec()
+        };
+        let (low, high) = (outline(0.0), outline(10.0));
+        let reversed = |ring: &[usize]| ring.iter().rev().copied().collect::<Vec<_>>();
+        let (mut bottom, mut top) = (vec![reversed(&low)], vec![high.clone()]);
+        shape.sides(&low, &high);
+        for x in [20.0, 20.0 + apart] {
+            let down = shape.ring([x, 20.0, 0.0], 10.0, 24, 0.25);
+            let up = shape.ring([x, 20.0, 10.0], 10.0, 24, 0.25);
+            shape.sides(&reversed(&down), &reversed(&up));
+            shape.soften(&down, &up);
+            shape.circle(&down, [x, 20.0, 0.0], 10.0);
+            shape.circle(&up, [x, 20.0, 10.0], 10.0);
+            bottom.push(down);
+            top.push(reversed(&up));
+        }
+        shape.face(&bottom);
+        shape.face(&top);
+        shape.body()
+    }
+
+    #[test]
+    fn holes_whose_true_circles_cross_stay_faceted() {
+        // The facets are 0.013 mm apart, and the circles overlap by 0.03 mm.
+        let body = two_holes(19.97);
+        assert!(body.closed);
+        assert!(body.cylinders.is_empty());
+    }
+
+    #[test]
+    fn holes_well_apart_are_both_cylinders() {
+        assert_eq!(two_holes(25.0).cylinders.len(), 2);
+    }
+
+    #[test]
+    fn a_boss_beside_a_hole_stays_faceted_when_their_circles_cross() {
+        let boss_and_hole = |apart: f64| {
+            let mut shape = Shape::default();
+            let mut outline = |z| {
+                [[0.0, 0.0], [70.0, 0.0], [70.0, 40.0], [0.0, 40.0]]
+                    .map(|[x, y]| shape.corner([x, y, z]))
+                    .to_vec()
+            };
+            let (low, high) = (outline(0.0), outline(10.0));
+            let reversed = |ring: &[usize]| ring.iter().rev().copied().collect::<Vec<_>>();
+            shape.sides(&low, &high);
+            let x = 20.0 + apart;
+            let down = shape.ring([20.0, 20.0, 0.0], 10.0, 24, 0.25);
+            let up = shape.ring([20.0, 20.0, 10.0], 10.0, 24, 0.25);
+            shape.sides(&reversed(&down), &reversed(&up));
+            let root = shape.ring([x, 20.0, 10.0], 10.0, 24, 0.25);
+            let cap = shape.ring([x, 20.0, 20.0], 10.0, 24, 0.25);
+            shape.sides(&root, &cap);
+            for (one, two, x, z) in [(&down, &up, 20.0, 0.0), (&root, &cap, x, 10.0)] {
+                shape.soften(one, two);
+                shape.circle(one, [x, 20.0, z], 10.0);
+                shape.circle(two, [x, 20.0, z + 10.0], 10.0);
+            }
+            shape.face(&[reversed(&low), down.clone()]);
+            shape.face(&[high.clone(), reversed(&up), reversed(&root)]);
+            shape.face(&[cap.clone()]);
+            shape.body()
+        };
+        assert!(boss_and_hole(19.97).cylinders.is_empty());
+        assert_eq!(boss_and_hole(25.0).cylinders.len(), 2);
+    }
+
+    #[test]
+    fn coaxial_tubes_are_both_cylinders() {
+        let mut shape = Shape::default();
+        let mut rings = |radius| {
+            let low = shape.ring([0.0; 3], radius, 24, 0.0);
+            let high = shape.ring([0.0, 0.0, 20.0], radius, 24, 0.0);
+            shape.soften(&low, &high);
+            shape.circle(&low, [0.0; 3], radius);
+            shape.circle(&high, [0.0, 0.0, 20.0], radius);
+            (low, high)
+        };
+        let ((outer_low, outer_high), (inner_low, inner_high)) = (rings(10.0), rings(5.0));
+        let reversed = |ring: &[usize]| ring.iter().rev().copied().collect::<Vec<_>>();
+        shape.sides(&outer_low, &outer_high);
+        shape.sides(&reversed(&inner_low), &reversed(&inner_high));
+        shape.face(&[reversed(&outer_low), inner_low.clone()]);
+        shape.face(&[outer_high.clone(), reversed(&inner_high)]);
+        let body = shape.body();
+        assert!(body.closed);
+        assert_eq!(body.cylinders.len(), 2);
+    }
+
+    /// A surface from `from` through `sweep` radians about `at`, in 15 degree steps.
+    fn surface(at: Point, axis: Point, radius: f64, from: f64, sweep: f64) -> Cylinder {
+        let x = unit(flat([0.6, 0.64, 0.48], axis));
+        let x = if axis == [0.0, 0.0, 1.0] {
+            [1.0, 0.0, 0.0]
+        } else {
+            x
+        };
+        let y = cross(axis, x);
+        let steps = (sweep / (PI / 12.0)).round() as usize;
+        let full = sweep == TAU;
+        let rim = |center: Point| -> Vec<Point> {
+            (0..steps + usize::from(!full))
+                .map(|i| {
+                    let (sin, cos) = (from + PI / 12.0 * i as f64).sin_cos();
+                    let out = plus(x.map(|v| v * cos), y.map(|v| v * sin));
+                    plus(center, out.map(|v| v * radius))
+                })
+                .collect()
+        };
+        let top = plus(at, axis.map(|v| v * 10.0));
+        let (sin, cos) = from.sin_cos();
+        Cylinder {
+            radius,
+            axis,
+            centers: [at, top],
+            start: plus(x.map(|v| v * cos), y.map(|v| v * sin)),
+            sweep,
+            outward: true,
+            faces: (0..steps).collect(),
+            rims: [rim(at), rim(top)],
+        }
+    }
+
+    fn clash(one: &Cylinder, two: &Cylinder) -> bool {
+        let both = [one.clone(), two.clone()];
+        let found = clashing(&both, &mut 0).unwrap();
+        assert_eq!(found[0], found[1]);
+        found[0]
+    }
+
+    #[test]
+    fn surfaces_that_touch_or_nest_do_not_clash() {
+        const UP: Point = [0.0, 0.0, 1.0];
+        let round = |x: f64, radius| surface([x, 0.0, 0.0], UP, radius, 0.0, TAU);
+        // Nearly touching from inside, then through.
+        assert!(!clash(&round(0.0, 10.0), &round(4.0, 5.0)));
+        assert!(clash(&round(0.0, 10.0), &round(5.03, 5.0)));
+        // An S bend: two quarters that meet on one line.
+        let one = surface([0.0; 3], UP, 5.0, 0.0, PI / 2.0);
+        let two = surface([0.0, 10.0, 0.0], UP, 5.0, 1.5 * PI, PI / 2.0);
+        assert!(!clash(&one, &two));
+        // A lens: two arcs that cross, but only where both end.
+        let left = surface([-5.0, 0.0, 0.0], UP, 10.0, -PI / 3.0, 2.0 * PI / 3.0);
+        let right = surface([5.0, 0.0, 0.0], UP, 10.0, 2.0 * PI / 3.0, 2.0 * PI / 3.0);
+        assert!(!clash(&left, &right));
+        // Along another axis: apart, inside, and through.
+        let lying = |z, radius| surface([0.0, 0.0, z], [1.0, 0.0, 0.0], radius, 0.0, TAU);
+        assert!(!clash(&round(0.0, 10.0), &lying(40.0, 2.0)));
+        assert!(!clash(&round(0.0, 30.0), &lying(5.0, 1.0)));
+        assert!(clash(&round(0.0, 10.0), &lying(5.0, 1.0)));
+    }
+
+    #[test]
+    fn an_arc_that_states_another_angle_says_nothing() {
+        let arc = |end_angle| ArcCurve {
+            end_angle,
+            ..Default::default()
+        };
+        assert!(covers(&arc(PI / 2.0), PI / 2.0, false));
+        assert!(!covers(&arc(-1.5 * PI), PI / 2.0, false));
+        assert!(!covers(&arc(2.5 * PI), PI / 2.0, false));
+        assert!(covers(&arc(0.0), TAU, true));
+        assert!(covers(&arc(TAU), TAU, true));
+        assert!(!covers(&arc(-TAU), TAU, true));
     }
 }

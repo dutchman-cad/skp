@@ -552,9 +552,12 @@ fn busy(work: usize) -> Result<(), Error> {
 }
 
 /// Whether an outward shell is around another one. The first corner, or else the first middle of
-/// an edge, that isn't on the outward shell itself decides, as a cavity may touch the outside.
+/// an edge or a triangle, that isn't on the outward shell itself decides, as a cavity may touch the
+/// outside. A shell that then has a corner outside sticks out, so it isn't a cavity.
 fn holds(solid: &Shell, inner: &Shell, work: &mut usize) -> Result<bool, Error> {
     const CLEAR: f64 = 1e-6;
+    // Corners checked for sticking out. All of them would be slow for a detailed cavity.
+    const CHECKED: usize = 16;
     let cost = solid.faces.iter().map(|b| b.edges.len()).sum::<usize>();
     let sides = || inner.faces.iter().flat_map(|b| &b.edges);
     let corners = sides().map(|side| side.from.1);
@@ -562,7 +565,17 @@ fn holds(solid: &Shell, inner: &Shell, work: &mut usize) -> Result<bool, Error> 
         let ([a, b, c], [x, y, z]) = (side.from.1, side.to.1);
         [(a + x) / 2.0, (b + y) / 2.0, (c + z) / 2.0]
     });
-    for point in corners.chain(middles) {
+    let triangles = inner
+        .faces
+        .iter()
+        .filter_map(|b| match b.face.outer.as_slice() {
+            &[a, b, c] => Some(std::array::from_fn(|i| {
+                [a, b, c].iter().filter_map(|p| p.get(i)).sum::<f64>() / 3.0
+            })),
+            _ => None,
+        });
+    let mut inside = false;
+    for point in corners.clone().chain(middles).chain(triangles) {
         *work += cost;
         busy(*work)?;
         let covered = covered(solid, point);
@@ -570,10 +583,22 @@ fn holds(solid: &Shell, inner: &Shell, work: &mut usize) -> Result<bool, Error> 
             return Ok(false);
         }
         if (covered - 4.0 * std::f64::consts::PI).abs() < CLEAR {
-            return Ok(true);
+            inside = true;
+            break;
         }
     }
-    Ok(false)
+    if !inside {
+        return Ok(false);
+    }
+    let step = sides().count().div_ceil(CHECKED).max(1);
+    for point in corners.step_by(step) {
+        *work += cost;
+        busy(*work)?;
+        if covered(solid, point).abs() < CLEAR {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// The solid angle an outward shell covers around a point: 4 pi from inside, nothing from
@@ -963,6 +988,48 @@ mod tests {
         let bodies = mapped(&shape(&points, &faces));
         assert_eq!(summary(&bodies), [(6, true)]);
         assert_eq!(cavities(&bodies), [1]);
+    }
+
+    #[test]
+    fn a_cavity_may_touch_the_outside_with_every_corner_and_edge() {
+        let mut points = corners([0.0; 3], [10.0; 3]);
+        // Every other corner of the box. Each edge lies in a side of the box.
+        let low = points.len();
+        points.extend([
+            [0.0; 3],
+            [10.0, 10.0, 0.0],
+            [10.0, 0.0, 10.0],
+            [0.0, 10.0, 10.0],
+        ]);
+        let mut faces = box_faces(0);
+        let inward = [[0, 2, 1], [0, 3, 2], [0, 1, 3], [1, 2, 3]];
+        faces.extend(inward.map(|face| vec![face.map(|i| low + i).to_vec()]));
+        let bodies = mapped(&shape(&points, &faces));
+        assert_eq!(summary(&bodies), [(6, true)]);
+        assert_eq!(cavities(&bodies), [1]);
+    }
+
+    #[test]
+    fn an_inward_box_that_sticks_out_is_not_a_cavity() {
+        // An L with arms 3 wide, and an inward box that starts in an arm and ends in the notch.
+        let flat = [[0, 0], [10, 0], [10, 3], [3, 3], [3, 10], [0, 10]];
+        let mut points: Vec<Point> = [0.0, 10.0]
+            .iter()
+            .flat_map(|&z| flat.map(|[x, y]| [f64::from(x), f64::from(y), z]))
+            .collect();
+        let mut faces = vec![vec![(0..6).rev().collect()], vec![(6..12).collect()]];
+        faces.extend((0..6).map(|i| {
+            let next = (i + 1) % 6;
+            vec![vec![i, next, next + 6, i + 6]]
+        }));
+        points.extend(corners([2.0, 5.0, 2.0], [5.0, 7.0, 4.0]));
+        faces.extend(box_faces(12).into_iter().map(|mut face| {
+            face.iter_mut().for_each(|around| around.reverse());
+            face
+        }));
+        let bodies = mapped(&shape(&points, &faces));
+        assert_eq!(bodies.len(), 2);
+        assert_eq!(cavities(&bodies), [0, 0]);
     }
 
     #[test]

@@ -1,2 +1,4 @@
 /target
 __pycache__/
+# Files for tests/table.rs that belong to others.
+/public-files/

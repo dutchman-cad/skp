@@ -7,7 +7,7 @@ type Paint = Option<[u8; 4]>;
 
 const RED: Paint = Some([200, 10, 20, 255]);
 /// Half as opaque as the others.
-const BLUE: Paint = Some([10, 20, 200, 128]);
+const BLUE: Paint = Some([10, 20, 200, 64]);
 const GREEN: Paint = Some([20, 200, 10, 255]);
 
 /// The corners of a one-inch box. Each face runs counterclockwise seen from outside.
@@ -33,7 +33,7 @@ struct Group {
 fn read(group: &Group) -> Document {
     let mut skp = create();
     let red = skp.add_material("Red", [200, 10, 20], None).unwrap();
-    let blue = skp.add_material("Blue", [10, 20, 200], Some(0.5)).unwrap();
+    let blue = skp.add_material("Blue", [10, 20, 200], Some(0.25)).unwrap();
     let green = skp.add_material("Green", [20, 200, 10], None).unwrap();
     let mut out = skp
         .add_group(&GroupOptions {
@@ -126,7 +126,7 @@ fn a_cavity_shows_the_paint_on_the_side_that_looks_into_it() {
     for (front, back, wanted) in [(true, true, RED), (false, true, None)] {
         let mut skp = create();
         let red = skp.add_material("Red", [200, 10, 20], None).unwrap();
-        let blue = skp.add_material("Blue", [10, 20, 200], Some(0.5)).unwrap();
+        let blue = skp.add_material("Blue", [10, 20, 200], Some(0.25)).unwrap();
         let mut out = skp.add_group(&GroupOptions::default()).unwrap();
         for (low, size, cavity) in [(0.0, 10.0, false), (4.0, 2.0, true)] {
             for corners in &BOX {

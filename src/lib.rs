@@ -1,7 +1,7 @@
 //! SketchUp (`.skp`) reader for Dutchman.
 //!
 //! [`read`] turns the bytes of a `.skp` file into a [`Document`]: planar faces with their holes,
-//! grouped into bodies, parts (component definitions, each kept once) and placed instances.
+//! grouped into bodies, parts (component definitions, each kept once), and placed instances.
 //! Dutchman maps a [`Document`] into its own model behind its optional `import-skp` feature; this
 //! crate knows nothing about Dutchman or SolidCraft.
 //!
@@ -53,9 +53,10 @@ pub struct Body {
     /// holes are never patched to force a solid. The outer loops of a closed body run
     /// counterclockwise seen from outside.
     pub closed: bool,
-    /// The SketchUp tag (layer) all its faces have. `None` when they are untagged or differ.
+    /// The SketchUp tag (layer) all faces around the outside have. `None` when they are untagged
+    /// or differ.
     pub layer: Option<String>,
-    /// Every face is hidden in SketchUp, directly or through its tag.
+    /// Every face around the outside is hidden in SketchUp, directly or through its tag.
     pub hidden: bool,
 }
 

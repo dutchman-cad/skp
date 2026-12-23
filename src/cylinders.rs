@@ -37,6 +37,8 @@ const MOST_WORK: usize = 200_000_000;
 /// arc in place of each straight side between neighboring points of [`Cylinder::rims`]. Both sides
 /// of a rim then follow the same curve, and a closed body stays watertight. The straight lines at
 /// the two ends of a partial cylinder do not change. Each cylinder can be used or left on its own.
+/// That is why a tube with a wall thinner than the gap between its outer facets and the true surface
+/// has none: its true inner surface would cut through the outer facets if it were used alone.
 ///
 /// The corners lie on the circle, so the facets lie inside it: by at most 3.4% of the radius
 /// between two corners, and 0.86% at SketchUp's usual 24 sides to a circle. See
@@ -159,10 +161,10 @@ impl Cylinder {
     }
 
     /// Whether the two surfaces may cross, or one may cross the other's facets. Exact for parallel
-    /// axes. Any others must be surely nested, as those apart are ruled out by their boxes.
+    /// axes. Any others must be surely apart or nested.
     fn clashes(&self, other: &Cylinder) -> bool {
         if length(cross(self.axis, other.axis)) > ANGLE {
-            return !(self.holds(other) || other.holds(self));
+            return !(self.apart(other) || self.holds(other) || other.holds(self));
         }
         let [base, _] = self.centers;
         let [low, high] = other.centers.map(|c| dot(minus(c, base), self.axis));
@@ -172,6 +174,34 @@ impl Cylinder {
             return false;
         }
         self.circles_cross(other) || self.entered_by(other) || other.entered_by(self)
+    }
+
+    /// Whether a plane surely comes between the two whole cylinders, whose axes are not parallel.
+    /// It is tried only across the shortest line between the axes, so some that are apart near
+    /// their ends are missed.
+    fn apart(&self, other: &Cylinder) -> bool {
+        let ([base, _], [from, _]) = (self.centers, other.centers);
+        let between = minus(from, base);
+        let along = dot(self.axis, other.axis);
+        let (a, b) = (dot(between, self.axis), dot(between, other.axis));
+        // How far along each axis the shortest line is, kept between the ends.
+        let at = ((a - along * b) / (1.0 - along * along)).clamp(0.0, self.height());
+        let on = (at * along - b).clamp(0.0, other.height());
+        let at = (a + on * along).clamp(0.0, self.height());
+        let toward = unit(minus(
+            plus(between, other.axis.map(|value| value * on)),
+            self.axis.map(|value| value * at),
+        ));
+        // Not a number when the axes meet, which is then not apart.
+        let ((_, end), (start, _)) = (self.span(toward), other.span(toward));
+        start - end > (self.radius + other.radius) * NEAR
+    }
+
+    /// Where the whole cylinder starts and ends, seen along the unit vector `toward`.
+    fn span(&self, toward: Point) -> (f64, f64) {
+        let [one, two] = self.centers.map(|center| dot(center, toward));
+        let reach = self.radius * length(cross(self.axis, toward));
+        (one.min(two) - reach, one.max(two) + reach)
     }
 
     /// Whether all of `other` is inside the facets of this one, seen along its axis.
@@ -227,7 +257,8 @@ impl Cylinder {
     }
 
     /// Whether the arc of `other`, with a parallel axis, comes between a facet of this cylinder
-    /// and its true surface.
+    /// and its true surface. In a thin tube only the inner arc does this. The two true surfaces are
+    /// sound there together, but the inner one is not without the outer one, so it counts.
     fn entered_by(&self, other: &Cylinder) -> bool {
         let [center, _] = other.centers;
         let offset = self.radial(center);
@@ -492,13 +523,14 @@ fn circle(arc: &ArcCurve) -> Option<Circle> {
     })
 }
 
-/// Whether an arc says it covers `angle`, or a full turn when `full`. It runs counterclockwise
-/// from its start to its end angle. A full circle has the two equal in older files, and a turn
-/// apart in newer ones. Anything else is taken to say nothing.
+/// Whether an arc says it covers `angle`, or a full turn when `full`. It runs from its start to its
+/// end angle, either way around: which way the surface goes is up to the corners. A full circle has
+/// the two equal in older files, and a turn apart in newer ones. Anything else is taken to say
+/// nothing.
 fn covers(arc: &ArcCurve, angle: f64, full: bool) -> bool {
-    let stated = arc.end_angle - arc.start_angle;
+    let stated = (arc.end_angle - arc.start_angle).abs();
     if full {
-        return stated.abs() <= ANGLE || (stated - TAU).abs() <= ANGLE;
+        return stated <= ANGLE || (stated - TAU).abs() <= ANGLE;
     }
     angle > ANGLE && (stated - angle).abs() <= ANGLE
 }
@@ -821,6 +853,19 @@ mod tests {
             self.arc(&path, center, radius, 0.0, TAU);
         }
 
+        /// Moves all there is so far by a rotation about the origin.
+        fn rotate(&mut self, moved: impl Fn(Point) -> Point) {
+            for vertex in self.definition.vertices.values_mut() {
+                [vertex.x, vertex.y, vertex.z] = moved([vertex.x, vertex.y, vertex.z]);
+            }
+            for arc in self.definition.arcs.values_mut() {
+                arc.center = moved(arc.center);
+                arc.normal = moved(arc.normal);
+                arc.x_axis = moved(arc.x_axis);
+                arc.y_axis = moved(arc.y_axis);
+            }
+        }
+
         fn read(self, cylinders: bool) -> Document {
             let mut model = SkpModel::default();
             *model.root_mut() = self.definition;
@@ -978,6 +1023,111 @@ mod tests {
         }
     }
 
+    /// The same arc, which must start at angle zero, stored from its other end about the opposite
+    /// normal.
+    fn other_way(arc: &mut ArcCurve) {
+        let (sin, cos) = arc.end_angle.sin_cos();
+        let (x, y) = (arc.x_axis, arc.y_axis);
+        arc.x_axis = plus(x.map(|v| v * cos), y.map(|v| v * sin));
+        arc.y_axis = minus(x.map(|v| v * sin), y.map(|v| v * cos));
+        arc.normal = arc.normal.map(|v| -v);
+    }
+
+    /// The same arc, stored from its end angle back to its start angle.
+    fn backward(arc: &mut ArcCurve) {
+        std::mem::swap(&mut arc.start_angle, &mut arc.end_angle);
+    }
+
+    /// Checks that both rims go counterclockwise about the axis, side by side.
+    fn assert_in_order(found: &Cylinder) {
+        let [low, high] = &found.rims;
+        assert_eq!(low.len(), high.len());
+        let up = minus(found.centers[1], found.centers[0]);
+        assert!(close(dot(up, found.axis), found.height()));
+        for (&a, &b) in low.iter().zip(high) {
+            assert!(length(minus(minus(b, a), up)) < 1e-6);
+        }
+        for pair in low.windows(2) {
+            let (u, v) = (found.radial(pair[0]), found.radial(pair[1]));
+            assert!(turn(u, v, found.axis) > 0.0);
+        }
+        assert!(length(minus(unit(found.radial(low[0])), found.start)) < 1e-6);
+    }
+
+    /// A closed quarter of a round bar. The corners of its upper arc are numbered from the other
+    /// end when `renumbered`, so its edges are stored the other way around.
+    fn quarter(renumbered: bool) -> Shape {
+        let mut shape = Shape::default();
+        let mut ring = |z: f64, renumbered: bool| {
+            let mut steps: Vec<usize> = (0..=6).collect();
+            if renumbered {
+                steps.reverse();
+            }
+            let mut all: Vec<usize> = steps
+                .iter()
+                .map(|&step| {
+                    let (sin, cos) = (PI / 12.0 * step as f64).sin_cos();
+                    shape.corner([10.0 * cos, 10.0 * sin, z])
+                })
+                .collect();
+            if renumbered {
+                all.reverse();
+            }
+            all.push(shape.corner([0.0, 0.0, z]));
+            all
+        };
+        let (low, high) = (ring(0.0, false), ring(20.0, renumbered));
+        shape.face(&[low.iter().rev().copied().collect()]);
+        shape.face(std::slice::from_ref(&high));
+        shape.sides(&low, &high);
+        shape.soften(&low[..7], &high[..7]);
+        shape.arc(&low[..7], [0.0; 3], 10.0, 0.0, PI / 2.0);
+        shape.arc(&high[..7], [0.0, 0.0, 20.0], 10.0, 0.0, PI / 2.0);
+        shape
+    }
+
+    #[test]
+    fn the_way_an_arc_is_stored_does_not_matter() {
+        let changes: [fn(&mut ArcCurve); 3] = [other_way, backward, |arc| {
+            other_way(arc);
+            backward(arc);
+        }];
+        for renumbered in [false, true] {
+            for change in changes {
+                for ends in [&[1][..], &[2], &[1, 2]] {
+                    let mut shape = quarter(renumbered);
+                    for id in ends {
+                        change(shape.definition.arcs.get_mut(id).unwrap());
+                    }
+                    let body = shape.body();
+                    assert!(body.closed);
+                    let [found] = body.cylinders.as_slice() else {
+                        panic!("{:?}", body.cylinders);
+                    };
+                    assert!(close(found.sweep, PI / 2.0) && found.outward);
+                    assert_eq!((found.faces.len(), found.rims[0].len()), (6, 7));
+                    assert_in_order(found);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn full_circles_may_start_anywhere_and_go_either_way() {
+        let (mut shape, ..) = bar(24, true, 10.0);
+        let arc = shape.definition.arcs.get_mut(&2).unwrap();
+        // From a quarter turn on, about the opposite normal, and then backward.
+        (arc.x_axis, arc.y_axis) = (arc.y_axis, arc.x_axis);
+        arc.normal = [0.0, 0.0, -1.0];
+        backward(arc);
+        let body = shape.body();
+        let [found] = body.cylinders.as_slice() else {
+            panic!("{:?}", body.cylinders);
+        };
+        assert_eq!((found.sweep, found.faces.len()), (TAU, 24));
+        assert_in_order(found);
+    }
+
     #[test]
     fn a_corner_off_its_arc_keeps_the_faces_flat() {
         let (mut shape, _, high) = bar(24, true, 10.0);
@@ -1126,6 +1276,56 @@ mod tests {
         assert_eq!(two_holes(25.0).cylinders.len(), 2);
     }
 
+    /// A 40 mm cube with two holes of radius 5 at right angles, `apart` between their axes, and
+    /// turned so that no side of it is along an axis of the part.
+    fn crossing_holes(apart: f64) -> Body {
+        let reversed = |ring: &[usize]| ring.iter().rev().copied().collect::<Vec<_>>();
+        let mut shape = Shape::default();
+        let hole = |shape: &mut Shape, [x, y]: [f64; 2]| {
+            // The middles of facets look at the other hole.
+            let low = shape.ring([x, y, 0.0], 5.0, 24, 0.5);
+            let high = shape.ring([x, y, 40.0], 5.0, 24, 0.5);
+            shape.sides(&reversed(&low), &reversed(&high));
+            shape.soften(&low, &high);
+            shape.circle(&low, [x, y, 0.0], 5.0);
+            shape.circle(&high, [x, y, 40.0], 5.0);
+            (low, high)
+        };
+        // The first hole is laid along x.
+        let (left, right) = hole(&mut shape, [10.0, 20.0]);
+        shape.rotate(|[x, y, z]| [z, x, y]);
+        let (down, up) = hole(&mut shape, [20.0, 10.0 + apart]);
+        let mut outline = |z| {
+            [[0.0, 0.0], [40.0, 0.0], [40.0, 40.0], [0.0, 40.0]]
+                .map(|[x, y]| shape.corner([x, y, z]))
+        };
+        let ([a, b, c, d], [e, f, g, h]) = (outline(0.0), outline(40.0));
+        shape.face(&[vec![d, c, b, a], down]);
+        shape.face(&[vec![e, f, g, h], reversed(&up)]);
+        shape.face(&[vec![a, b, f, e]]);
+        shape.face(&[vec![b, c, g, f], reversed(&right)]);
+        shape.face(&[vec![c, d, h, g]]);
+        shape.face(&[vec![d, a, e, h], left]);
+        let ((s, c), (t, d)) = (0.6_f64.sin_cos(), 0.7_f64.sin_cos());
+        shape.rotate(|[x, y, z]| [c * x - s * y, s * x + c * y, z]);
+        shape.rotate(|[x, y, z]| [x, d * y - t * z, t * y + d * z]);
+        shape.body()
+    }
+
+    #[test]
+    fn crossing_holes_that_do_not_meet_are_both_cylinders() {
+        for apart in [20.0, 10.03] {
+            let body = crossing_holes(apart);
+            assert!(body.closed);
+            assert_eq!(body.cylinders.len(), 2);
+            assert!(body.cylinders.iter().all(|found| !found.outward));
+        }
+        // The facets are still 0.05 mm apart, and the true surfaces overlap by 0.03 mm.
+        let body = crossing_holes(9.97);
+        assert!(body.closed);
+        assert!(body.cylinders.is_empty());
+    }
+
     #[test]
     fn a_boss_beside_a_hole_stays_faceted_when_their_circles_cross() {
         let boss_and_hole = |apart: f64| {
@@ -1159,8 +1359,8 @@ mod tests {
         assert_eq!(boss_and_hole(25.0).cylinders.len(), 2);
     }
 
-    #[test]
-    fn coaxial_tubes_are_both_cylinders() {
+    /// A round tube of outer radius 10 and height 20.
+    fn tube(inner: f64) -> Body {
         let mut shape = Shape::default();
         let mut rings = |radius| {
             let low = shape.ring([0.0; 3], radius, 24, 0.0);
@@ -1170,15 +1370,36 @@ mod tests {
             shape.circle(&high, [0.0, 0.0, 20.0], radius);
             (low, high)
         };
-        let ((outer_low, outer_high), (inner_low, inner_high)) = (rings(10.0), rings(5.0));
+        let ((outer_low, outer_high), (inner_low, inner_high)) = (rings(10.0), rings(inner));
         let reversed = |ring: &[usize]| ring.iter().rev().copied().collect::<Vec<_>>();
         shape.sides(&outer_low, &outer_high);
         shape.sides(&reversed(&inner_low), &reversed(&inner_high));
         shape.face(&[reversed(&outer_low), inner_low.clone()]);
         shape.face(&[outer_high.clone(), reversed(&inner_high)]);
-        let body = shape.body();
+        shape.body()
+    }
+
+    #[test]
+    fn coaxial_tubes_are_both_cylinders() {
+        // The middles of the outer facets are 9.914 mm from the axis.
+        for inner in [5.0, 9.9] {
+            let body = tube(inner);
+            assert!(body.closed);
+            assert_eq!(body.cylinders.len(), 2);
+        }
+    }
+
+    #[test]
+    fn a_tube_thinner_than_the_gap_stays_faceted() {
+        let body = tube(9.95);
         assert!(body.closed);
-        assert_eq!(body.cylinders.len(), 2);
+        assert_eq!(body.faces.len(), 50);
+        assert!(body.cylinders.is_empty());
+        // The true inner surface would cut the outer facets if it were used alone.
+        let round = |radius| surface([0.0; 3], [0.0, 0.0, 1.0], radius, 0.0, TAU);
+        let (outer, inner) = (round(10.0), round(9.95));
+        assert!(!outer.circles_cross(&inner));
+        assert!(outer.entered_by(&inner) && !inner.entered_by(&outer));
     }
 
     /// A surface from `from` through `sweep` radians about `at`, in 15 degree steps.
@@ -1245,6 +1466,37 @@ mod tests {
     }
 
     #[test]
+    fn skew_surfaces_clash_unless_surely_apart() {
+        let (a, b) = (unit([1.0, -1.0, 0.0]), unit([1.0, 1.0, -2.0]));
+        let across = unit([1.0, 1.0, 1.0]);
+        let scaled = |v: Point, by: f64| v.map(|value| value * by);
+        let one = surface(scaled(a, -5.0), a, 2.0, 0.0, TAU);
+        // Side by side at the middle of both.
+        let beside = |apart| {
+            let at = minus(scaled(across, apart), scaled(b, 5.0));
+            surface(at, b, 2.0, 0.0, TAU)
+        };
+        // The end of one toward the side of the other.
+        let beyond = |apart| surface(scaled(b, apart), b, 2.0, 0.0, TAU);
+        for (near, far) in [
+            (beside(3.99), beside(4.01)),
+            (beyond(1.99), beyond(2.01)),
+            (beside(0.0), beside(6.0)),
+        ] {
+            assert!(clash(&one, &near) && clash(&near, &one));
+            assert!(!clash(&one, &far) && !clash(&far, &one));
+            // Their boxes do not tell them apart.
+            let ((low, high), (from, to)) = (one.bounds(), far.bounds());
+            assert!((0..3).all(|i| low[i] <= to[i] && from[i] <= high[i]));
+        }
+        // At a slant, and with the nearest points at two ends.
+        let slanted = |x| surface([x, 0.0, 0.0], [0.6, 0.0, 0.8], 1.0, 0.0, TAU);
+        let upright = surface([0.0; 3], [0.0, 0.0, 1.0], 1.0, 0.0, TAU);
+        assert!(!upright.apart(&slanted(1.5)));
+        assert!(upright.apart(&slanted(2.5)));
+    }
+
+    #[test]
     fn an_arc_that_states_another_angle_says_nothing() {
         let arc = |end_angle| ArcCurve {
             end_angle,
@@ -1255,6 +1507,10 @@ mod tests {
         assert!(!covers(&arc(2.5 * PI), PI / 2.0, false));
         assert!(covers(&arc(0.0), TAU, true));
         assert!(covers(&arc(TAU), TAU, true));
-        assert!(!covers(&arc(-TAU), TAU, true));
+        // Either way around.
+        assert!(covers(&arc(-PI / 2.0), PI / 2.0, false));
+        assert!(covers(&arc(-TAU), TAU, true));
+        assert!(!covers(&arc(-PI / 2.0), TAU, true));
+        assert!(!covers(&arc(f64::NAN), PI / 2.0, false));
     }
 }

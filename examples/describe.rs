@@ -20,10 +20,11 @@ use placed::{apply, placed, Bounds};
 const USAGE: &str = "usage: describe [--names] <file.skp>";
 
 fn main() -> ExitCode {
-    // The reader catches a panic in the parser and refuses the file. Its message is not for here.
+    // The message of a panic can quote the file, so it is not shown.
     std::panic::set_hook(Box::new(|_| {}));
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
-    match run(&args) {
+    let crashed = |_| Err((1, "the reader crashed on this file".to_owned()));
+    match std::panic::catch_unwind(|| run(&args)).unwrap_or_else(crashed) {
         Ok(text) => match std::io::stdout().write_all(text.as_bytes()) {
             Ok(()) => ExitCode::SUCCESS,
             Err(_) => ExitCode::FAILURE,

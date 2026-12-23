@@ -15,7 +15,7 @@ body:
         `cargo run -q --release --example describe -- file.skp` and paste all it prints, or the
         error. It has counts and sizes, and no names of parts, placements, or tags. Don't add
         `--names` unless those names may be public. Keep the `-q`: without it cargo prints the
-        name of the file too.
+        name of the file too. If a line still names the file, take it out.
       render: text
     validations:
       required: true

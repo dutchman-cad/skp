@@ -90,7 +90,8 @@ cargo run -q --release --example describe -- file.skp
 This prints what the reader found: the overall size, and counts of parts, placements, bodies, faces,
 colors, tags, and hidden things. It leaves out the names of parts, placements, and tags, so you can
 put the text in a bug report in place of a private file. `--names` adds them. Without `-q`, cargo
-prints the name of the file too. Never attach a private file or one from 3D Warehouse.
+prints the name of the file too. If a line still names it, as after a crash, take it out. Never
+attach a private file or one from 3D Warehouse.
 
 ## Running the tests
 

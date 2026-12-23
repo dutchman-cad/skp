@@ -18,6 +18,7 @@ import tempfile
 import urllib.parse
 import urllib.request
 import zipfile
+import zlib
 
 LIST = pathlib.Path(__file__).resolve().with_name("files.tsv")
 COLUMNS = ["name", "url", "member", "license", "credit", "sha256", "bytes", "expect", "detail", "note"]
@@ -132,7 +133,7 @@ def main(arguments):
             else:
                 present += 1
         except (Refused, OSError, KeyError, RuntimeError, http.client.HTTPException,
-                zipfile.BadZipFile) as why:
+                zipfile.BadZipFile, zlib.error, EOFError) as why:
             failed += 1
             print(f"FAILED {row['name']}: {why}", file=sys.stderr, flush=True)
     print(f"{fetched} fetched, {present} already there, {failed} failed")

@@ -12,8 +12,8 @@ It builds on the native Rust reader of [OpenSKP](https://github.com/iamahsanmehm
 
 Early. `dutchman_skp::read` returns planar faces with their holes, bodies marked closed or open,
 each component once, and every placement with its transform, in millimeters. An open body says why:
-how many edges have one face or three or more, or that it is one-sided or flat, and one place to
-look. A file that is seen to be damaged, or could only be read in part, is refused with a clear
+how many edges have one face or three or more, or that it is one-sided or flat, or has a face
+without a plane, and one place to look. A file that is seen to be damaged, or could only be read in part, is refused with a clear
 error. So is a file without any faces, and one that is too large, packed or unpacked. Not all damage
 can be seen: some leaves a file that reads as complete with less in it. `tests/damaged.rs` lists the
 known cases.
@@ -35,6 +35,15 @@ The model also comes with the SketchUp version in its header, and each part has 
 definition. Files since SketchUp 2021 name the unit they show lengths in. Every length we return is
 in millimeters all the same. The descriptions of components are left out, as OpenSKP does not read
 them, and so is the unit of older files.
+
+Every face of a closed body is flat. A face with corners off its plane by more than 0.001 mm, or
+a millionth of its size if that is more, and at most 0.0254 mm (SketchUp's own tolerance), is split
+into triangles on its own corners, when its loops don't touch or cross, seen along its normal, and
+no new edge would double one. A face too thin to have a plane is left out when its outline runs back
+over itself, between corners in exactly one place, and the shell is closed without it. In every
+other case the face stays and its body is not closed. No corner is moved. A scaled copy from
+`Document::with_rigid_placements` is checked again, but not split. `Document::thin_faces` and
+`Document::bent_faces` count both kinds, once per part.
 
 Neighboring faces that lie in one plane and look the same come as one face.
 Round shapes come as flat faces. `read_with` with `Options { cylinders: true }` also reports right

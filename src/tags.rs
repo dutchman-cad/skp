@@ -92,6 +92,11 @@ pub(crate) struct Budget {
     pub(crate) cylinder_work: Option<usize>,
     /// Faces with a tag that has no known name. Counted, not limited.
     pub(crate) unnamed_tags: usize,
+    /// Steps spent to split bent faces.
+    pub(crate) split_work: usize,
+    /// Faces too thin for a plane, and faces bent out of theirs. Counted, not limited.
+    pub(crate) thin_faces: usize,
+    pub(crate) bent_faces: usize,
 }
 
 impl Budget {
@@ -102,6 +107,9 @@ impl Budget {
             cavity_work: 0,
             cylinder_work: None,
             unnamed_tags: 0,
+            split_work: 0,
+            thin_faces: 0,
+            bent_faces: 0,
         }
     }
 

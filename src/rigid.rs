@@ -2,7 +2,10 @@
 
 use std::collections::HashMap;
 
-use crate::{Body, Cylinder, Document, Error, Face, Instance, Limits, Part, Point};
+use crate::flat::flaw;
+use crate::{
+    Body, Cylinder, Document, Error, Face, Instance, Limits, Open, OpenReason, Part, Point,
+};
 
 type Linear = [[f64; 3]; 3];
 
@@ -20,6 +23,8 @@ impl Document {
         let mut out = Document {
             unnamed_tags: self.unnamed_tags,
             left_out: self.left_out,
+            thin_faces: self.thin_faces,
+            bent_faces: self.bent_faces,
             unit: self.unit,
             version: self.version.clone(),
             ..Document::default()
@@ -59,7 +64,13 @@ impl Document {
                             limit: limits.max_copied_bytes as u64,
                         });
                     }
-                    out.parts.push(scaled(source, &rest).ok_or_else(vast)?);
+                    let mut copy = scaled(source, &rest).ok_or_else(vast)?;
+                    if rest != IDENTITY {
+                        let (thin, bent) = check_planes(&mut copy, source);
+                        out.thin_faces += thin;
+                        out.bent_faces += bent;
+                    }
+                    out.parts.push(copy);
                     parts.insert(key, out.parts.len() - 1);
                     out.parts.len() - 1
                 }
@@ -159,6 +170,36 @@ fn scaled(part: &Part, rest: &Linear) -> Option<Part> {
     Some(part)
 }
 
+/// Scaling can leave a face without a plane. Its body is then not closed. Returns how many faces
+/// of the copy became too thin, and how many bent.
+fn check_planes(copy: &mut Part, source: &Part) -> (usize, usize) {
+    let (mut thin, mut bent) = (0, 0);
+    for (body, source) in copy.bodies.iter_mut().zip(&source.bodies) {
+        let mut worst: Option<(OpenReason, Point)> = None;
+        for (after, before) in body.all_faces().zip(source.all_faces()) {
+            let Some((reason, at)) = flaw(after) else {
+                continue;
+            };
+            if flaw(before).map(|(reason, _)| reason) != Some(reason) {
+                match reason {
+                    OpenReason::ThinFace => thin += 1,
+                    _ => bent += 1,
+                }
+            }
+            if worst.is_none_or(|(worst, _)| reason < worst) {
+                worst = Some((reason, at));
+            }
+        }
+        if let Some((reason, at)) = worst.filter(|_| body.open.is_none()) {
+            body.closed = false;
+            body.open = Some(Open::whole(reason, at));
+            let cavities = std::mem::take(&mut body.cavities);
+            body.faces.extend(cavities.into_iter().flatten());
+        }
+    }
+    (thin, bent)
+}
+
 fn vast() -> Error {
     Error::Unreadable("a placement is too large to be real".into())
 }
@@ -254,6 +295,8 @@ mod tests {
             instances,
             root: None,
             unnamed_tags: 0,
+            thin_faces: 0,
+            bent_faces: 0,
             left_out: Default::default(),
             unit: None,
             version: None,
@@ -353,6 +396,26 @@ mod tests {
         let mut doc = document(vec![placed(0, None, scale, [0.0; 3])]);
         doc.parts[0].bodies[0].faces[0].outer[0] = [f64::MAX / 2.0, 0.0, 0.0];
         assert!(doc.with_rigid_placements(&Limits::default()).is_err());
+    }
+
+    #[test]
+    fn a_copy_scaled_until_a_face_is_thin_is_not_closed() {
+        let mut doc = document(Vec::new());
+        let body = &mut doc.parts[0].bodies[0];
+        body.faces[0].outer = vec![[0.0; 3], [100.0, 0.0, 0.0], [50.0, 1e-4, 0.0]];
+        body.closed = true;
+        let squeeze = [[1.0, 0.0, 0.0], [0.0, 1e-6, 0.0], [0.0, 0.0, 1.0]];
+        doc.instances = vec![
+            placed(0, None, IDENTITY, [0.0; 3]),
+            placed(0, None, squeeze, [0.0; 3]),
+        ];
+        let rigid = doc.with_rigid_placements(&Limits::default()).unwrap();
+        let body = |i: usize| &rigid.parts[rigid.instances[i].part].bodies[0];
+        assert!(body(0).closed);
+        assert!(!body(1).closed && body(1).cavities.is_empty());
+        assert_eq!(body(1).faces.len(), 2);
+        assert_eq!(body(1).open.unwrap().reason, OpenReason::ThinFace);
+        assert_eq!((rigid.thin_faces, rigid.bent_faces), (1, 0));
     }
 
     #[test]

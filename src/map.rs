@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use openskp::{CoEdge, Definition, EntityId, SkpModel};
 
 use crate::cylinders;
+use crate::flat;
 use crate::info;
 use crate::merge::{coplanar, points};
 use crate::tags::{Budget, Tags};
@@ -59,6 +60,7 @@ pub(crate) fn document(
     }
     place(&look, limits, &mut budget, &mut doc)?;
     doc.unnamed_tags = budget.unnamed_tags;
+    (doc.thin_faces, doc.bent_faces) = (budget.thin_faces, budget.bent_faces);
     doc.left_out = crate::left_out::count(model);
     Ok(doc)
 }
@@ -270,6 +272,7 @@ fn part(
     let faces = faces
         .map(|face| Bounded::new(definition, face, look))
         .collect::<Result<Vec<_>, _>>()?;
+    let faces = flat::mend(faces, budget);
     Ok(Part {
         name: name.to_owned(),
         guid: info::guid(&definition.guid),
@@ -525,14 +528,23 @@ fn bodies(
         if holder.is_some() {
             continue;
         }
-        let open = shell.closed.err();
-        let closed = open.is_none();
         let tag = shell.faces.first().and_then(|bounded| bounded.tag);
         let shared = shell.faces.iter().all(|bounded| bounded.tag == tag);
         let layer = budget.keep(tags.name(tag.filter(|_| shared)))?;
         let hidden = shell.faces.iter().all(|bounded| bounded.hidden);
-        let faces = coplanar(shell.faces, closed);
+        // A face without a plane keeps the body from being solid, and its backs then show.
+        let flawed = shell.faces.iter().any(|b| flat::flaw(&b.face).is_some());
+        let mut faces = coplanar(shell.faces, shell.closed.is_ok() && !flawed);
         let hollows = cavities.remove(&index).unwrap_or_default();
+        // Looked for in the final faces, as joining can take a thin one in.
+        let all = faces.iter().chain(hollows.iter().flatten());
+        let flaws = all.filter_map(|b| flat::flaw(&b.face));
+        let flaw = flaws.min_by_key(|&(reason, _)| reason);
+        let open = shell
+            .closed
+            .err()
+            .or_else(|| flaw.map(|(reason, at)| Open::whole(reason, at)));
+        let closed = open.is_none();
         // Found on the final faces, while they still know their edges.
         let cylinders = budget.cylinder_work.as_mut().map_or_else(Vec::new, |work| {
             cylinders::find(definition, &faces, &hollows, closed, work)
@@ -540,6 +552,13 @@ fn bodies(
         let paint = |faces: Vec<Bounded>, closed| -> Vec<Face> {
             let faces = faces.into_iter();
             faces.map(|bounded| bounded.painted(closed)).collect()
+        };
+        // An open body has no cavities: their faces are faces like the others, in the same order.
+        let hollows = if closed {
+            hollows
+        } else {
+            faces.extend(hollows.into_iter().flatten());
+            Vec::new()
         };
         out.push(Body {
             layer,
@@ -810,14 +829,14 @@ pub(crate) fn length(p: Point) -> f64 {
 }
 
 /// Union-find over face indices; each group is named by its lowest index.
-struct Groups(Vec<usize>);
+pub(crate) struct Groups(Vec<usize>);
 
 impl Groups {
-    fn new(count: usize) -> Self {
+    pub(crate) fn new(count: usize) -> Self {
         Groups((0..count).collect())
     }
 
-    fn first(&mut self, mut index: usize) -> usize {
+    pub(crate) fn first(&mut self, mut index: usize) -> usize {
         while let Some(&up) = self.0.get(index) {
             if up == index {
                 break;
@@ -831,7 +850,7 @@ impl Groups {
         index
     }
 
-    fn join(&mut self, a: usize, b: usize) {
+    pub(crate) fn join(&mut self, a: usize, b: usize) {
         let (a, b) = (self.first(a), self.first(b));
         if let Some(slot) = self.0.get_mut(a.max(b)) {
             *slot = a.min(b);

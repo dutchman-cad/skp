@@ -20,6 +20,7 @@
 )]
 
 mod cylinders;
+mod flat;
 mod info;
 mod left_out;
 mod map;
@@ -64,9 +65,9 @@ pub struct Body {
     /// The round surfaces among the faces, which stay as they are. Empty unless asked for with
     /// [`Options::cylinders`].
     pub cylinders: Vec<Cylinder>,
-    /// True when the faces close into a watertight shell. An open body stays a surface body;
-    /// holes are never patched to force a solid. The outer loops of a closed body run
-    /// counterclockwise seen from outside.
+    /// True when the faces close into a watertight shell and each has a plane. An open body stays
+    /// a surface body; holes are never patched to force a solid. The outer loops of a closed body
+    /// run counterclockwise seen from outside.
     pub closed: bool,
     /// Why the body is not closed, and where to look. `None` for a closed body.
     pub open: Option<Open>,
@@ -127,6 +128,14 @@ pub struct Document {
     /// SketchUp 2021 give a face only the number of its tag, and the name is known when an edge
     /// has the same tag. Such a face has no [`Body::layer`], and shows even if its tag is hidden.
     pub unnamed_tags: usize,
+    /// Faces too thin to have a plane, counted once per part. One is left out where the shell is
+    /// closed without it, as its outline runs back over itself. Any other stays, and its body is
+    /// not closed.
+    pub thin_faces: usize,
+    /// Faces with corners off their plane by more than 0.001 mm, or a millionth of the face's size
+    /// if that is more, and at most 0.0254 mm; counted once per part. Each is split into triangles
+    /// on its own corners. Where that is not certain it stays, and its body is not closed.
+    pub bent_faces: usize,
     /// What the file holds that is not read, for the caller to tell the user.
     pub left_out: LeftOut,
     /// The unit the file shows lengths in, for display only: the document is in millimeters.

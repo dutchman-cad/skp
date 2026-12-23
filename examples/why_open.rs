@@ -12,7 +12,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use dutchman_skp::{Body, Document, Face, Limits, Point};
+use dutchman_skp::{Body, Document, Face, Limits, OpenReason, Point};
 
 /// Corners this close, but not in one place, look like a join that was missed.
 const NEAR: f64 = 0.1;
@@ -26,7 +26,7 @@ const FLAT: f64 = 1e-9;
 const EXAMPLES: usize = 3;
 
 /// The reasons, the most telling first. The main reason of a body is the first it has.
-const REASONS: [&str; 10] = [
+const REASONS: [&str; 11] = [
     "edge also in another body",
     "near corners",
     "T-junction",
@@ -35,6 +35,7 @@ const REASONS: [&str; 10] = [
     "edge twice in one face",
     "one-sided surface",
     "no volume",
+    "face too thin or bent",
     "same place, not shared",
     "same direction",
 ];
@@ -46,9 +47,10 @@ const ONE_FACE: usize = 4;
 const FACE_TWICE: usize = 5;
 const ONE_SIDED: usize = 6;
 const NO_VOLUME: usize = 7;
-const NOT_SHARED: usize = 8;
+const NO_PLANE: usize = 8;
+const NOT_SHARED: usize = 9;
 /// Never the main reason: the reader turns faces around as needed.
-const SAME_DIRECTION: usize = 9;
+const SAME_DIRECTION: usize = 10;
 
 fn main() {
     let paths: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
@@ -306,7 +308,11 @@ impl Shape {
         }
         if paired {
             let whole = || format!("body with a corner at {}", place(body.faces[0].outer[0]));
+            let reason = body.open.map(|open| open.reason);
             match turns(&neighbors) {
+                _ if matches!(reason, Some(OpenReason::ThinFace | OpenReason::BentFace)) => {
+                    found.add(NO_PLANE, whole)
+                }
                 None => found.add(ONE_SIDED, whole),
                 Some(flips) if flat(&body.faces, &flips) => found.add(NO_VOLUME, whole),
                 Some(_) => found.add(NOT_SHARED, whole),

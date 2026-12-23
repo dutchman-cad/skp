@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use crate::Point;
 
 /// What keeps the faces of a body from closing, as found in the file's own edges, before
-/// neighboring faces in one plane are joined.
+/// neighboring faces in one plane are joined. Faces without a plane are looked for after that.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Open {
     /// The first reason that holds, in the order of [`OpenReason`].
@@ -34,6 +34,12 @@ pub enum OpenReason {
     OneSided,
     /// Every edge joins two faces, but the shell is flat, so it encloses nothing.
     NoVolume,
+    /// A face is too thin to have a plane, and the shell does not close without it.
+    ThinFace,
+    /// The corners of a face don't lie in one plane, and how to split it is not certain. A scaled
+    /// copy from [`Document::with_rigid_placements`](crate::Document::with_rigid_placements) is
+    /// not split, and has this too.
+    BentFace,
 }
 
 impl Open {

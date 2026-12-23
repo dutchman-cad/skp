@@ -57,7 +57,7 @@ pub struct Face {
 
 /// Faces that hang together through shared edges. Separate pieces of one group or component
 /// definition are separate bodies.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Body {
     /// Neighboring faces in one plane are joined when they look the same.
     pub faces: Vec<Face>,
@@ -84,6 +84,16 @@ pub struct Body {
 }
 
 impl Body {
+    /// A body of these faces, without cavities, a tag, or a reason for being open. The caller vouches
+    /// for `closed`. For tests and for callers that make their own documents.
+    pub fn new(faces: Vec<Face>, closed: bool) -> Self {
+        Self {
+            faces,
+            closed,
+            ..Self::default()
+        }
+    }
+
     /// Every face, those of the cavities included.
     pub fn all_faces(&self) -> impl Iterator<Item = &Face> {
         self.faces.iter().chain(self.cavities.iter().flatten())

@@ -2,7 +2,11 @@
 
 use std::collections::HashMap;
 
-use crate::{Body, Cylinder, Document, Error, Face, Instance, Limits, Part, Point};
+use crate::flat::{self, copy_flaw, flaw};
+use crate::loops::{self, SHORT};
+use crate::{
+    Body, Cylinder, Document, Error, Face, Instance, Limits, Open, OpenReason, Part, Point,
+};
 
 type Linear = [[f64; 3]; 3];
 
@@ -20,11 +24,19 @@ impl Document {
         let mut out = Document {
             unnamed_tags: self.unnamed_tags,
             left_out: self.left_out,
+            thin_faces: self.thin_faces,
+            bent_faces: self.bent_faces,
+            invalid_faces: self.invalid_faces,
+            unchecked_faces: self.unchecked_faces,
             unit: self.unit,
             version: self.version.clone(),
             ..Document::default()
         };
         let mut parts: HashMap<(usize, [i64; 9]), usize> = HashMap::new();
+        let mut split_work = 0;
+        // By part, the most faces that one of its scaled copies has newly thin, bent, invalid,
+        // and unchecked, so that a face counts once however many copies there are.
+        let mut newly: HashMap<usize, [usize; 4]> = HashMap::new();
         // What is applied to the geometry of each instance's part, to carry down to its children.
         let mut copied = 0_usize;
         let mut applied: Vec<Linear> = Vec::with_capacity(self.instances.len());
@@ -52,14 +64,32 @@ impl Document {
                 None => {
                     let source = self.parts.get(instance.part).ok_or_else(broken)?;
                     // Each new scale copies the whole part, so many of them could fill memory.
-                    copied = copied.saturating_add(bytes(source));
-                    if copied > limits.max_copied_bytes {
-                        return Err(Error::TooComplex {
-                            what: "bytes of parts copied for their scale",
-                            limit: limits.max_copied_bytes as u64,
-                        });
+                    let mut count = |more: usize| {
+                        copied = copied.saturating_add(more);
+                        if copied > limits.max_copied_bytes {
+                            return Err(Error::TooComplex {
+                                what: "bytes of parts copied for their scale",
+                                limit: limits.max_copied_bytes as u64,
+                            });
+                        }
+                        Ok(())
+                    };
+                    count(bytes(source))?;
+                    let (copy, thin, bent) =
+                        scaled(source, &rest, &mut split_work).ok_or_else(vast)?;
+                    // Splitting bent faces makes it larger.
+                    count(bytes(&copy).saturating_sub(bytes(source)))?;
+                    if rest != IDENTITY {
+                        let faulty = |part: &Part| loops::count(std::slice::from_ref(part), &[]);
+                        let ((invalid, unchecked), before) = (faulty(&copy), faulty(source));
+                        let invalid = invalid.saturating_sub(before.0);
+                        let unchecked = unchecked.saturating_sub(before.1);
+                        let most = newly.entry(instance.part).or_default();
+                        for (most, new) in most.iter_mut().zip([thin, bent, invalid, unchecked]) {
+                            *most = (*most).max(new);
+                        }
                     }
-                    out.parts.push(scaled(source, &rest).ok_or_else(vast)?);
+                    out.parts.push(copy);
                     parts.insert(key, out.parts.len() - 1);
                     out.parts.len() - 1
                 }
@@ -71,7 +101,12 @@ impl Document {
                 ..instance.clone()
             });
         }
-        (out.invalid_faces, out.unchecked_faces) = crate::loops::count(&out.parts, &[]);
+        for [thin, bent, invalid, unchecked] in newly.into_values() {
+            out.thin_faces += thin;
+            out.bent_faces += bent;
+            out.invalid_faces += invalid;
+            out.unchecked_faces += unchecked;
+        }
         Ok(out)
     }
 }
@@ -129,14 +164,19 @@ fn factor(linear: &Linear) -> Option<(Linear, Linear)> {
     })
 }
 
-/// A part with `rest` applied to its points. `rest` never mirrors, so boundaries keep their
-/// direction. `None` when a point ends up too large to be a number.
-fn scaled(part: &Part, rest: &Linear) -> Option<Part> {
+/// A part with `rest` applied to its points, and how many of its faces that leaves too thin for
+/// a plane, and how many bent. `rest` never mirrors, so boundaries keep their direction. `None`
+/// when a point ends up too large to be a number.
+fn scaled(part: &Part, rest: &Linear, work: &mut usize) -> Option<(Part, usize, usize)> {
+    let source_bodies = &part.bodies;
     let mut part = part.clone();
+    let mut counts = (0, 0);
     if *rest != IDENTITY {
         // The GUID names the definition's own shape.
         part.guid = None;
-        for body in &mut part.bodies {
+        let mut bodies = Vec::with_capacity(part.bodies.len());
+        let copies = std::mem::take(&mut part.bodies);
+        for (mut body, source) in copies.into_iter().zip(source_bodies) {
             if let Some(open) = &mut body.open {
                 open.at = apply(rest, open.at);
                 if !open.at.iter().all(|value| value.is_finite()) {
@@ -157,10 +197,165 @@ fn scaled(part: &Part, rest: &Linear) -> Option<Part> {
             body.cylinders = cylinders
                 .filter_map(|c| c.transformed(|p| apply(rest, p)))
                 .collect();
+            let short = loops::rescaled(&mut body);
+            check_planes(body, source, short, work, &mut counts, &mut bodies);
         }
-        crate::loops::rescaled(&mut part.bodies);
+        part.bodies = bodies;
     }
-    Some(part)
+    Some((part, counts.0, counts.1))
+}
+
+/// One shell of a scaled body, with its bent faces split.
+struct Shell {
+    faces: Vec<Face>,
+    /// Where its first face was among all faces of the body, and where each face is now, unless
+    /// it was split.
+    start: usize,
+    moved: Vec<Option<usize>>,
+    worst: Option<(OpenReason, Point)>,
+}
+
+impl Shell {
+    /// The cylinders on this shell, all of whose faces are whole, with `from` as the new place of
+    /// its first face.
+    fn cylinders<'a>(
+        &'a self,
+        all: &'a [Cylinder],
+        from: usize,
+    ) -> impl Iterator<Item = Cylinder> + 'a {
+        all.iter().filter_map(move |cylinder| {
+            let faces = cylinder.faces.iter().map(|&face| {
+                let now = self.moved.get(face.checked_sub(self.start)?).copied()?;
+                Some(from + now?)
+            });
+            Some(Cylinder {
+                faces: faces.collect::<Option<_>>()?,
+                ..cylinder.clone()
+            })
+        })
+    }
+}
+
+/// Scaling can leave a face of `source` without a plane, as [`copy_flaw`] sees it. A newly bent
+/// one is split as when the file was read, and stays whole where that is not certain. Where a face
+/// then has no plane, or a shell has an edge in `short`, the body is not closed, and each of its
+/// cavities is a body of its own. `counts` has the faces that became too thin, and bent.
+fn check_planes(
+    mut body: Body,
+    source: &Body,
+    short: Vec<Option<(OpenReason, Point)>>,
+    work: &mut usize,
+    counts: &mut (usize, usize),
+    out: &mut Vec<Body>,
+) {
+    // A face that had no plane before is left as it was.
+    let newly = |(after, before): (&Face, &Face)| match flaw(before) {
+        Some(_) => None,
+        None => copy_flaw(before, after),
+    };
+    let changed: Vec<_> = body
+        .all_faces()
+        .zip(source.all_faces())
+        .map(newly)
+        .collect();
+    if changed.iter().all(Option::is_none) && short.iter().all(Option::is_none) {
+        out.push(body);
+        return;
+    }
+    let mut joined = flat::joined(body.all_faces());
+    let shells =
+        std::iter::once(std::mem::take(&mut body.faces)).chain(std::mem::take(&mut body.cavities));
+    let mut changed = changed.into_iter();
+    let mut start = 0;
+    let shells: Vec<Shell> = shells
+        .zip(short)
+        .map(|(shell, short)| {
+            let mut made = Shell {
+                faces: Vec::with_capacity(shell.len()),
+                start,
+                moved: Vec::with_capacity(shell.len()),
+                worst: short,
+            };
+            start += shell.len();
+            for face in shell {
+                let mut wrong = changed.next().flatten();
+                match wrong {
+                    Some((OpenReason::BentFace, _)) => {
+                        counts.1 += 1;
+                        if let Some(triangles) = flat::split_face(&face, &mut joined, work, SHORT) {
+                            made.moved.push(None);
+                            made.faces.extend(triangles);
+                            continue;
+                        }
+                    }
+                    Some(_) => counts.0 += 1,
+                    None => {}
+                }
+                if let Some(found) = wrong {
+                    if made.worst.is_none_or(|worst| found.0 < worst.0) {
+                        made.worst = Some(found);
+                    }
+                }
+                made.moved.push(Some(made.faces.len()));
+                made.faces.push(face);
+            }
+            made
+        })
+        .collect();
+    let own = shells.first().and_then(|shell| shell.worst);
+    let flawed = shells.iter().filter_map(|shell| shell.worst);
+    let flaw = own.or_else(|| flawed.min_by_key(|flaw| flaw.0));
+    let turns_open = body.open.is_none() && flaw.is_some();
+    let whole = |(reason, at)| Open::whole(reason, at);
+    let cylinders = std::mem::take(&mut body.cylinders);
+    if turns_open {
+        body.closed = false;
+        body.open = flaw.map(whole);
+    }
+    if turns_open && shells.len() > 1 {
+        let mut shells = shells.into_iter();
+        if let Some(mut outer) = shells.next() {
+            body.cylinders = outer.cylinders(&cylinders, 0).collect();
+            body.faces = std::mem::take(&mut outer.faces);
+        }
+        let (layer, hidden) = (body.layer.clone(), body.hidden);
+        out.push(body);
+        for mut shell in shells {
+            let sound = shell.worst.is_none();
+            let mut on: Vec<_> = shell.cylinders(&cylinders, 0).collect();
+            if sound {
+                // As a solid of its own it looks the other way, and the side that showed the
+                // hollow is inside it.
+                for face in &mut shell.faces {
+                    face.outer.reverse();
+                    face.holes.iter_mut().for_each(|hole| hole.reverse());
+                    face.color = None;
+                }
+                on.iter_mut().for_each(|c| c.outward = !c.outward);
+            }
+            out.push(Body {
+                faces: shell.faces,
+                cavities: Vec::new(),
+                cylinders: on,
+                closed: sound,
+                open: shell.worst.map(whole),
+                layer: layer.clone(),
+                hidden,
+            });
+        }
+        return;
+    }
+    let mut from = 0;
+    for (index, mut shell) in shells.into_iter().enumerate() {
+        body.cylinders.extend(shell.cylinders(&cylinders, from));
+        let faces = std::mem::take(&mut shell.faces);
+        from += faces.len();
+        match index {
+            0 => body.faces = faces,
+            _ => body.cavities.push(faces),
+        }
+    }
+    out.push(body);
 }
 
 fn vast() -> Error {
@@ -258,6 +453,8 @@ mod tests {
             instances,
             root: None,
             unnamed_tags: 0,
+            thin_faces: 0,
+            bent_faces: 0,
             left_out: Default::default(),
             invalid_faces: 0,
             unchecked_faces: 0,
@@ -359,6 +556,77 @@ mod tests {
         let mut doc = document(vec![placed(0, None, scale, [0.0; 3])]);
         doc.parts[0].bodies[0].faces[0].outer[0] = [f64::MAX / 2.0, 0.0, 0.0];
         assert!(doc.with_rigid_placements(&Limits::default()).is_err());
+    }
+
+    #[test]
+    fn a_copy_scaled_until_a_face_is_thin_is_not_closed() {
+        let mut doc = document(Vec::new());
+        let body = &mut doc.parts[0].bodies[0];
+        body.faces[0].outer = vec![[0.0; 3], [100.0, 0.0, 0.0], [50.0, 1e-4, 0.0]];
+        body.closed = true;
+        let squeeze = [[1.0, 0.0, 0.0], [0.0, 1e-8, 0.0], [0.0, 0.0, 1.0]];
+        doc.instances = vec![
+            placed(0, None, IDENTITY, [0.0; 3]),
+            placed(0, None, squeeze, [0.0; 3]),
+        ];
+        let rigid = doc.with_rigid_placements(&Limits::default()).unwrap();
+        let bodies = |i: usize| &rigid.parts[rigid.instances[i].part].bodies;
+        assert!(bodies(0)[0].closed);
+        // The cavity is a solid of its own, turned outward.
+        let [outer, cavity] = bodies(1).as_slice() else {
+            panic!("{:?}", bodies(1));
+        };
+        assert!(!outer.closed && outer.cavities.is_empty());
+        assert_eq!(outer.open.unwrap().reason, OpenReason::ThinFace);
+        assert!(cavity.closed && cavity.open.is_none());
+        let turned: Vec<_> = bodies(0)[0].cavities[0][0].outer.iter().rev().collect();
+        assert_eq!(cavity.faces[0].outer[0][0], turned[0][0]);
+        assert_eq!((rigid.thin_faces, rigid.bent_faces), (1, 0));
+    }
+
+    #[test]
+    fn a_copy_scaled_until_a_face_is_bent_has_it_split() {
+        let mut doc = document(Vec::new());
+        let body = &mut doc.parts[0].bodies[0];
+        // Off its plane by less than the limit, until it is a hundred times as large.
+        body.faces[0].outer = vec![
+            [0.0; 3],
+            [10.0, 0.0, 0.0],
+            [10.0, 10.0, 0.001],
+            [0.0, 10.0, 0.0],
+        ];
+        body.cavities = Vec::new();
+        body.closed = true;
+        let large = [[100.0, 0.0, 0.0], [0.0, 100.0, 0.0], [0.0, 0.0, 100.0]];
+        doc.instances = vec![placed(0, None, large, [0.0; 3])];
+        let rigid = doc.with_rigid_placements(&Limits::default()).unwrap();
+        let body = &rigid.parts[rigid.instances[0].part].bodies[0];
+        assert!(body.closed && body.open.is_none());
+        assert_eq!(body.faces.len(), 2);
+        assert!(body.faces.iter().all(|face| flaw(face).is_none()));
+        assert_eq!(rigid.bent_faces, 1);
+    }
+
+    #[test]
+    fn a_small_face_keeps_its_verdict_when_scaled_to_another_unit() {
+        let mut doc = document(Vec::new());
+        let body = &mut doc.parts[0].bodies[0];
+        // Just within the limit, and 25.4 times as far off in the copy.
+        body.faces[0].outer = vec![
+            [0.0; 3],
+            [10.0, 0.0, 0.0],
+            [10.0, 10.0, 0.0019],
+            [0.0, 10.0, 0.0],
+        ];
+        body.cavities = Vec::new();
+        body.closed = true;
+        assert!(flaw(&body.faces[0]).is_none());
+        let inches = [[25.4, 0.0, 0.0], [0.0, 25.4, 0.0], [0.0, 0.0, 25.4]];
+        doc.instances = vec![placed(0, None, inches, [0.0; 3])];
+        let rigid = doc.with_rigid_placements(&Limits::default()).unwrap();
+        let body = &rigid.parts[rigid.instances[0].part].bodies[0];
+        assert!(body.closed && body.open.is_none());
+        assert_eq!((body.faces.len(), rigid.bent_faces), (1, 0));
     }
 
     #[test]

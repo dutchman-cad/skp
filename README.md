@@ -12,8 +12,8 @@ It builds on the native Rust reader of [OpenSKP](https://github.com/iamahsanmehm
 
 Early. `dutchman_skp::read` returns planar faces with their holes, bodies marked closed or open,
 each component once, and every placement with its transform, in millimeters. An open body says why:
-how many edges have one face or three or more, or that it is one-sided or flat, and one place to
-look. A file that is seen to be damaged, or could only be read in part, is refused with a clear
+how many edges have one face or three or more, or that it is one-sided or flat, or has a face
+without a plane, and one place to look. A file that is seen to be damaged, or could only be read in part, is refused with a clear
 error. So is a file without any faces, and one that is too large, packed or unpacked. Not all damage
 can be seen: some leaves a file that reads as complete with less in it. `tests/damaged.rs` lists the
 known cases.
@@ -36,11 +36,28 @@ definition. Files since SketchUp 2021 name the unit they show lengths in. Every 
 in millimeters all the same. The descriptions of components are left out, as OpenSKP does not read
 them, and so is the unit of older files.
 
+Every face of a closed body has a plane. A face whose corners are spread across its plane by more
+than 0.001 mm, or a millionth of its size if that is more, and at most 0.0254 mm (SketchUp's own
+tolerance), is bent. A bent face spread by no more than 0.254 mm (ten times that tolerance) is split
+into triangles on its own corners, when its loops don't touch or cross, seen along its normal, its
+holes are inside its outline and apart, and no new edge would double one. A face bent further stays
+as it is. A face too thin to have a plane is left out when its outline runs back over itself,
+between corners in exactly one place, and the shell is closed without it; one in the plane of a
+neighbor may also be joined into it. In every other case the face stays and its body is not closed,
+and the cavities of such a body are bodies of their own. No corner is moved. A scaled copy from
+`Document::with_rigid_placements` is checked again: a face that had a plane is bent there only when
+it is off by more, beside its size, than it was allowed, or by more than 0.0254 mm, so scaling to
+another unit changes nothing. Such a face is split in the same way, and where that is not certain its body
+is not closed. An edge that is too short, as below, counts like a face without a plane: the cavities
+of its body are bodies of their own. `Document::thin_faces` and
+`Document::bent_faces` count both kinds, once per part.
+
 Neighboring faces that lie in one plane and look the same come as one face.
 
 CAD kernels refuse some loops that SketchUp allows. Corners less than 0.0001 mm apart on one edge,
 at the largest size the part is placed at,
-are merged when every face around the edge can drop one, and otherwise the body is not closed. Faces
+are merged when every face around the edge can drop one, and otherwise the body is not closed. Splitting
+a bent face makes no new edge that short. Faces
 are not joined into one whose loops would newly touch. A face whose outer loop touches itself at a corner
 is split there when that is exact. Nothing else is repaired: `Document::invalid_faces` counts the
 faces whose loops cross or touch, or have a hole outside, and `Document::unchecked_faces` those with

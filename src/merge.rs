@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use openskp::EntityId;
 
+use crate::flat::flaw;
 use crate::loops;
 use crate::map::{area_vector, dot, length, minus, Bounded, Side};
 use crate::Point;
@@ -177,10 +178,12 @@ fn join(
     }
     let look = faces.get(*region.first()?)?;
     let joined = look.outlined(outer?, holes);
-    // Not when a kernel would refuse it for the join, such as where two openings come to touch.
+    // Joining must not make a face without a plane out of faces that each have one, nor one that a
+    // kernel would refuse for the join, such as where two openings come to touch.
     let sources = region.iter().filter_map(|&index| faces.get(index));
     let sources = sources.map(|source| &source.face);
-    loops::adds_no_touch(&joined.face, sources, limit).then_some(joined)
+    let flat = flaw(&joined.face).is_none() || sources.clone().any(|face| flaw(face).is_some());
+    (flat && loops::adds_no_touch(&joined.face, sources, limit)).then_some(joined)
 }
 
 pub(crate) fn points(sides: &[Side]) -> Vec<Point> {
@@ -226,6 +229,7 @@ mod tests {
                 hidden: *hidden,
                 front: *front,
                 back: *back,
+                flipped: false,
             };
             let holes = loops[1..].iter().map(|hole| walk(hole)).collect();
             out.push(look.outlined(walk(loops[0]), holes));
@@ -273,6 +277,18 @@ mod tests {
             let bent = faces(&grid(lift), &[(LEFT, PLAIN), (RIGHT, PLAIN)]);
             assert_eq!(coplanar(bent, true, SHORT).len(), wanted, "{lift}");
         }
+    }
+
+    #[test]
+    fn faces_are_not_joined_into_one_too_thin_for_a_plane() {
+        // Each has a plane, and the two together are twice as long for twice the area.
+        let narrow: Vec<Point> = grid(0.0)
+            .iter()
+            .map(|&[x, y, z]| [x * 1000.0, y * 7e-9, z])
+            .collect();
+        let pair = faces(&narrow, &[(LEFT, PLAIN), (RIGHT, PLAIN)]);
+        assert!(pair.iter().all(|face| flaw(&face.face).is_none()));
+        assert_eq!(coplanar(pair, true, SHORT).len(), 2);
     }
 
     #[test]

@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use openskp::EntityId;
 
 use crate::map::{area_vector, cross, dot, length, minus, Bounded, Side};
-use crate::{Body, Face, Instance, Open, OpenReason, Part, Point};
+use crate::{Body, Face, Instance, OpenReason, Part, Point};
 
 /// Corners nearer than this, in millimeters as placed, count as one place.
 pub(crate) const SHORT: f64 = 1e-4;
@@ -341,116 +341,74 @@ fn split(face: &Bounded, limit: f64) -> Option<Vec<Bounded>> {
     )
 }
 
-/// Which shells stay open for a short edge, with a place to look. A body with one, outside or in
-/// a cavity, is no solid, so its cavities are taken out of it.
-pub(crate) fn stay_open<'a>(
-    shells: impl Iterator<Item = &'a [Bounded]>,
-    short: &HashSet<EntityId>,
-    holders: &mut [Option<usize>],
-) -> Vec<Option<Point>> {
-    let mut at: Vec<Option<Point>> = shells
-        .map(|faces| {
-            let mut sides = faces.iter().flat_map(|face| &face.edges);
-            let side = sides.find(|side| short.contains(&side.edge));
-            side.map(|side| halfway(side.from.1, side.to.1))
-        })
-        .collect();
-    let mut open: HashMap<usize, Point> = HashMap::new();
-    for (index, holder) in holders.iter().enumerate() {
-        if let Some(holder) = *holder {
-            let place = |shell: usize| at.get(shell).copied().flatten();
-            if let Some(place) = place(holder).or_else(|| place(index)) {
-                open.entry(holder).or_insert(place);
-            }
-        }
-    }
-    for (index, holder) in holders.iter_mut().enumerate() {
-        let Some((around, &place)) = holder.and_then(|h| Some((h, open.get(&h)?))) else {
-            continue;
-        };
-        for shell in [index, around] {
-            if let Some(slot) = at.get_mut(shell) {
-                slot.get_or_insert(place);
-            }
-        }
-        *holder = None;
-    }
-    at
+/// The first edge in `stuck` that these faces have, as a reason they can't be part of a solid.
+pub(crate) fn short_edge(
+    faces: &[Bounded],
+    stuck: &HashSet<EntityId>,
+) -> Option<(OpenReason, Point)> {
+    let mut sides = faces.iter().flat_map(|face| &face.edges);
+    let side = sides.find(|side| stuck.contains(&side.edge))?;
+    Some((OpenReason::ShortEdge, halfway(side.from.1, side.to.1)))
 }
 
 fn halfway([a, b, c]: Point, [x, y, z]: Point) -> Point {
     [a / 2.0 + x / 2.0, b / 2.0 + y / 2.0, c / 2.0 + z / 2.0]
 }
 
-/// Merges the corners that a smaller scale brought together. Faces have no edge numbers by now,
-/// so corners in exactly one place are one. A body where that can't be done is no longer closed.
-pub(crate) fn rescaled(bodies: &mut Vec<Body>) {
-    let mut out = Vec::with_capacity(bodies.len());
-    for mut body in bodies.drain(..) {
-        let mut index: HashMap<[u64; 3], usize> = HashMap::new();
-        let mut points: Vec<Point> = Vec::new();
-        let mut loops: Vec<Vec<usize>> = Vec::new();
-        for face in body.all_faces() {
-            for around in std::iter::once(&face.outer).chain(&face.holes) {
-                let corners = around.iter().map(|&point| {
-                    *index.entry(point.map(f64::to_bits)).or_insert_with(|| {
-                        points.push(point);
-                        points.len() - 1
-                    })
-                });
-                loops.push(corners.collect());
-            }
-        }
-        let (stands, short) = collapse(&points, &loops, SHORT);
-        let now = |corner: usize| stands.get(corner).copied().unwrap_or(corner);
-        if stands.iter().enumerate().any(|(a, &b)| a != b) {
-            let corner = |point: &Point| index.get(&point.map(f64::to_bits)).copied();
-            let merge = |around: &mut Vec<Point>| {
-                let old: Vec<usize> = around.iter().filter_map(corner).collect();
-                let next = old.iter().cycle().skip(1);
-                let kept = old.iter().zip(next);
-                let kept = kept.filter(|&(&a, &b)| a == b || now(a) != now(b));
-                *around = kept
-                    .filter_map(|(&a, _)| points.get(now(a)).copied())
-                    .collect();
-            };
-            let cavities = body.cavities.iter_mut().flatten();
-            for Face { outer, holes, .. } in body.faces.iter_mut().chain(cavities) {
-                merge(outer);
-                holes.iter_mut().for_each(merge);
-            }
-            body.cylinders.retain(|cylinder| {
-                let mut rims = cylinder.rims.iter().flatten();
-                rims.all(|point| corner(point).is_some_and(|c| now(c) == c))
+/// Merges the corners that a smaller scale brought together in one body. Faces have no edge
+/// numbers by now, so corners in exactly one place are one. Returns, for the outer shell and then
+/// each cavity, the short edge that keeps it from being part of a solid, if one is left.
+pub(crate) fn rescaled(body: &mut Body) -> Vec<Option<(OpenReason, Point)>> {
+    let mut index: HashMap<[u64; 3], usize> = HashMap::new();
+    let mut points: Vec<Point> = Vec::new();
+    let mut loops: Vec<Vec<usize>> = Vec::new();
+    for face in body.all_faces() {
+        for around in std::iter::once(&face.outer).chain(&face.holes) {
+            let corners = around.iter().map(|&point| {
+                *index.entry(point.map(f64::to_bits)).or_insert_with(|| {
+                    points.push(point);
+                    points.len() - 1
+                })
             });
+            loops.push(corners.collect());
         }
-        let first = short.iter().min().and_then(|&(a, b)| {
-            let (a, b) = (points.get(now(a))?, points.get(now(b))?);
-            Some(halfway(*a, *b))
-        });
-        let Some(at) = first.filter(|_| body.closed) else {
-            out.push(body);
-            continue;
-        };
-        let open = Some(Open::whole(OpenReason::ShortEdge, at));
-        (body.closed, body.open) = (false, open);
-        let cavities = std::mem::take(&mut body.cavities);
-        let faces = body.faces.len();
-        body.cylinders
-            .retain(|cylinder| cylinder.faces.iter().all(|&face| face < faces));
-        let (layer, hidden) = (body.layer.clone(), body.hidden);
-        out.push(body);
-        out.extend(cavities.into_iter().map(|faces| Body {
-            faces,
-            cavities: Vec::new(),
-            cylinders: Vec::new(),
-            closed: false,
-            open,
-            layer: layer.clone(),
-            hidden,
-        }));
     }
-    *bodies = out;
+    let (stands, _) = collapse(&points, &loops, SHORT);
+    if stands.iter().enumerate().any(|(a, &b)| a != b) {
+        let now = |corner: usize| stands.get(corner).copied().unwrap_or(corner);
+        let corner = |point: &Point| index.get(&point.map(f64::to_bits)).copied();
+        let merge = |around: &mut Vec<Point>| {
+            let old: Vec<usize> = around.iter().filter_map(corner).collect();
+            let next = old.iter().cycle().skip(1);
+            let kept = old.iter().zip(next);
+            let kept = kept.filter(|&(&a, &b)| a == b || now(a) != now(b));
+            *around = kept
+                .filter_map(|(&a, _)| points.get(now(a)).copied())
+                .collect();
+        };
+        let cavities = body.cavities.iter_mut().flatten();
+        for Face { outer, holes, .. } in body.faces.iter_mut().chain(cavities) {
+            merge(outer);
+            holes.iter_mut().for_each(merge);
+        }
+        body.cylinders.retain(|cylinder| {
+            let mut rims = cylinder.rims.iter().flatten();
+            rims.all(|point| corner(point).is_some_and(|c| now(c) == c))
+        });
+    }
+    let short = |faces: &Vec<Face>| {
+        let mut loops = faces
+            .iter()
+            .flat_map(|face| std::iter::once(&face.outer).chain(&face.holes));
+        loops.find_map(|around| {
+            let next = around.iter().cycle().skip(1);
+            let mut sides = around.iter().zip(next);
+            let side = sides.find(|&(&a, &b)| a != b && length(minus(a, b)) < SHORT);
+            side.map(|(&a, &b)| (OpenReason::ShortEdge, halfway(a, b)))
+        })
+    };
+    let shells = std::iter::once(&body.faces).chain(&body.cavities);
+    shells.map(short).collect()
 }
 
 /// How many faces are invalid, and how many could not be checked, each part counted once. A part
@@ -887,6 +845,48 @@ mod tests {
             assert_eq!(body.open.unwrap().reason, OpenReason::ShortEdge);
         }
         assert_eq!([0, 1].map(|i| bodies[i].faces.len()), [6, 6]);
+    }
+
+    /// A hollow box of 10 inches, from the box of [`doubled`] or [`slivered`], with its corner 0
+    /// raised by `mm`.
+    fn hollow(points: Vec<Point>, mut faces: Vec<Vec<Vec<usize>>>, mm: f64) -> Document {
+        let mut points: Vec<Point> = points.iter().map(|p| p.map(|v| v * 10.0 - 5.0)).collect();
+        points[0][2] += mm / MM_PER_INCH;
+        faces.extend(box_faces(points.len()).into_iter().map(|mut face| {
+            face[0].reverse();
+            face
+        }));
+        points.extend(corners([-1.0; 3], [1.0; 3]));
+        let mut model = openskp::SkpModel::default();
+        *model.root_mut() = shape(&points, &faces);
+        crate::map::document(&model, &Limits::default(), &Options::default()).unwrap()
+    }
+
+    #[test]
+    fn a_hollow_body_with_a_bent_face_and_a_short_edge_lets_its_cavity_go() {
+        let (points, faces) = slivered(TINY / 10.0);
+        let doc = hollow(points, faces, 1.0);
+        let bodies = &doc.parts[0].bodies;
+        assert_eq!(bodies.len(), 2);
+        assert_eq!(bodies[0].open.unwrap().reason, OpenReason::BentFace);
+        assert!(bodies[1].closed && bodies[1].open.is_none());
+        assert_eq!([0, 1].map(|i| bodies[i].faces.len()), [6, 6]);
+        assert!(bodies.iter().all(|body| body.cavities.is_empty()));
+        assert_eq!(
+            (doc.thin_faces, doc.bent_faces, doc.invalid_faces),
+            (0, 1, 2)
+        );
+    }
+
+    #[test]
+    fn a_hollow_body_stays_one_when_both_faults_can_be_mended() {
+        let (points, faces) = doubled(TINY / 10.0);
+        let doc = hollow(points, faces, 0.2);
+        let bodies = &doc.parts[0].bodies;
+        assert_eq!((bodies.len(), bodies[0].closed), (1, true));
+        assert_eq!(bodies[0].faces.len(), 7);
+        assert_eq!(bodies[0].cavities[0].len(), 6);
+        assert_eq!((doc.bent_faces, doc.invalid_faces), (1, 0));
     }
 
     fn flat(points: &[[f64; 2]]) -> Vec<Point> {

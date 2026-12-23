@@ -5,8 +5,8 @@
 //! Dutchman maps a [`Document`] into its own model behind its optional `import-skp` feature; this
 //! crate knows nothing about Dutchman or SolidCraft.
 //!
-//! A damaged file, or one that could only be read in part, is refused with a clear error. See the
-//! README for what is not mapped yet.
+//! A damaged file, or one that could only be read in part, is refused with a clear error, and so
+//! is a file without any faces. See the README for what is not mapped yet.
 
 #![cfg_attr(
     not(test),
@@ -113,10 +113,15 @@ pub enum Error {
     Unreadable(String),
     /// The file is larger than the caller allows.
     TooLarge { bytes: u64, limit: u64 },
+    /// The file is packed, and unpacks to more than the caller allows.
+    TooLargeUnpacked { bytes: u64, limit: u64 },
     /// Only part of the file could be read, so opening it would lose geometry.
     Incomplete { unread: usize },
     /// The file describes more than the caller allows.
     TooComplex { what: &'static str, limit: u64 },
+    /// The file has no body: it is empty, holds only things that are left out, or is damaged in a
+    /// way that hides its contents.
+    Empty,
 }
 
 impl fmt::Display for Error {
@@ -126,6 +131,10 @@ impl fmt::Display for Error {
             Error::TooLarge { bytes, limit } => {
                 write!(f, "the file is {bytes} bytes, over the {limit}-byte limit")
             }
+            Error::TooLargeUnpacked { bytes, limit } => write!(
+                f,
+                "the file unpacks to {bytes} bytes, over the {limit}-byte limit"
+            ),
             Error::Incomplete { unread } => write!(
                 f,
                 "only part of the file could be read: {unread} top-level objects are missing"
@@ -133,6 +142,10 @@ impl fmt::Display for Error {
             Error::TooComplex { what, limit } => {
                 write!(f, "the file has more than {limit} {what}")
             }
+            Error::Empty => write!(
+                f,
+                "there is nothing to convert: no faces were found in the file"
+            ),
         }
     }
 }
@@ -143,6 +156,10 @@ impl std::error::Error for Error {}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
     pub max_bytes: u64,
+    /// The sizes of everything packed in the file, added up, each entry once. This limits what is
+    /// packed, not what reading takes in memory. Files since SketchUp 2021 are ZIP containers, and
+    /// older files are not packed.
+    pub max_unpacked_bytes: u64,
     /// Placed components, counting each one inside every copy of what holds it.
     pub max_instances: usize,
     /// Bytes of names over all placed components.
@@ -157,6 +174,7 @@ impl Default for Limits {
     fn default() -> Self {
         Limits {
             max_bytes: 1 << 30,
+            max_unpacked_bytes: 1 << 30,
             max_instances: 1_000_000,
             max_name_bytes: 64 << 20,
             max_copied_bytes: 1 << 30,
@@ -174,11 +192,55 @@ pub fn read(bytes: &[u8], limits: &Limits) -> Result<Document, Error> {
             limit: limits.max_bytes,
         });
     }
+    let stopped = |_| Error::Unreadable("the reader stopped on this file".into());
+    let unpacked = std::panic::catch_unwind(|| unpacked_bytes(bytes)).map_err(stopped)?;
+    if unpacked > limits.max_unpacked_bytes {
+        return Err(Error::TooLargeUnpacked {
+            bytes: unpacked,
+            limit: limits.max_unpacked_bytes,
+        });
+    }
     let parsed =
         std::panic::catch_unwind(|| openskp::parse_skp(bytes, &openskp::ParseOptions::default()))
-            .map_err(|_| Error::Unreadable("the reader stopped on this file".into()))?;
+            .map_err(stopped)?;
     let model = parsed.map_err(|e| Error::Unreadable(e.to_string()))?;
-    map::document(&model, limits)
+    let document = map::document(&model, limits)?;
+    // OpenSKP can read a damaged file as a model with nothing in it, and says nothing that tells
+    // it apart from an empty one.
+    if document.parts.iter().all(|part| part.bodies.is_empty()) {
+        return Err(Error::Empty);
+    }
+    Ok(document)
+}
+
+/// The sizes the ZIP container states for its entries, added up, or 0 without a container. OpenSKP
+/// never unpacks an entry past its stated size. This finds and lists the container as OpenSKP
+/// does, with its own ZIP reader.
+fn unpacked_bytes(bytes: &[u8]) -> u64 {
+    let start = bytes
+        .windows(4)
+        .take(4096)
+        .position(|window| window == b"PK\x03\x04");
+    let Some(container) = start.and_then(|start| bytes.get(start..)) else {
+        return 0;
+    };
+    let Ok(zip) = openskp::zip::ZipArchive::new(container) else {
+        return 0;
+    };
+    let mut total = 0u64;
+    for index in 0..zip.len() as u32 {
+        let Ok(entry) = zip.stat(index) else {
+            continue;
+        };
+        if entry.is_directory {
+            continue;
+        }
+        // Entries are unpacked by name, so entries that share a name all unpack the same one.
+        let named = zip.locate(&entry.filename);
+        let named = named.and_then(|index| zip.stat(index).ok());
+        total = total.saturating_add(named.unwrap_or(entry).uncomp_size);
+    }
+    total
 }
 
 #[cfg(test)]
@@ -206,6 +268,87 @@ mod tests {
             read(b"PK\x03\x04", &Limits::default()),
             Err(Error::Unreadable(_))
         ));
+    }
+
+    /// A SketchUp header and a ZIP container. Each entry has a name, its packed bytes, and the
+    /// size it states. It is stored as is when that is the number of bytes, and deflated if not.
+    fn packed(entries: &[(&str, &[u8], u32)]) -> Vec<u8> {
+        let (mut zip, mut directory) = (Vec::new(), Vec::new());
+        let short = |out: &mut Vec<u8>, value: usize| out.extend((value as u16).to_le_bytes());
+        let long = |out: &mut Vec<u8>, value: usize| out.extend((value as u32).to_le_bytes());
+        for &(name, data, size) in entries {
+            let method = if size as usize == data.len() { 0 } else { 8 };
+            let at = zip.len();
+            zip.extend(b"PK\x03\x04");
+            zip.extend([0u8; 22]);
+            short(&mut zip, name.len());
+            short(&mut zip, 0);
+            zip.extend(name.as_bytes());
+            zip.extend(data);
+
+            directory.extend(b"PK\x01\x02");
+            // Versions, flags, method, time, and date.
+            for value in [20, 20, 0, method, 0, 0] {
+                short(&mut directory, value);
+            }
+            long(&mut directory, openskp::zip::crc32(data) as usize);
+            long(&mut directory, data.len());
+            long(&mut directory, size as usize);
+            short(&mut directory, name.len());
+            // Extra field, comment, disk, and attributes.
+            directory.extend([0u8; 12]);
+            long(&mut directory, at);
+            directory.extend(name.as_bytes());
+        }
+        let at = zip.len();
+        zip.extend(&directory);
+        zip.extend(b"PK\x05\x06");
+        for value in [0, 0, entries.len(), entries.len()] {
+            short(&mut zip, value);
+        }
+        long(&mut zip, directory.len());
+        long(&mut zip, at);
+        short(&mut zip, 0);
+        [&[0xff, 0xfe, 0xff, 0x0e][..], &zip].concat()
+    }
+
+    fn unpacked_to(limit: u64) -> Limits {
+        Limits {
+            max_unpacked_bytes: limit,
+            ..Limits::default()
+        }
+    }
+
+    #[test]
+    fn a_small_file_that_unpacks_past_the_limit_is_refused_before_parsing() {
+        let bytes = packed(&[("model.dat", &[0], 100_000), ("other", &[0], 100_000)]);
+        assert_eq!(
+            read(&bytes, &unpacked_to(150_000)),
+            Err(Error::TooLargeUnpacked {
+                bytes: 200_000,
+                limit: 150_000
+            })
+        );
+    }
+
+    #[test]
+    fn entries_that_share_a_name_count_as_what_is_unpacked_for_it() {
+        // The name finds the second entry, so that one is unpacked twice.
+        let bytes = packed(&[("a", &[0], 10), ("A", &[0], 3000)]);
+        assert_eq!(
+            read(&bytes, &unpacked_to(4096)),
+            Err(Error::TooLargeUnpacked {
+                bytes: 6000,
+                limit: 4096
+            })
+        );
+    }
+
+    #[test]
+    fn a_damaged_file_that_reads_as_empty_is_refused() {
+        // The first record claims more bytes than there are, so OpenSKP reads none.
+        let bytes = packed(&[("model.dat", &[0xff; 16], 16)]);
+        assert_eq!(read(&bytes, &unpacked_to(16)), Err(Error::Empty));
     }
 
     #[test]

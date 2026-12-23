@@ -20,8 +20,10 @@
 )]
 
 mod cylinders;
+mod flat;
 mod info;
 mod left_out;
+mod loops;
 mod map;
 mod merge;
 mod open;
@@ -53,20 +55,33 @@ pub struct Face {
     pub color: Option<[u8; 4]>,
 }
 
+/// A sealed hollow inside a [`Body`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Cavity {
+    /// A closed shell whose faces look into the hollow.
+    pub faces: Vec<Face>,
+    /// The SketchUp tag (layer) all these faces have, as [`Body::layer`].
+    pub layer: Option<String>,
+    /// Every one of these faces is hidden, as [`Body::hidden`].
+    pub hidden: bool,
+}
+
 /// Faces that hang together through shared edges. Separate pieces of one group or component
 /// definition are separate bodies.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Body {
     /// Neighboring faces in one plane are joined when they look the same.
     pub faces: Vec<Face>,
-    /// Sealed hollows inside a closed body, each a closed shell whose faces look into the hollow.
-    pub cavities: Vec<Vec<Face>>,
+    /// Sealed hollows inside a closed body.
+    /// Where a face without a plane, or an edge that is too short, keeps such a body from being
+    /// closed, each hollow is a body of its own instead.
+    pub cavities: Vec<Cavity>,
     /// The round surfaces among the faces, which stay as they are. Empty unless asked for with
     /// [`Options::cylinders`].
     pub cylinders: Vec<Cylinder>,
-    /// True when the faces close into a watertight shell. An open body stays a surface body;
-    /// holes are never patched to force a solid. The outer loops of a closed body run
-    /// counterclockwise seen from outside.
+    /// True when the faces close into a watertight shell and each has a plane. An open body stays
+    /// a surface body; holes are never patched to force a solid. The outer loops of a closed body
+    /// run counterclockwise seen from outside.
     pub closed: bool,
     /// Why the body is not closed, and where to look. `None` for a closed body.
     pub open: Option<Open>,
@@ -80,7 +95,8 @@ pub struct Body {
 impl Body {
     /// Every face, those of the cavities included.
     pub fn all_faces(&self) -> impl Iterator<Item = &Face> {
-        self.faces.iter().chain(self.cavities.iter().flatten())
+        let cavities = self.cavities.iter().flat_map(|cavity| &cavity.faces);
+        self.faces.iter().chain(cavities)
     }
 }
 
@@ -127,8 +143,32 @@ pub struct Document {
     /// SketchUp 2021 give a face only the number of its tag, and the name is known when an edge
     /// has the same tag. Such a face has no [`Body::layer`], and shows even if its tag is hidden.
     pub unnamed_tags: usize,
+    /// Faces too thin to have a plane, counted once per part. One is left out where the shell is
+    /// closed without it, as its outline runs back over itself. Another may be joined into a
+    /// neighbor in its plane, and then its body can be closed. A face that stays without a plane
+    /// keeps its body from being closed.
+    pub thin_faces: usize,
+    /// Faces with corners spread across their plane by more than 0.001 mm, or a millionth of the
+    /// face's size if that is more, and at most 0.0254 mm; counted once per part. One spread by
+    /// no more than 0.254 mm, at the largest size the part is placed at, is split into triangles on
+    /// its own corners. Where it is spread
+    /// further, or how to split it is not certain, it stays, and its body is not closed.
+    ///
+    /// In a scaled copy from [`Document::with_rigid_placements`], a face that had a plane is bent
+    /// only when it is off by more, beside its size, than it was allowed, or by more than
+    /// 0.0254 mm. One that can't be split there keeps its body from being closed, too. However many
+    /// scaled copies a part has, a face of it counts once.
+    pub bent_faces: usize,
     /// What the file holds that is not read, for the caller to tell the user.
     pub left_out: LeftOut,
+    /// Faces that a CAD kernel is likely to refuse, counted once per part: a loop has two corners
+    /// in one place, or crosses or touches itself or another, or a hole is not inside the outer
+    /// loop. They are kept as they are.
+    pub invalid_faces: usize,
+    /// Faces not checked for that, counted once per part: too many corners close together, wrong
+    /// in very many places, or past the bound on the comparing. Reading has one bound for the whole
+    /// file.
+    pub unchecked_faces: usize,
     /// The unit the file shows lengths in, for display only: the document is in millimeters.
     /// `None` when the file doesn't say, or says it in a way we don't read, as files from before
     /// SketchUp 2021 do.
@@ -197,9 +237,9 @@ impl std::error::Error for Error {}
 pub struct Limits {
     pub max_bytes: u64,
     /// The most that parsing may unpack: the model and the materials, without pictures and styles,
-    /// which are left out. This limits what is unpacked, not what reading takes in memory. After
-    /// parsing, the model is unpacked once more for a check. Files since SketchUp 2021 are ZIP
-    /// containers, and older files are not packed.
+    /// which are left out. This limits what is unpacked, not what reading takes in memory. The
+    /// model is also unpacked once before parsing, for a check, and that copy is freed first. Files
+    /// since SketchUp 2021 are ZIP containers, and older files are not packed.
     pub max_unpacked_bytes: u64,
     /// Placed components, counting each one inside every copy of what holds it.
     pub max_instances: usize,
@@ -250,9 +290,13 @@ pub fn read_with(bytes: &[u8], limits: &Limits, options: &Options) -> Result<Doc
     let used =
         std::panic::catch_unwind(|| packed::used_entries(bytes, limit)).map_err(stopped)??;
     let bytes = used.as_deref().unwrap_or(bytes);
+    // Checked before parsing, so that this copy of the model is freed before OpenSKP unpacks its
+    // own. The answer is used further down, as the errors on the way there come first.
+    let fit = std::panic::catch_unwind(|| records_fit(bytes)).map_err(stopped);
     let parsed =
         std::panic::catch_unwind(|| openskp::parse_skp(bytes, &openskp::ParseOptions::default()))
             .map_err(stopped)?;
+    drop(used);
     let model = parsed.map_err(|e| Error::Unreadable(e.to_string()))?;
     let document = map::document(&model, limits, options)?;
     drop(model);
@@ -264,7 +308,7 @@ pub fn read_with(bytes: &[u8], limits: &Limits, options: &Options) -> Result<Doc
     }
     // OpenSKP drops a record that runs past the one that holds it, with everything after it
     // there, and says nothing.
-    if !std::panic::catch_unwind(|| records_fit(bytes)).map_err(stopped)? {
+    if !fit? {
         return Err(Error::Unreadable(
             "a record in the model runs past the one that holds it".into(),
         ));
@@ -277,8 +321,16 @@ pub fn read_with(bytes: &[u8], limits: &Limits, options: &Options) -> Result<Doc
 }
 
 /// Whether the records of a packed file's model fill one another exactly. True for a file that
-/// has no such model.
+/// has no such model, or that OpenSKP does not read as a packed one. False for a model that OpenSKP refuses to unpack, which isn't unpacked here
+/// either: parsing then ends in OpenSKP's own error.
 fn records_fit(bytes: &[u8]) -> bool {
+    use openskp::internal::{is_legacy, valid_header};
+    if !valid_header(bytes) || is_legacy(bytes) {
+        return true;
+    }
+    if packed::refused(bytes) {
+        return false;
+    }
     let Some(model) = packed::model(bytes) else {
         return true;
     };
@@ -399,6 +451,47 @@ mod tests {
         // The first record claims more bytes than there are, so OpenSKP reads none.
         let bytes = packed(&[("model.dat", &[0xff; 16], 16)]);
         assert_eq!(read(&bytes, &unpacked_to(16)), Err(Error::Empty));
+    }
+
+    #[test]
+    fn the_errors_of_parsing_come_before_that_of_the_records() {
+        // The record runs past the end, and the header is not that of a SketchUp file.
+        let mut bytes = packed(&[("model.dat", &[0xff; 16], 16)]);
+        assert!(!records_fit(&bytes));
+        bytes[0] = 0;
+        let parsed = openskp::parse_skp(&bytes, &openskp::ParseOptions::default());
+        let why = parsed.unwrap_err().to_string();
+        assert_eq!(read(&bytes, &unpacked_to(16)), Err(Error::Unreadable(why)));
+    }
+
+    #[test]
+    fn only_a_file_read_as_a_packed_one_has_its_records_checked() {
+        // The record runs past the end.
+        let packed = packed(&[("model.dat", &[0xff; 16], 16)]);
+        assert!(!records_fit(&packed));
+        let version = "{17.0.0}".encode_utf16().flat_map(u16::to_le_bytes);
+        let mut older = vec![0xff, 0xfe, 0xff, 0x0e, 0xff, 0xfe, 0xff, 8];
+        older.extend(version);
+        older.extend(&packed[4..]);
+        assert!(openskp::internal::is_legacy(&older));
+        assert!(records_fit(&older));
+        let mut other = packed;
+        other[0] = 0;
+        assert!(records_fit(&other));
+    }
+
+    #[test]
+    fn a_model_that_openskp_does_not_unpack_ends_in_its_error() {
+        let bytes = packed(&[("model.dat", &[0], 2 << 20)]);
+        assert!(packed::refused(&bytes));
+        let parsed = openskp::parse_skp(&bytes, &openskp::ParseOptions::default());
+        let why = parsed.unwrap_err().to_string();
+        assert!(why.contains("ratio"), "{why}");
+        assert_eq!(
+            read(&bytes, &Limits::default()),
+            Err(Error::Unreadable(why))
+        );
+        assert!(!packed::refused(&packed(&[("model.dat", &[0], 1000)])));
     }
 
     #[test]

@@ -20,8 +20,10 @@
 )]
 
 mod cylinders;
+mod flat;
 mod info;
 mod left_out;
+mod loops;
 mod map;
 mod merge;
 mod open;
@@ -53,20 +55,33 @@ pub struct Face {
     pub color: Option<[u8; 4]>,
 }
 
+/// A sealed hollow inside a [`Body`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Cavity {
+    /// A closed shell whose faces look into the hollow.
+    pub faces: Vec<Face>,
+    /// The SketchUp tag (layer) all these faces have, as [`Body::layer`].
+    pub layer: Option<String>,
+    /// Every one of these faces is hidden, as [`Body::hidden`].
+    pub hidden: bool,
+}
+
 /// Faces that hang together through shared edges. Separate pieces of one group or component
 /// definition are separate bodies.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Body {
     /// Neighboring faces in one plane are joined when they look the same.
     pub faces: Vec<Face>,
-    /// Sealed hollows inside a closed body, each a closed shell whose faces look into the hollow.
-    pub cavities: Vec<Vec<Face>>,
+    /// Sealed hollows inside a closed body.
+    /// Where a face without a plane, or an edge that is too short, keeps such a body from being
+    /// closed, each hollow is a body of its own instead.
+    pub cavities: Vec<Cavity>,
     /// The round surfaces among the faces, which stay as they are. Empty unless asked for with
     /// [`Options::cylinders`].
     pub cylinders: Vec<Cylinder>,
-    /// True when the faces close into a watertight shell. An open body stays a surface body;
-    /// holes are never patched to force a solid. The outer loops of a closed body run
-    /// counterclockwise seen from outside.
+    /// True when the faces close into a watertight shell and each has a plane. An open body stays
+    /// a surface body; holes are never patched to force a solid. The outer loops of a closed body
+    /// run counterclockwise seen from outside.
     pub closed: bool,
     /// Why the body is not closed, and where to look. `None` for a closed body.
     pub open: Option<Open>,
@@ -80,7 +95,8 @@ pub struct Body {
 impl Body {
     /// Every face, those of the cavities included.
     pub fn all_faces(&self) -> impl Iterator<Item = &Face> {
-        self.faces.iter().chain(self.cavities.iter().flatten())
+        let cavities = self.cavities.iter().flat_map(|cavity| &cavity.faces);
+        self.faces.iter().chain(cavities)
     }
 }
 
@@ -127,8 +143,32 @@ pub struct Document {
     /// SketchUp 2021 give a face only the number of its tag, and the name is known when an edge
     /// has the same tag. Such a face has no [`Body::layer`], and shows even if its tag is hidden.
     pub unnamed_tags: usize,
+    /// Faces too thin to have a plane, counted once per part. One is left out where the shell is
+    /// closed without it, as its outline runs back over itself. Another may be joined into a
+    /// neighbor in its plane, and then its body can be closed. A face that stays without a plane
+    /// keeps its body from being closed.
+    pub thin_faces: usize,
+    /// Faces with corners spread across their plane by more than 0.001 mm, or a millionth of the
+    /// face's size if that is more, and at most 0.0254 mm; counted once per part. One spread by
+    /// no more than 0.254 mm, at the largest size the part is placed at, is split into triangles on
+    /// its own corners. Where it is spread
+    /// further, or how to split it is not certain, it stays, and its body is not closed.
+    ///
+    /// In a scaled copy from [`Document::with_rigid_placements`], a face that had a plane is bent
+    /// only when it is off by more, beside its size, than it was allowed, or by more than
+    /// 0.0254 mm. One that can't be split there keeps its body from being closed, too. However many
+    /// scaled copies a part has, a face of it counts once.
+    pub bent_faces: usize,
     /// What the file holds that is not read, for the caller to tell the user.
     pub left_out: LeftOut,
+    /// Faces that a CAD kernel is likely to refuse, counted once per part: a loop has two corners
+    /// in one place, or crosses or touches itself or another, or a hole is not inside the outer
+    /// loop. They are kept as they are.
+    pub invalid_faces: usize,
+    /// Faces not checked for that, counted once per part: too many corners close together, wrong
+    /// in very many places, or past the bound on the comparing. Reading has one bound for the whole
+    /// file.
+    pub unchecked_faces: usize,
     /// The unit the file shows lengths in, for display only: the document is in millimeters.
     /// `None` when the file doesn't say, or says it in a way we don't read, as files from before
     /// SketchUp 2021 do.

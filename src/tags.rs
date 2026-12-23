@@ -94,6 +94,10 @@ pub(crate) struct Budget {
     pub(crate) cylinder_work: Option<usize>,
     /// Faces with a tag that has no known name. Counted, not limited.
     pub(crate) unnamed_tags: usize,
+    /// Faces hidden in a shell that shows, and faces with a tag in a shell without one. Counted, not
+    /// limited.
+    pub(crate) shown_hidden_faces: usize,
+    pub(crate) untagged_faces: usize,
     /// Steps spent to split bent faces.
     pub(crate) split_work: usize,
     /// Comparisons left to check the loops of faces with.
@@ -115,6 +119,8 @@ impl Budget {
             cavity_work: 0,
             cylinder_work: None,
             unnamed_tags: 0,
+            shown_hidden_faces: 0,
+            untagged_faces: 0,
             split_work: 0,
             compare_left: Cell::new(MOST_COMPARED),
             thin_faces: 0,

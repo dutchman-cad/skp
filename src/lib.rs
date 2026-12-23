@@ -28,6 +28,7 @@ mod map;
 mod merge;
 mod open;
 mod packed;
+mod partly;
 mod records;
 mod rigid;
 mod small;
@@ -87,9 +88,10 @@ pub struct Body {
     /// Why the body is not closed, and where to look. `None` for a closed body.
     pub open: Option<Open>,
     /// The SketchUp tag (layer) all faces around the outside have. `None` when they are untagged
-    /// or differ.
+    /// or differ, and [`Document::untagged_faces`] counts the faces whose tag is lost so.
     pub layer: Option<String>,
-    /// Every face around the outside is hidden in SketchUp, directly or through its tag.
+    /// Every face around the outside is hidden in SketchUp, directly or through its tag. When only
+    /// some are, all of them show, and [`Document::shown_hidden_faces`] counts those.
     pub hidden: bool,
 }
 
@@ -144,6 +146,17 @@ pub struct Document {
     /// SketchUp 2021 give a face only the number of its tag, and the name is known when an edge
     /// has the same tag. Such a face has no [`Body::layer`], and shows even if its tag is hidden.
     pub unnamed_tags: usize,
+    /// Faces that are hidden in the file, directly or through their tag, but show here, because
+    /// not every face of their shell is hidden: the outside of a body, or one cavity. Counted once
+    /// per part, as the file has them, before any are joined or split. Not counted are a face too
+    /// thin to have a plane that is left out, and one with a tag that could not be named, unless
+    /// the face is hidden itself. A hidden [`Instance`] changes nothing here.
+    pub shown_hidden_faces: usize,
+    /// Faces with a named tag that is lost, because the faces of their shell do not all have the
+    /// same one, so that it has no [`Body::layer`] or [`Cavity::layer`]. Counted as
+    /// [`Document::shown_hidden_faces`], and a face can be in both. Those in
+    /// [`Document::unnamed_tags`] are not counted again.
+    pub untagged_faces: usize,
     /// Faces too thin to have a plane, counted once per part. One is left out where the shell is
     /// closed without it, as its outline runs back over itself. Another may be joined into a
     /// neighbor in its plane, and then its body can be closed. A face that stays without a plane

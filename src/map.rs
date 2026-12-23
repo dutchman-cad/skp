@@ -11,6 +11,7 @@ use crate::flat;
 use crate::info;
 use crate::loops;
 use crate::merge::{coplanar, find_joins, points};
+use crate::partly;
 use crate::tags::{Budget, Tags};
 use crate::{
     Body, Cavity, Document, Error, Face, Instance, Limits, Open, OpenReason, Options, Part, Point,
@@ -62,6 +63,8 @@ pub(crate) fn document(
     }
     let short = place(&look, limits, &mut budget, &mut doc)?;
     doc.unnamed_tags = budget.unnamed_tags;
+    (doc.shown_hidden_faces, doc.untagged_faces) =
+        (budget.shown_hidden_faces, budget.untagged_faces);
     (doc.thin_faces, doc.bent_faces) = (budget.thin_faces, budget.bent_faces);
     doc.left_out = crate::left_out::count(model);
     let left = &budget.compare_left;
@@ -288,7 +291,8 @@ fn part(
     let faces = definition.faces.values();
     budget.unnamed_tags += faces.clone().filter(|face| look.tags.unnamed(face)).count();
     let faces = faces
-        .map(|face| Bounded::new(definition, face, look))
+        .enumerate()
+        .map(|(source, face)| Bounded::new(definition, (source, face), look))
         .collect::<Result<Vec<_>, _>>()?;
     let faces = flat::drop_thin(faces, budget);
     let (faces, stuck) = loops::clean(faces, limit, &budget.compare_left);
@@ -315,6 +319,9 @@ pub(crate) struct Bounded {
     pub(crate) known: OnceCell<Option<(OpenReason, Point)>>,
     /// What it took to find that a kernel can take the loops, for a joined face found so.
     pub(crate) sound: Option<usize>,
+    /// Its place among the faces of the definition. The pieces of a split face share it, and a
+    /// joined face has that of one of its faces.
+    pub(crate) source: usize,
 }
 
 /// One edge as a face walks it.
@@ -327,7 +334,11 @@ pub(crate) struct Side {
 }
 
 impl Bounded {
-    fn new(definition: &Definition, face: &openskp::Face, look: &Look) -> Result<Self, Error> {
+    fn new(
+        definition: &Definition,
+        (source, face): (usize, &openskp::Face),
+        look: &Look,
+    ) -> Result<Self, Error> {
         let mut loops = face.loops.iter().map(|edges| boundary(definition, edges));
         let (outer, mut edges) = loops
             .next()
@@ -363,6 +374,7 @@ impl Bounded {
             flipped: false,
             known: OnceCell::new(),
             sound: None,
+            source,
         })
     }
 
@@ -555,6 +567,10 @@ fn bodies(
     }
     // Large for a part with many faces, and not needed while the bodies are made.
     drop((taken, neighbors));
+    let looks = shells.iter().map(|shell| shell.faces.as_slice());
+    let (hidden, untagged) = partly::count(looks, tags);
+    budget.shown_hidden_faces += hidden;
+    budget.untagged_faces += untagged;
     let holders = holders(&shells, &mut budget.cavity_work)?;
     let mut cavities: BTreeMap<usize, Vec<Vec<Bounded>>> = BTreeMap::new();
     for (shell, holder) in shells.iter_mut().zip(&holders) {
@@ -707,16 +723,14 @@ fn body(
     })
 }
 
-/// The tag all these faces have, and whether they are all hidden.
+/// The name of the tag all these faces have, and whether they are all hidden.
 fn shown(
     faces: &[Bounded],
     tags: &Tags,
     budget: &mut Budget,
 ) -> Result<(Option<String>, bool), Error> {
-    let tag = faces.first().and_then(|bounded| bounded.tag);
-    let shared = faces.iter().all(|bounded| bounded.tag == tag);
-    let layer = budget.keep(tags.name(tag.filter(|_| shared)))?;
-    Ok((layer, faces.iter().all(|bounded| bounded.hidden)))
+    let (tag, hidden) = partly::alike(faces);
+    Ok((budget.keep(tags.name(tag))?, hidden))
 }
 
 /// The middle of an edge, found on the first face that walks it.
@@ -1361,6 +1375,7 @@ pub(crate) mod tests {
                     flipped: false,
                     known: OnceCell::new(),
                     sound: None,
+                    source: 0,
                 }],
                 closed: Ok(Closed {
                     volume: 1.0,
@@ -1393,6 +1408,7 @@ pub(crate) mod tests {
         let mut faces: Vec<Bounded> = definition
             .faces
             .values()
+            .enumerate()
             .map(|face| Bounded::new(&definition, face, &look).unwrap())
             .collect();
         for face in faces.iter_mut().skip(6) {
@@ -1463,7 +1479,9 @@ pub(crate) mod tests {
         let tags = &Tags::new(model);
         let look = Look { model, tags };
         let made = definition.faces.values();
-        let made = made.map(|face| Bounded::new(&definition, face, &look).unwrap());
+        let made = made
+            .enumerate()
+            .map(|face| Bounded::new(&definition, face, &look).unwrap());
         let mut made: Vec<_> = made.collect();
         made[1].back = Some(RED);
         made

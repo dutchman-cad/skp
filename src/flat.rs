@@ -52,15 +52,21 @@ pub(crate) fn flaw(face: &Face) -> Option<(OpenReason, Point)> {
     (!flat).then_some((OpenReason::BentFace, worst))
 }
 
+/// A face with what [`flaw`] says of it.
+pub(crate) type Judged<'a> = (&'a Face, Option<(OpenReason, Point)>);
+
 /// Whether `joined` has no flaw, or one that a face it is made of already had: the same kind at
 /// the same corner, and no worse.
-pub(crate) fn adds_no_flaw<'a>(joined: &Face, mut sources: impl Iterator<Item = &'a Face>) -> bool {
-    let Some((reason, at)) = flaw(joined) else {
+pub(crate) fn adds_no_flaw<'a>(
+    (joined, flaw): Judged,
+    mut sources: impl Iterator<Item = Judged<'a>>,
+) -> bool {
+    let Some((reason, at)) = flaw else {
         return true;
     };
     let off = measure(joined).0;
-    sources.any(|source| {
-        let same = flaw(source) == Some((reason, at));
+    sources.any(|(source, flaw)| {
+        let same = flaw == Some((reason, at));
         same && (reason != OpenReason::BentFace || off <= measure(source).0 * (1.0 + 1e-6))
     })
 }
@@ -142,7 +148,7 @@ fn thin_at(outer: &[Point], ratio: f64) -> bool {
 pub(crate) fn drop_thin(faces: Vec<Bounded>, budget: &mut Budget) -> Vec<Bounded> {
     let flaws: Vec<_> = faces
         .iter()
-        .map(|bounded| flaw(&bounded.face).map(|(reason, _)| reason))
+        .map(|bounded| bounded.flaw().map(|(reason, _)| reason))
         .collect();
     let thin = Some(OpenReason::ThinFace);
     let count = flaws.iter().filter(|&&flaw| flaw == thin).count();
@@ -162,7 +168,7 @@ pub(crate) fn split_bent(
 ) -> Vec<Bounded> {
     let bent: Vec<bool> = faces
         .iter()
-        .map(|bounded| matches!(flaw(&bounded.face), Some((OpenReason::BentFace, _))))
+        .map(|bounded| matches!(bounded.flaw(), Some((OpenReason::BentFace, _))))
         .collect();
     let count = bent.iter().filter(|&&bent| bent).count();
     if count == 0 {
@@ -953,12 +959,15 @@ mod tests {
             }
         };
         let (bent, sound) = (square(2, 0.01, 0.0), square(2, 0.0, 10.0));
-        let sources = || [&bent, &sound].into_iter();
-        assert!(adds_no_flaw(&sound, sources()));
-        assert!(adds_no_flaw(&bent, sources()));
+        let adds_no = |joined: &Face| {
+            let sources = [&bent, &sound].into_iter().map(|face| (face, flaw(face)));
+            adds_no_flaw((joined, flaw(joined)), sources)
+        };
+        assert!(adds_no(&sound));
+        assert!(adds_no(&bent));
         // Bent at another corner, and bent further.
-        assert!(!adds_no_flaw(&square(1, 0.01, 0.0), sources()));
-        assert!(!adds_no_flaw(&square(2, 0.02, 0.0), sources()));
+        assert!(!adds_no(&square(1, 0.01, 0.0)));
+        assert!(!adds_no(&square(2, 0.02, 0.0)));
     }
 
     #[test]

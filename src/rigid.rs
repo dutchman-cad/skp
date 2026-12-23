@@ -51,8 +51,7 @@ impl Document {
         let short = loops::limits(&self.instances, self.parts.len());
         // By part: how its faces were judged, and which of them copies newly fault, so that a face
         // counts once however many copies there are.
-        // A verdict is `None` where the bound was used up before it was reached.
-        let mut before: HashMap<usize, Vec<Option<Check>>> = HashMap::new();
+        let mut before: HashMap<usize, Vec<Source>> = HashMap::new();
         let mut found: HashMap<usize, Found> = HashMap::new();
         // What is applied to the geometry of each instance's part, to carry down to its children.
         let mut copied = 0_usize;
@@ -96,14 +95,13 @@ impl Document {
                     // A larger copy elsewhere may have left edges that are short at this size.
                     // Rounding in a rotation is no scale.
                     let check = rest != IDENTITY || limit < SHORT * (1.0 - TOLERANCE);
+                    let scale = uniform(&rest);
                     let judged = if check {
                         let judged = before.entry(instance.part).or_insert_with(|| {
                             let faces = source.bodies.iter().flat_map(Body::all_faces);
-                            let judged = faces.map(|face| {
-                                let check = loops::judge(face, limit, &work.compare);
-                                let cut_off = check == Check::Unchecked && work.compare.get() == 0;
-                                (!cut_off).then_some(check)
-                            });
+                            // At the size of this copy, so that the answer may do for it too.
+                            let strict = scale.map_or(limit, |s| limit.max(SHORT / s));
+                            let judged = faces.map(|face| Source::new(face, limit, strict, &work));
                             judged.collect()
                         });
                         Some(judged.as_slice())
@@ -111,7 +109,8 @@ impl Document {
                         None
                     };
                     let found = found.entry(instance.part).or_default();
-                    let copy = scaled(source, &rest, judged, found, &mut work).ok_or_else(vast)?;
+                    let copy = scaled(source, (&rest, scale), judged, found, &mut work)
+                        .ok_or_else(vast)?;
                     // Splitting bent faces makes it larger.
                     count(bytes(&copy).saturating_sub(bytes(source)))?;
                     out.parts.push(copy);
@@ -140,6 +139,46 @@ impl Document {
 struct Work {
     split: usize,
     compare: Cell<usize>,
+}
+
+/// What was found of a face of a part as it is.
+struct Source {
+    /// `None` where the bound on comparing was used up before it was reached.
+    check: Option<Check>,
+    /// The smallest limit, in the part's millimeters, at which the face is known to be clear of
+    /// itself. A copy scaled alike in every direction, whose limit is at least that large there,
+    /// is then sound too.
+    clear: Option<f64>,
+}
+
+impl Source {
+    fn new(face: &Face, limit: f64, strict: f64, work: &Work) -> Source {
+        let judge = |limit| {
+            let check = loops::judge(face, limit, &work.compare);
+            let cut_off = check == Check::Unchecked && work.compare.get() == 0;
+            (!cut_off).then_some(check)
+        };
+        let first = judge(strict);
+        // One without an area at that size is not looked at, and may not pass a smaller limit.
+        if first == Some(Check::Valid) && loops::spans(face, strict) {
+            return Source {
+                check: first,
+                clear: Some(strict),
+            };
+        }
+        let check = if strict > limit { judge(limit) } else { first };
+        Source { check, clear: None }
+    }
+}
+
+/// The scale of a map that only scales, and by the same in every direction.
+fn uniform(rest: &Linear) -> Option<f64> {
+    let [[s, ..], ..] = *rest;
+    let near = |(i, row): (usize, &Point)| {
+        let mut values = row.iter().enumerate();
+        values.all(|(j, &value)| (value - if i == j { s } else { 0.0 }).abs() <= s * 1e-12)
+    };
+    (s > 0.0 && rest.iter().enumerate().all(near)).then_some(s)
 }
 
 /// The faces of one part that scaled copies newly fault, by their place among all of its faces.
@@ -213,8 +252,8 @@ fn factor(linear: &Linear) -> Option<(Linear, Linear)> {
 /// number.
 fn scaled(
     source: &Part,
-    rest: &Linear,
-    judged: Option<&[Option<Check>]>,
+    (rest, scale): (&Linear, Option<f64>),
+    judged: Option<&[Source]>,
     found: &mut Found,
     work: &mut Work,
 ) -> Option<Part> {
@@ -253,11 +292,19 @@ fn scaled(
                     .filter_map(|c| c.transformed(|p| apply(rest, p)))
                     .collect();
             }
-            let short = loops::rescaled(&mut body);
+            let (short, merged) = loops::rescaled(&mut body);
             // Judged before bent faces are split, while each is still in its place.
-            let mut index = start;
-            for face in body.all_faces() {
-                let was = judged.get(index).copied().flatten();
+            let mut faces = 0;
+            for (place, face) in body.all_faces().enumerate() {
+                faces += 1;
+                let index = start + place;
+                let as_it_is = judged.get(index);
+                // Scaling alone takes a sound face to a sound one, unless a corner was merged.
+                let clear = as_it_is.and_then(|source| source.clear);
+                if !merged && scale.zip(clear).is_some_and(|(s, c)| SHORT / s <= c) {
+                    continue;
+                }
+                let was = as_it_is.and_then(|source| source.check);
                 match loops::judge(face, SHORT, &work.compare) {
                     Check::Invalid if was != Some(Check::Invalid) => found.invalid.insert(index),
                     // One known to be invalid counts as that alone.
@@ -266,10 +313,9 @@ fn scaled(
                     }
                     _ => false,
                 };
-                index += 1;
             }
             check_planes(body, source, short, (start, &mut *found), work, &mut bodies);
-            start = index;
+            start += faces;
         }
         // The GUID names the definition's own shape.
         if moved || bodies != source.bodies {
@@ -325,9 +371,9 @@ fn check_planes(
     out: &mut Vec<Body>,
 ) {
     // A face that had no plane before is left as it was.
-    let newly = |(after, before): (&Face, &Face)| match flaw(before) {
-        Some(_) => None,
-        None => copy_flaw(before, after),
+    let newly = |(after, before): (&Face, &Face)| {
+        // Asked second, as a face of a copy is seldom at fault.
+        copy_flaw(before, after).filter(|_| flaw(before).is_none())
     };
     let changed: Vec<_> = body
         .all_faces()
@@ -800,10 +846,31 @@ mod tests {
         let half = [[0.5, 0.0, 0.0], [0.0, 0.5, 0.0], [0.0, 0.0, 0.5]];
         doc.instances = vec![placed(0, None, half, [0.0; 3])];
         doc.invalid_faces = 1;
-        // Just enough for the face as it is, and nothing for the copy.
-        let enough = MOST_COMPARED - left.get();
+        // Just enough for the face as it is, at the copy's size and at its own, and nothing for
+        // the copy.
+        let enough = 2 * (MOST_COMPARED - left.get());
         let (rigid, _) = doc.rigid(&Limits::default(), enough).unwrap();
         assert_eq!((rigid.invalid_faces, rigid.unchecked_faces), (1, 0));
+    }
+
+    #[test]
+    fn a_sound_face_is_judged_once_for_a_copy_scaled_alike() {
+        let mut doc = document(Vec::new());
+        let body = &mut doc.parts[0].bodies[0];
+        body.cavities = Vec::new();
+        body.faces[0].outer = vec![[0.0; 3], [9.0, 0.0, 0.0], [9.0, 9.0, 0.0], [0.0, 9.0, 0.0]];
+        let left = Cell::new(MOST_COMPARED);
+        assert_eq!(loops::judge(&body.faces[0], SHORT, &left), Check::Valid);
+        let one = MOST_COMPARED - left.get();
+        let spent = |scale: Linear| {
+            let mut doc = doc.clone();
+            doc.instances = vec![placed(0, None, scale, [0.0; 3])];
+            doc.rigid(&Limits::default(), MOST_COMPARED).unwrap().1
+        };
+        let alike = [[0.5, 0.0, 0.0], [0.0, 0.5, 0.0], [0.0, 0.0, 0.5]];
+        let stretched = [[0.5, 0.0, 0.0], [0.0, 2.0, 0.0], [0.0, 0.0, 0.5]];
+        assert_eq!(spent(alike), one);
+        assert!(spent(stretched) > one);
     }
 
     #[test]

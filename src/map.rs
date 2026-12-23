@@ -1,6 +1,7 @@
 //! Maps the parsed file into a [`Document`]: inches to millimeters, loops to points, component
 //! definitions to parts, and placements to instances.
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use openskp::{CoEdge, Definition, EntityId, SkpModel};
@@ -309,6 +310,8 @@ pub(crate) struct Bounded {
     pub(crate) back: Option<Paint>,
     /// It runs the other way around than in the file.
     pub(crate) flipped: bool,
+    /// What [`flat::flaw`] says of the face, once asked.
+    pub(crate) known: OnceCell<Option<(OpenReason, Point)>>,
 }
 
 /// One edge as a face walks it.
@@ -355,7 +358,13 @@ impl Bounded {
             front,
             back,
             flipped: false,
+            known: OnceCell::new(),
         })
+    }
+
+    /// [`flat::flaw`] of the face, worked out once.
+    pub(crate) fn flaw(&self) -> Option<(OpenReason, Point)> {
+        *self.known.get_or_init(|| flat::flaw(&self.face))
     }
 
     /// The face with the paint of the side that shows. In a closed body that is its front, which
@@ -374,6 +383,8 @@ impl Bounded {
         reverse(&mut self.edges);
         std::mem::swap(&mut self.front, &mut self.back);
         self.flipped = !self.flipped;
+        // The place to look may be another one now.
+        self.known.take();
     }
 
     /// Whether nothing one can see tells the two faces apart.
@@ -391,6 +402,7 @@ impl Bounded {
                 color: None,
             },
             edges: std::iter::once(outer).chain(holes).flatten().collect(),
+            known: OnceCell::new(),
             ..*self
         }
     }
@@ -612,7 +624,7 @@ fn finish(
 
 /// The first reason these faces of one shell can't be part of a solid.
 fn worst(faces: &[Bounded], stuck: &HashSet<EntityId>) -> Option<(OpenReason, Point)> {
-    let flaws = faces.iter().filter_map(|bounded| flat::flaw(&bounded.face));
+    let flaws = faces.iter().filter_map(Bounded::flaw);
     let flaws = flaws.chain(loops::short_edge(faces, stuck));
     flaws.min_by_key(|&(reason, _)| reason)
 }
@@ -1308,6 +1320,7 @@ pub(crate) mod tests {
                     front: None,
                     back: None,
                     flipped: false,
+                    known: OnceCell::new(),
                 }],
                 closed: Ok(Closed {
                     volume: 1.0,

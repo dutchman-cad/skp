@@ -391,8 +391,22 @@ fn halfway([a, b, c]: Point, [x, y, z]: Point) -> Point {
 
 /// Merges the corners that a smaller scale brought together in one body. Faces have no edge
 /// numbers by now, so corners in exactly one place are one. Returns, for the outer shell and then
-/// each cavity, the short edge that keeps it from being part of a solid, if one is left.
-pub(crate) fn rescaled(body: &mut Body) -> Vec<Option<(OpenReason, Point)>> {
+/// each cavity, the short edge that keeps it from being part of a solid, if one is left, and
+/// whether any corner was merged.
+pub(crate) fn rescaled(body: &mut Body) -> (Vec<Option<(OpenReason, Point)>>, bool) {
+    // Nearly every body has no short side, and then needs nothing built.
+    let bits = |point: Point| point.map(f64::to_bits);
+    let short_side = body
+        .all_faces()
+        .flat_map(|face| std::iter::once(&face.outer).chain(&face.holes))
+        .any(|around| {
+            let next = around.iter().cycle().skip(1);
+            let mut sides = around.iter().zip(next);
+            sides.any(|(&a, &b)| bits(a) != bits(b) && length(minus(a, b)) < SHORT)
+        });
+    if !short_side {
+        return (vec![None; 1 + body.cavities.len()], false);
+    }
     let mut index: HashMap<[u64; 3], usize> = HashMap::new();
     let mut points: Vec<Point> = Vec::new();
     let mut loops: Vec<Vec<usize>> = Vec::new();
@@ -408,7 +422,8 @@ pub(crate) fn rescaled(body: &mut Body) -> Vec<Option<(OpenReason, Point)>> {
         }
     }
     let (stands, _) = collapse(&points, &loops, SHORT);
-    if stands.iter().enumerate().any(|(a, &b)| a != b) {
+    let merged = stands.iter().enumerate().any(|(a, &b)| a != b);
+    if merged {
         let now = |corner: usize| stands.get(corner).copied().unwrap_or(corner);
         let corner = |point: &Point| index.get(&point.map(f64::to_bits)).copied();
         let merge = |around: &mut Vec<Point>| {
@@ -446,7 +461,7 @@ pub(crate) fn rescaled(body: &mut Body) -> Vec<Option<(OpenReason, Point)>> {
     };
     let cavities = body.cavities.iter().map(|cavity| &cavity.faces);
     let shells = std::iter::once(&body.faces).chain(cavities);
-    shells.map(short).collect()
+    (shells.map(short).collect(), merged)
 }
 
 /// How many faces are invalid, and how many could not be checked, each part counted once. A part
@@ -493,9 +508,17 @@ fn check_face(
     bounds: (f64, &Cell<usize>),
     found: &mut dyn FnMut(Point) -> bool,
 ) -> Check {
+    if face.holes.is_empty() {
+        return check_loops(&[&face.outer], 1, bounds, found).0;
+    }
     let loops = std::iter::once(&face.outer).chain(&face.holes);
     let loops: Vec<&[Point]> = loops.map(Vec::as_slice).collect();
     check_loops(&loops, 1, bounds, found).0
+}
+
+/// Whether a face has an area at this limit. One without is not looked at further.
+pub(crate) fn spans(face: &Face, limit: f64) -> bool {
+    seen_along(&[&face.outer], limit).is_ok()
 }
 
 /// Takes `steps` from what is left, or says that there is not that much.
@@ -570,7 +593,11 @@ fn check_loops(
     (limit, left): (f64, &Cell<usize>),
     found: &mut dyn FnMut(Point) -> bool,
 ) -> (Check, Vec<Option<usize>>) {
-    let mut within = vec![None; loops.len()];
+    // Only holes are within anything.
+    let mut within = Vec::new();
+    if loops.len() > 1 {
+        within.resize(loops.len(), None);
+    }
     // The corners count too, so that nothing is built once there is nothing left.
     let corners: usize = loops.iter().map(|around| around.len()).sum();
     if !spend(left, corners) {
@@ -597,23 +624,50 @@ fn check_loops(
         }
     }
     let flat = |p: Point| axes.map(|axis| dot(minus(p, base), axis));
-    let mut segments = Vec::new();
-    for (ring, around) in loops.iter().enumerate() {
-        let next = around.iter().cycle().skip(1);
-        for (position, (&a, &b)) in around.iter().zip(next).enumerate() {
-            let ([ax, ay], [bx, by]) = (flat(a), flat(b));
-            segments.push(Segment {
-                a,
-                b,
-                flat: [[ax, ay], [bx, by]],
-                low: [ax.min(bx), ay.min(by)],
-                high: [ax.max(bx), ay.max(by)],
-                ring,
-                position,
-                of: around.len(),
-            });
+    let segment = |(a, b): (Point, Point), ring: usize, position: usize, of: usize| {
+        let ([ax, ay], [bx, by]) = (flat(a), flat(b));
+        Segment {
+            a,
+            b,
+            flat: [[ax, ay], [bx, by]],
+            low: [ax.min(bx), ay.min(by)],
+            high: [ax.max(bx), ay.max(by)],
+            ring,
+            position,
+            of,
         }
-    }
+    };
+    // Most faces are triangles and quads, which need nothing set aside.
+    let (mut three, mut four, mut many);
+    let segments: &mut [Segment] = match *loops {
+        [&[a, b, c]] => {
+            three = [
+                segment((a, b), 0, 0, 3),
+                segment((b, c), 0, 1, 3),
+                segment((c, a), 0, 2, 3),
+            ];
+            &mut three
+        }
+        [&[a, b, c, d]] => {
+            four = [
+                segment((a, b), 0, 0, 4),
+                segment((b, c), 0, 1, 4),
+                segment((c, d), 0, 2, 4),
+                segment((d, a), 0, 3, 4),
+            ];
+            &mut four
+        }
+        _ => {
+            many = Vec::with_capacity(corners);
+            for (ring, around) in loops.iter().enumerate() {
+                let next = around.iter().cycle().skip(1);
+                for (position, (&a, &b)) in around.iter().zip(next).enumerate() {
+                    many.push(segment((a, b), ring, position, around.len()));
+                }
+            }
+            &mut many
+        }
+    };
     segments.sort_by(|a, b| {
         let ([a, _], [b, _]) = (a.low, b.low);
         a.total_cmp(&b)
@@ -1085,6 +1139,101 @@ mod tests {
         let none = Cell::new(0);
         assert!(adds_no_touch(&joined, std::iter::once(&few), SHORT, &none));
         assert_eq!(judge(&joined, SHORT, &none), Check::Unchecked);
+    }
+
+    /// Three to six corners on a coarse grid, so that many lie on one another's sides, some a
+    /// little off: nearer than the limit, about at it, or out of the plane.
+    fn random_face(state: &mut u64) -> Face {
+        let mut next = |choices: u64| {
+            *state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (*state >> 33) % choices
+        };
+        let outer = (0..3 + next(4))
+            .map(|_| {
+                let mut point = [next(4) as f64, next(4) as f64, 0.0];
+                let axis = next(3) as usize;
+                point[axis] += [0.0, 0.0, 0.0, 3e-5, 3e-4, 0.01, 0.5][next(7) as usize];
+                point
+            })
+            .collect();
+        Face {
+            outer,
+            holes: Vec::new(),
+            color: None,
+        }
+    }
+
+    /// [`check`] the long way: every side against every other.
+    fn every_pair(face: &Face, limit: f64) -> Check {
+        let outer = &face.outer;
+        let next = outer.iter().cycle().skip(1);
+        let sides: Vec<(Point, Point)> = outer.iter().copied().zip(next.copied()).collect();
+        if sides.iter().any(|&(a, b)| length(minus(a, b)) < limit) {
+            return Check::Invalid;
+        }
+        let Ok((base, axes)) = seen_along(&[outer], limit) else {
+            return Check::Valid;
+        };
+        let flat = |p: Point| axes.map(|axis| dot(minus(p, base), axis));
+        let segments: Vec<Segment> = sides
+            .iter()
+            .enumerate()
+            .map(|(position, &(a, b))| {
+                let ([ax, ay], [bx, by]) = (flat(a), flat(b));
+                Segment {
+                    a,
+                    b,
+                    flat: [[ax, ay], [bx, by]],
+                    low: [ax.min(bx), ay.min(by)],
+                    high: [ax.max(bx), ay.max(by)],
+                    ring: 0,
+                    position,
+                    of: sides.len(),
+                }
+            })
+            .collect();
+        let touching = segments.iter().enumerate().any(|(at, one)| {
+            let mut after = segments.iter().skip(at + 1);
+            after.any(|two| touches(one, two, 1, limit, &mut |_| true))
+        });
+        if touching {
+            Check::Invalid
+        } else {
+            Check::Valid
+        }
+    }
+
+    #[test]
+    fn small_faces_get_the_same_answer_the_long_way() {
+        let mut state = 1;
+        let mut answers = [0; 2];
+        for _ in 0..20_000 {
+            let face = random_face(&mut state);
+            let left = Cell::new(MOST_COMPARED);
+            let check = judge(&face, SHORT, &left);
+            assert_eq!(check, every_pair(&face, SHORT), "{:?}", face.outer);
+            answers[usize::from(check == Check::Valid)] += 1;
+            // What a scaled copy is not asked again about.
+            // Powers of two, which scale without rounding.
+            for scale in [0.25, 4.0] {
+                if judge(&face, SHORT / scale, &left) != Check::Valid
+                    || !spans(&face, SHORT / scale)
+                {
+                    continue;
+                }
+                for larger in [scale, scale * 8.0] {
+                    let outer = face.outer.iter().map(|p| p.map(|v| v * larger)).collect();
+                    let copy = Face {
+                        outer,
+                        ..face.clone()
+                    };
+                    assert_eq!(judge(&copy, SHORT, &left), Check::Valid, "{:?}", face.outer);
+                }
+            }
+        }
+        assert!(answers.iter().all(|&count| count > 1000), "{answers:?}");
     }
 
     #[test]

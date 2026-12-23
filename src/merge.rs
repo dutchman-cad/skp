@@ -188,8 +188,9 @@ fn join(
     // Joining must not make a face without a plane out of faces that each have one, nor one that a
     // kernel would refuse for the join, such as where two openings come to touch.
     let sources = region.iter().filter_map(|&index| faces.get(index));
+    let flawed = sources.clone().map(|source| (&source.face, source.flaw()));
+    let flat = flat::adds_no_flaw((&joined.face, joined.flaw()), flawed);
     let sources = sources.map(|source| &source.face);
-    let flat = flat::adds_no_flaw(&joined.face, sources.clone());
     (flat && loops::adds_no_touch(&joined.face, sources, limit, left)).then_some(joined)
 }
 
@@ -243,6 +244,7 @@ mod tests {
                 front: *front,
                 back: *back,
                 flipped: false,
+                known: Default::default(),
             };
             let holes = loops[1..].iter().map(|hole| walk(hole)).collect();
             out.push(look.outlined(walk(loops[0]), holes));

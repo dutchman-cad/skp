@@ -21,6 +21,7 @@
 
 mod cylinders;
 mod flat;
+mod header;
 mod info;
 mod left_out;
 mod loops;
@@ -140,9 +141,8 @@ pub struct Document {
     /// The part whose bodies sit at the model root, outside any instance, if there is loose
     /// geometry there.
     pub root: Option<usize>,
-    /// Faces with a tag that could not be named, counted once per part. Files from before
-    /// SketchUp 2021 give a face only the number of its tag, and the name is known when an edge
-    /// has the same tag. Such a face has no [`Body::layer`], and shows even if its tag is hidden.
+    /// Faces with a tag that the file's list of tags doesn't have, counted once per part. Such a
+    /// face has no [`Body::layer`], and shows.
     pub unnamed_tags: usize,
     /// Faces too thin to have a plane, counted once per part. One is left out where the shell is
     /// closed without it, as its outline runs back over itself. Another may be joined into a
@@ -322,11 +322,10 @@ pub fn read_with(bytes: &[u8], limits: &Limits, options: &Options) -> Result<Doc
 }
 
 /// Whether the records of a packed file's model fill one another exactly. True for a file that
-/// has no such model, or that OpenSKP does not read as a packed one. False for a model that OpenSKP refuses to unpack, which isn't unpacked here
-/// either: parsing then ends in OpenSKP's own error.
+/// has no such model, or that OpenSKP does not read as a packed one. False for a model that OpenSKP
+/// refuses to unpack, which isn't unpacked here either: parsing then ends in OpenSKP's own error.
 fn records_fit(bytes: &[u8]) -> bool {
-    use openskp::internal::{is_legacy, valid_header};
-    if !valid_header(bytes) || is_legacy(bytes) {
+    if !header::is_packed(bytes) {
         return true;
     }
     if packed::refused(bytes) {
@@ -474,7 +473,7 @@ mod tests {
         let mut older = vec![0xff, 0xfe, 0xff, 0x0e, 0xff, 0xfe, 0xff, 8];
         older.extend(version);
         older.extend(&packed[4..]);
-        assert!(openskp::internal::is_legacy(&older));
+        assert!(!header::is_packed(&older));
         assert!(records_fit(&older));
         let mut other = packed;
         other[0] = 0;

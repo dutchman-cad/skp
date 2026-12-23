@@ -21,13 +21,12 @@ pub struct LeftOut {
     pub edges: usize,
     /// Texts and labels, as far as OpenSKP reads them.
     pub texts: usize,
-    /// Linear dimensions, as far as OpenSKP reads them. It doesn't read those of radius and
-    /// diameter.
+    /// Linear dimensions, as far as OpenSKP reads them, with those whose ends it can't find. It
+    /// doesn't read those of radius and diameter.
     pub dimensions: usize,
     /// Guide lines and guide points.
     pub guides: usize,
-    /// Section planes. They are counted only in files from before SketchUp 2021, as OpenSKP does
-    /// not read them from newer ones.
+    /// Section planes.
     pub section_planes: usize,
     /// Saved scenes.
     pub scenes: usize,
@@ -88,7 +87,13 @@ impl LeftOut {
         let edges = definition.edges.keys();
         self.edges += edges.filter(|id| !used.contains(*id)).count();
         self.texts += definition.texts.len();
-        self.dimensions += definition.dimensions.len();
+        // One with an end that can't be found is in the list only in files from before SketchUp
+        // 2021, but is counted apart in all.
+        let dimensions = &definition.dimensions;
+        let whole = dimensions.iter().filter(|d| d.a.is_some() && d.b.is_some());
+        let unresolved = dimensions.len() - whole.count();
+        self.dimensions +=
+            dimensions.len() + (definition.unresolved_dimension_count).saturating_sub(unresolved);
         self.guides += definition.construction_lines.len() + definition.construction_points.len();
         self.section_planes += definition.section_planes.len();
     }
@@ -197,6 +202,25 @@ mod tests {
             ..LeftOut::default()
         };
         assert_eq!(count(&model), expected);
+    }
+
+    #[test]
+    fn a_dimension_with_a_lost_end_counts_once_listed_or_not() {
+        let whole = openskp::Dimension {
+            a: Some([0.0; 3]),
+            b: Some([1.0; 3]),
+            ..Default::default()
+        };
+        let lost = openskp::Dimension {
+            b: None,
+            ..whole.clone()
+        };
+        for listed in [vec![whole.clone(), lost], vec![whole]] {
+            let mut model = SkpModel::default();
+            model.root_mut().dimensions = listed;
+            model.root_mut().unresolved_dimension_count = 1;
+            assert_eq!(count(&model).dimensions, 2);
+        }
     }
 
     #[test]

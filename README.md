@@ -18,23 +18,21 @@ error. So is a file without any faces, and one that is too large, packed or unpa
 can be seen: some leaves a file that reads as complete with less in it. `tests/damaged.rs` lists the
 known cases.
 
-Tags (layers) come with their names, and what is hidden, directly or through its tag, is marked. In
-files from before SketchUp 2021 the name of a face's tag is known only when an edge has the same
-tag. The reader counts the faces where it isn't.
+Tags (layers) come with their names, and what is hidden, directly or through its tag, is marked. The
+reader counts the faces whose tag it can't find.
 
 Paint comes as a color with its opacity, on the side of a face that shows, or on a whole placement.
 Textures are left out, and only their base color is kept.
 
 Also left out are imported pictures, edges that no face uses, texts, dimensions, guides, section
 planes, scenes, and components that are placed nowhere. `Document::left_out` counts each kind, and
-textured materials, so that a caller can tell the user. Section planes are counted only in files
-from before SketchUp 2021. A file without any faces that has some of these is refused with
-`Error::NoFaces`, which says what it holds.
+textured materials, so that a caller can tell the user. A file without any faces that has some of
+these is refused with `Error::NoFaces`, which says what it holds.
 
 The model also comes with the SketchUp version in its header, and each part has the GUID of its
 definition. Files since SketchUp 2021 name the unit they show lengths in. Every length we return is
-in millimeters all the same. The descriptions of components are left out, as OpenSKP does not read
-them, and so is the unit of older files.
+in millimeters all the same. The descriptions of components are left out, and so is the unit of
+older files.
 
 Every face of a closed body has a plane. A face whose corners are spread across its plane by more
 than 0.001 mm, or a millionth of its size if that is more, and at most 0.0254 mm (SketchUp's own

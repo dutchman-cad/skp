@@ -34,12 +34,12 @@ impl Tags {
         for (index, tag) in tags.iter().enumerate() {
             by_name.entry(tag.name.clone()).or_insert(index);
         }
-        // Faces in files from before SketchUp 2021 give only the number of their tag. Edges give
-        // both the number and the name.
-        let definitions = std::iter::once(model.root()).chain(model.definitions.values());
-        let by_id = definitions
-            .flat_map(|definition| definition.edges.values())
-            .filter_map(|edge| Some((edge.layer_id?, *by_name.get(&edge.layer)?)))
+        // Faces in files from before SketchUp 2021 give only the number of their tag. This is
+        // asked once, because OpenSKP searches its list of tags for every number.
+        let by_id = model
+            .layers_by_id()
+            .into_iter()
+            .filter_map(|(id, layer)| Some((id, *by_name.get(&layer.name)?)))
             .collect();
         let untagged = UNTAGGED.iter().find_map(|name| by_name.get(*name).copied());
         Self {
@@ -64,7 +64,7 @@ impl Tags {
         }
     }
 
-    /// Whether a face has a tag, but one whose name is not known.
+    /// Whether a face has a tag number or name that no tag of the model has.
     pub(crate) fn unnamed(&self, face: &openskp::Face) -> bool {
         let numbered = face.layer_id.is_some_and(|id| id != 0);
         (numbered || !face.layer.is_empty()) && self.of_face(face).is_none()
@@ -92,7 +92,7 @@ pub(crate) struct Budget {
     pub(crate) cavity_work: usize,
     /// Steps spent to check cylinders, when they are asked for.
     pub(crate) cylinder_work: Option<usize>,
-    /// Faces with a tag that has no known name. Counted, not limited.
+    /// Faces with a tag that the model doesn't have. Counted, not limited.
     pub(crate) unnamed_tags: usize,
     /// Steps spent to split bent faces.
     pub(crate) split_work: usize,

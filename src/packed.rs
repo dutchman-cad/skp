@@ -2,10 +2,8 @@
 //! only the entries this crate uses, so pictures and styles are never unpacked, and what reading
 //! unpacks has a limit that is known beforehand.
 //!
-//! This follows how OpenSKP 1.7.0 looks for entries. Later versions look in another order, so check
-//! it again when the pinned version changes.
-
-use std::collections::{BTreeMap, BTreeSet};
+//! This follows how OpenSKP looks for a material's picture, in `material_xml` of its
+//! `internal/core.rs`, at the commit in `Cargo.toml`. Check it again when that changes.
 
 use openskp::zip::{ZipArchive, ZipFileStat};
 
@@ -13,7 +11,7 @@ use crate::Error;
 
 const LOCAL_HEADER: usize = 30;
 
-/// OpenSKP goes through the names of all entries for each material with a picture.
+/// OpenSKP goes through the names of all entries for each material without a picture.
 const MOST_MATERIALS: usize = 10_000;
 
 /// Where the ZIP container of a packed file starts, and the container, found and read as OpenSKP
@@ -32,30 +30,28 @@ pub fn model(bytes: &[u8]) -> Option<Vec<u8>> {
     zip.extract(zip.locate(b"model.dat")?).ok()
 }
 
-/// Whether OpenSKP refuses to unpack the model because of the sizes stated for it: the rule of
-/// `validate_entry_size` in its `internal/core.rs`.
+/// Whether OpenSKP refuses to unpack the model because of the sizes stated for it.
 pub fn refused(bytes: &[u8]) -> bool {
-    const MOST_BYTES: u64 = 16 << 30;
-    const MOST_TIMES_LARGER: u64 = 1000;
-    const RATIO_COUNTS_FROM: u64 = 1 << 20;
     let Some((start, zip)) = container(bytes) else {
         return false;
     };
     let Some(Ok(entry)) = zip.locate(b"model.dat").map(|index| zip.stat(index)) else {
         return false;
     };
-    let packed = entry.comp_size.min((bytes.len() - start) as u64);
+    sizes_refused(&entry, bytes.len() - start)
+}
+
+/// Whether OpenSKP refuses to unpack an entry because of the sizes stated for it: the rule of
+/// `validate_entry_size` in its `internal/core.rs`.
+fn sizes_refused(entry: &ZipFileStat, container: usize) -> bool {
+    const MOST_BYTES: u64 = 16 << 30;
+    const MOST_TIMES_LARGER: u64 = 1000;
+    const RATIO_COUNTS_FROM: u64 = 1 << 20;
+    let packed = entry.comp_size.min(container as u64);
     let size = entry.uncomp_size;
     let times_larger = size.checked_div(packed);
     size > MOST_BYTES
         || size >= RATIO_COUNTS_FROM && times_larger.is_none_or(|times| times > MOST_TIMES_LARGER)
-}
-
-/// The part of a name up to its last slash.
-fn folder(name: &[u8]) -> &[u8] {
-    let mut parts = name.rsplitn(2, |&byte| byte == b'/');
-    let last = parts.next().map_or(0, <[u8]>::len);
-    name.get(..name.len() - last).unwrap_or(name)
 }
 
 fn is_material(name: &[u8]) -> bool {
@@ -69,8 +65,8 @@ pub fn used_entries(bytes: &[u8], limit: u64) -> Result<Option<Vec<u8>>, Error> 
         return Ok(None);
     };
     let (before, archive) = bytes.split_at(start);
-    let (mut used, mut folders) = (Vec::new(), BTreeSet::new());
-    let (mut total, mut materials) = (0u64, BTreeMap::new());
+    let mut used = Vec::new();
+    let (mut total, mut materials) = (0u64, 0);
     for index in 0..zip.len() as u32 {
         let Ok(entry) = zip.stat(index) else {
             continue;
@@ -81,14 +77,15 @@ pub fn used_entries(bytes: &[u8], limit: u64) -> Result<Option<Vec<u8>>, Error> 
             continue;
         }
         if is_material(name) {
-            if materials.len() == MOST_MATERIALS {
+            if materials == MOST_MATERIALS {
                 return Err(Error::TooComplex {
                     what: "materials",
                     limit: MOST_MATERIALS as u64,
                 });
             }
-            materials.insert(name.to_ascii_lowercase(), entry.uncomp_size);
-            folders.insert(folder(name).to_vec());
+            materials += 1;
+            // Unpacked here to take out its picture, and again by OpenSKP.
+            total = total.saturating_add(entry.uncomp_size);
         } else if !name.eq_ignore_ascii_case(b"model.dat")
             && !name.eq_ignore_ascii_case(b"meta/meta.dat")
         {
@@ -96,18 +93,6 @@ pub fn used_entries(bytes: &[u8], limit: u64) -> Result<Option<Vec<u8>>, Error> 
         }
         total = total.saturating_add(entry.uncomp_size);
         used.push(entry);
-    }
-    // A material can name one in its own folder, or below it, as its picture, in letters of any
-    // case. That one is then unpacked again.
-    let mut largest = BTreeMap::new();
-    for name in materials.keys() {
-        let own = folder(name);
-        let again = *largest.entry(own).or_insert_with(|| {
-            let below = materials.range(own.to_vec()..);
-            let below = below.take_while(|(name, _)| name.starts_with(own));
-            below.map(|(_, &size)| size).max().unwrap_or(0)
-        });
-        total = total.saturating_add(again);
     }
     if total > limit {
         return Err(Error::TooLargeUnpacked {
@@ -129,27 +114,92 @@ pub fn used_entries(bytes: &[u8], limit: u64) -> Result<Option<Vec<u8>>, Error> 
     for entry in &used {
         let data = packed_data(archive, entry)
             .ok_or_else(|| Error::Unreadable("a packed entry is damaged".into()))?;
-        copy.add(entry, data)?;
+        match without_pictures(&zip, entry, archive.len()) {
+            Some((plain, text)) => copy.add(&plain, &text)?,
+            None => copy.add(entry, data)?,
+        }
     }
-    // OpenSKP looks for a picture until it has found one. An empty one ends the search in the
-    // material's own folder.
-    for mut name in folders {
-        name.extend(b"none");
-        let picture = ZipFileStat {
-            index: 0,
-            filename: name,
-            comp_size: 0,
-            uncomp_size: 0,
-            crc32: 0,
-            method: 0,
-            bit_flag: 0,
-            local_header_ofs: 0,
-            external_attr: 0,
-            is_directory: false,
-        };
-        copy.add(&picture, &[])?;
+    Ok(Some(copy.finish(before)?))
+}
+
+/// A material with the names of its pictures taken out, stored as it is. OpenSKP then looks for
+/// a picture only in the material's own folder, which holds none in the copy. `None` to keep the
+/// entry as it is: it is no material, names no picture, or can't be unpacked.
+fn without_pictures(
+    zip: &ZipArchive,
+    entry: &ZipFileStat,
+    container: usize,
+) -> Option<(ZipFileStat, Vec<u8>)> {
+    // An entry that OpenSKP refuses is left to it.
+    if !is_material(&entry.filename) || sizes_refused(entry, container) {
+        return None;
     }
-    Ok(Some(copy.finish(before)))
+    let mut text = zip.extract(entry.index).ok()?;
+    if !take_out_pictures(&mut text) {
+        return None;
+    }
+    let size = text.len() as u64;
+    let plain = ZipFileStat {
+        filename: entry.filename.clone(),
+        comp_size: size,
+        uncomp_size: size,
+        crc32: openskp::zip::crc32(&text),
+        method: 0,
+        ..*entry
+    };
+    Some((plain, text))
+}
+
+/// Spoils both ways a material names a picture: a `textureFilename` attribute, and an `image`
+/// element, with or without a prefix. Whether there was one.
+fn take_out_pictures(text: &mut [u8]) -> bool {
+    let mut found = false;
+    for at in 0..text.len() {
+        if starts_with(text, at, b"textureFilename") {
+            let mut rest = text.iter().skip(at + b"textureFilename".len());
+            // The white space of OpenSKP's XML reading, which has the vertical tab.
+            let next = rest.find(|&&byte| !matches!(byte, b' ' | b'\t'..=b'\r'));
+            if next == Some(&b'=') {
+                found |= spoil(text, at + b"textureFilename".len() - 1);
+            }
+        }
+        if text.get(at) != Some(&b'<') {
+            continue;
+        }
+        let name = at + 1;
+        let bare = starts_with(text, name, b"image");
+        let prefixed = after_prefix(text, name).filter(|&local| starts_with(text, local, b"image"));
+        if bare {
+            found |= spoil(text, name + b"image".len() - 1);
+        }
+        if let Some(local) = prefixed {
+            found |= spoil(text, local + b"image".len() - 1);
+        }
+    }
+    found
+}
+
+fn starts_with(text: &[u8], at: usize, word: &[u8]) -> bool {
+    text.get(at..)
+        .and_then(|rest| rest.get(..word.len()))
+        .is_some_and(|start| start.eq_ignore_ascii_case(word))
+}
+
+/// Where the local name starts, if a namespace prefix begins at `at`.
+fn after_prefix(text: &[u8], at: usize) -> Option<usize> {
+    let rest = text.get(at..)?;
+    let first = rest.first()?;
+    if !(first.is_ascii_alphabetic() || *first == b'_') {
+        return None;
+    }
+    let length = rest
+        .iter()
+        .position(|&byte| !(byte.is_ascii_alphanumeric() || b"_.-".contains(&byte)))?;
+    (rest.get(length) == Some(&b':')).then_some(at + length + 1)
+}
+
+fn spoil(text: &mut [u8], at: usize) -> bool {
+    text.get_mut(at).map(|byte| *byte = b'_').is_some()
 }
 
 /// The bytes of an entry as they are packed, or `None` if its headers contradict each other or lie
@@ -210,9 +260,9 @@ impl Writer {
         Ok(())
     }
 
-    fn finish(self, before: &[u8]) -> Vec<u8> {
-        // Both fit in four bytes: the entries as each start does, and the directory by its count.
-        let (size, at) = (self.directory.len() as u32, self.entries.len() as u32);
+    fn finish(self, before: &[u8]) -> Result<Vec<u8>, Error> {
+        let size = four_bytes(self.directory.len() as u64)?;
+        let at = four_bytes(self.entries.len() as u64)?;
         let mut out =
             Vec::with_capacity(before.len() + self.entries.len() + self.directory.len() + 22);
         out.extend(before);
@@ -221,10 +271,10 @@ impl Writer {
         out.extend(b"PK\x05\x06\x00\x00\x00\x00");
         out.extend(self.count.to_le_bytes());
         out.extend(self.count.to_le_bytes());
-        out.extend(size.to_le_bytes());
-        out.extend(at.to_le_bytes());
+        out.extend(size);
+        out.extend(at);
         out.extend([0; 2]);
-        out
+        Ok(out)
     }
 }
 
@@ -258,12 +308,7 @@ mod tests {
         let copy = used_entries(&bytes, 1000).unwrap().unwrap();
         assert_eq!(
             names(&copy),
-            [
-                "materials/Oak/material.xml",
-                "model.dat",
-                "meta/meta.dat",
-                "materials/Oak/none"
-            ]
+            ["materials/Oak/material.xml", "model.dat", "meta/meta.dat"]
         );
         assert_eq!(copy[..4], bytes[..4]);
         assert_eq!(model(&copy).unwrap(), b"the model");
@@ -271,7 +316,6 @@ mod tests {
         for (name, data) in [
             ("materials/Oak/material.xml", &b"<oak/>"[..]),
             ("meta/meta.dat", b"meta"),
-            ("materials/Oak/none", b""),
         ] {
             let index = zip.locate(name.as_bytes()).unwrap();
             assert_eq!(zip.extract(index).unwrap(), data, "{name}");
@@ -333,13 +377,13 @@ mod tests {
     }
 
     #[test]
-    fn a_material_counts_again_only_for_what_its_own_folder_holds() {
+    fn a_material_counts_twice() {
         let bytes = packed(&[
             ("materials/A/material.xml", &[0; 10], 10),
             ("materials/a/b/material.xml", &[0; 300], 300),
-            ("materials/c/material.xml", &[0; 20], 20),
+            ("model.dat", &[0; 20], 20),
         ]);
-        let most = (10 + 300) + (300 + 300) + (20 + 20);
+        let most = 2 * 10 + 2 * 300 + 20;
         assert!(used_entries(&bytes, most).is_ok());
         assert_eq!(
             used_entries(&bytes, most - 1),
@@ -348,6 +392,29 @@ mod tests {
                 limit: most - 1
             })
         );
+    }
+
+    #[test]
+    fn an_entry_is_refused_only_past_a_thousand_times_its_packed_size() {
+        let refused = |comp_size, uncomp_size| {
+            let entry = ZipFileStat {
+                index: 0,
+                filename: b"materials/Oak/material.xml".to_vec(),
+                comp_size,
+                uncomp_size,
+                crc32: 0,
+                method: 8,
+                bit_flag: 0,
+                local_header_ofs: 0,
+                external_attr: 0,
+                is_directory: false,
+            };
+            sizes_refused(&entry, 1 << 20)
+        };
+        assert!(!refused(2000, 2_001_999));
+        assert!(refused(2000, 2_002_000));
+        assert!(refused(0, 1 << 20));
+        assert!(!refused(1, (1 << 20) - 1));
     }
 
     #[test]
@@ -366,9 +433,18 @@ mod tests {
         ));
     }
 
+    /// The one material of a file, and the picture OpenSKP finds for it.
+    fn material(bytes: &[u8]) -> (openskp::Material, Option<Vec<u8>>) {
+        let model = openskp::parse_skp(bytes, &openskp::ParseOptions::default()).unwrap();
+        assert_eq!(model.materials.len(), 1);
+        let material = model.materials[0].clone();
+        let picture = material.texture.clone().and_then(|texture| texture.data);
+        (material, picture)
+    }
+
     #[test]
     fn a_material_reads_the_same_without_its_picture() {
-        let oak = br#"<material name="Oak" colorRed="10" colorGreen="20" colorBlue="30"
+        let oak = br#"<material name="Oak image" colorRed="10" colorGreen="20" colorBlue="30"
             ><texture textureFilename="oak.jpg" avgColor="1"/></material>"#;
         let bytes = packed(&[
             ("materials/Oak/oak.jpg", b"picture", 7),
@@ -376,17 +452,37 @@ mod tests {
             ("model.dat", &[0xff; 16], 16),
         ]);
         let copy = used_entries(&bytes, 1000).unwrap().unwrap();
-        let parse = |bytes: &[u8]| {
-            let model = openskp::parse_skp(bytes, &openskp::ParseOptions::default()).unwrap();
-            assert_eq!(model.materials.len(), 1);
-            let oak = &model.materials[0];
-            let texture = oak.texture.clone().unwrap();
-            (oak.name.clone(), oak.color, texture.filename, texture.data)
-        };
-        let (before, after) = (parse(&bytes), parse(&copy));
-        assert_eq!(before.3.as_deref(), Some(&b"picture"[..]));
-        assert_eq!(after.3.as_deref(), Some(&b""[..]));
-        assert_eq!((before.0, before.1, before.2), (after.0, after.1, after.2));
+        let (before, after) = (material(&bytes), material(&copy));
+        assert_eq!(before.1.as_deref(), Some(&b"picture"[..]));
+        assert_eq!(after.1, None);
+        assert_eq!(
+            (before.0.name, before.0.color),
+            (after.0.name, after.0.color)
+        );
+    }
+
+    #[test]
+    fn a_picture_is_not_looked_for_outside_the_material() {
+        for named in [
+            r#"<texture textureFilename="../model.dat"/>"#,
+            r#"<texture textureFilename = "model.dat"/>"#,
+            r#"<TEXTURE TextureFileName='/model.dat'/>"#,
+            r#"<texture/><images><image path="model.dat"/></images>"#,
+            r#"<texture/><mat:images><mat:image path="./model.dat"/></mat:images>"#,
+            r#"<texture/><IMAGE path="model.dat">"#,
+        ] {
+            let text = format!(r#"<material name="Oak" colorRed="10">{named}</material>"#);
+            let bytes = packed(&[
+                (
+                    "materials/Oak/material.xml",
+                    text.as_bytes(),
+                    text.len() as u32,
+                ),
+                ("model.dat", &[0xff; 16], 16),
+            ]);
+            let copy = used_entries(&bytes, 1000).unwrap().unwrap();
+            assert_eq!(material(&copy).1, None, "{named}");
+        }
     }
 
     #[test]

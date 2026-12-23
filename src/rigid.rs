@@ -59,7 +59,7 @@ impl Document {
                             limit: limits.max_copied_bytes as u64,
                         });
                     }
-                    out.parts.push(scaled(source, &rest));
+                    out.parts.push(scaled(source, &rest).ok_or_else(vast)?);
                     parts.insert(key, out.parts.len() - 1);
                     out.parts.len() - 1
                 }
@@ -126,8 +126,8 @@ fn factor(linear: &Linear) -> Option<(Linear, Linear)> {
 }
 
 /// A part with `rest` applied to its points. `rest` never mirrors, so boundaries keep their
-/// direction.
-fn scaled(part: &Part, rest: &Linear) -> Part {
+/// direction. `None` when a point ends up too large to be a number.
+fn scaled(part: &Part, rest: &Linear) -> Option<Part> {
     let mut part = part.clone();
     if *rest != IDENTITY {
         // The GUID names the definition's own shape.
@@ -135,16 +135,22 @@ fn scaled(part: &Part, rest: &Linear) -> Part {
         for body in &mut part.bodies {
             if let Some(open) = &mut body.open {
                 open.at = apply(rest, open.at);
+                if !open.at.iter().all(|value| value.is_finite()) {
+                    return None;
+                }
             }
             let cavities = body.cavities.iter_mut().flatten();
             for Face { outer, holes, .. } in body.faces.iter_mut().chain(cavities) {
                 for point in outer.iter_mut().chain(holes.iter_mut().flatten()) {
                     *point = apply(rest, *point);
+                    if !point.iter().all(|value| value.is_finite()) {
+                        return None;
+                    }
                 }
             }
         }
     }
-    part
+    Some(part)
 }
 
 fn vast() -> Error {
@@ -332,6 +338,14 @@ mod tests {
             placed(1, Some(2), slanted, [3.0, 4.0, 5.0]),
         ]));
         assert_eq!(rigid.parts.len(), 4);
+    }
+
+    #[test]
+    fn a_scale_that_takes_a_point_past_any_number_is_refused() {
+        let scale = [[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]];
+        let mut doc = document(vec![placed(0, None, scale, [0.0; 3])]);
+        doc.parts[0].bodies[0].faces[0].outer[0] = [f64::MAX / 2.0, 0.0, 0.0];
+        assert!(doc.with_rigid_placements(&Limits::default()).is_err());
     }
 
     #[test]

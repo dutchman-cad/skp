@@ -196,6 +196,7 @@ mod tests {
         let doc = Document {
             parts: vec![Part {
                 name: String::new(),
+                guid: None,
                 bodies: mapped(&shape(&unit(), &faces)),
             }],
             instances: vec![Instance {

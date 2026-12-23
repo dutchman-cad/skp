@@ -199,7 +199,7 @@ fn check_details(doc: &dutchman_skp::Document, expected: &Expected, name: &str) 
         let got: Vec<_> = bodies
             .iter()
             .flat_map(|b| &b.cavities)
-            .map(|c| bbox(c.iter().flat_map(|f| &f.outer)))
+            .map(|c| bbox(c.faces.iter().flat_map(|f| &f.outer)))
             .collect();
         check_boxes(&got, wanted, tolerance, &format!("{name}: cavity boxes"));
     }

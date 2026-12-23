@@ -412,8 +412,8 @@ fn check(document: &Document, limits: &Limits) -> Result<(), String> {
         if body.closed {
             ensure(closes(&body.faces), "a closed body that does not close")?;
             for cavity in &body.cavities {
-                ensure(!cavity.is_empty(), "a cavity without faces")?;
-                ensure(closes(cavity), "a cavity that does not close")?;
+                ensure(!cavity.faces.is_empty(), "a cavity without faces")?;
+                ensure(closes(&cavity.faces), "a cavity that does not close")?;
             }
         }
     }
@@ -429,7 +429,10 @@ fn check_both(document: &Document) -> Result<(), String> {
         .flat_map(|instance| [&instance.name, &instance.layer])
         .flatten();
     let bodies = document.parts.iter().flat_map(|part| &part.bodies);
-    let body_names = bodies.filter_map(|body| body.layer.as_ref());
+    let body_names = bodies.flat_map(|body| {
+        let cavities = body.cavities.iter().map(|cavity| &cavity.layer);
+        std::iter::once(&body.layer).chain(cavities).flatten()
+    });
     let names: usize = instance_names.chain(body_names).map(String::len).sum();
     ensure(names <= limits.max_name_bytes, "too many bytes of names")?;
 

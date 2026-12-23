@@ -139,7 +139,9 @@ fn row(folder: &Path, path: &Path) -> Row {
     };
     let (faces, closed, open, [x, y, z]) = measure(&doc);
     let same = measure(&rigid);
-    assert_eq!((faces, closed, open), (same.0, same.1, same.2), "{name}");
+    // A scaled copy may have bent faces split into more.
+    assert_eq!((closed, open), (same.1, same.2), "{name}");
+    assert!(same.0 >= faces, "{name}: {faces} faces became {}", same.0);
     for (a, b) in [x, y, z].iter().zip(same.3) {
         assert!((a - b).abs() <= a * 1e-9 + 1e-6, "{name}: {a} became {b}");
     }

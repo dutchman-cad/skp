@@ -147,7 +147,10 @@ fn a_cavity_shows_the_paint_on_the_side_that_looks_into_it() {
         let doc = dutchman_skp::read(&skp.to_bytes().unwrap(), &Limits::default()).unwrap();
         let body = &doc.parts[0].bodies[0];
         assert_eq!((body.faces.len(), body.cavities.len()), (6, 1));
-        assert!(body.cavities[0].iter().all(|face| face.color == wanted));
+        assert!(body.cavities[0]
+            .faces
+            .iter()
+            .all(|face| face.color == wanted));
         assert!(body.faces.iter().all(|face| face.color.is_none()));
     }
 }

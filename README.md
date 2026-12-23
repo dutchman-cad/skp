@@ -24,6 +24,17 @@ Paint comes as a color with its opacity, on the side of a face that shows, or on
 Textures are left out, and only their base color is kept.
 
 Neighboring faces that lie in one plane and look the same come as one face.
+Round shapes come as flat faces. `read_with` with `Options { cylinders: true }` also reports right
+circular cylinders, full and partial, in `Body::cylinders`, with the faces each one stands for and
+the points of its two rims, so that the faces beside it can take the same arcs. A cylinder is
+reported only where the file states two arcs of one radius on one axis, joined by faces with soft
+or smooth edges that turn at most 30 degrees each, with every corner on its arc, flat ends, and no
+edge or arc of the same body between the facets and the true surface. Faces inside that space with
+no edge in it, and other bodies, are not checked. The facets lie inside the true surface, by at most
+3.4% of the radius, and 0.86% at SketchUp's usual 24 sides to a circle;
+`Cylinder::volume_change` gives the difference in volume. Cones and spheres are not reported.
+SketchUp 3 files have no soft edges to go by, so none are found in them.
+
 Imported pictures are left out. The plan is in the
 [spec issue](https://github.com/dutchman-cad/skp/issues/1). Help is welcome.
 

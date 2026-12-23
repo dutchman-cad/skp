@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use crate::{Body, Document, Error, Face, Instance, Limits, Part, Point};
+use crate::{Body, Cylinder, Document, Error, Face, Instance, Limits, Part, Point};
 
 type Linear = [[f64; 3]; 3];
 
@@ -81,7 +81,8 @@ fn bytes(part: &Part) -> usize {
             size_of::<Face>() + points.sum::<usize>()
         });
         let tag = body.layer.as_ref().map_or(0, String::len);
-        size_of::<Body>() + tag + faces.sum::<usize>()
+        let cylinders = body.cylinders.iter().map(Cylinder::bytes);
+        size_of::<Body>() + tag + faces.sum::<usize>() + cylinders.sum::<usize>()
     });
     size_of::<Part>() + part.name.len() + bodies.sum::<usize>()
 }
@@ -126,12 +127,18 @@ fn factor(linear: &Linear) -> Option<(Linear, Linear)> {
 fn scaled(part: &Part, rest: &Linear) -> Part {
     let mut part = part.clone();
     if *rest != IDENTITY {
-        let bodies = part.bodies.iter_mut();
-        let faces = bodies.flat_map(|b| b.faces.iter_mut().chain(b.cavities.iter_mut().flatten()));
-        for Face { outer, holes, .. } in faces {
-            for point in outer.iter_mut().chain(holes.iter_mut().flatten()) {
-                *point = apply(rest, *point);
+        for body in &mut part.bodies {
+            let cavities = body.cavities.iter_mut().flatten();
+            for Face { outer, holes, .. } in body.faces.iter_mut().chain(cavities) {
+                for point in outer.iter_mut().chain(holes.iter_mut().flatten()) {
+                    *point = apply(rest, *point);
+                }
             }
+            // A cylinder that is no longer round is left to its faces.
+            let cylinders = body.cylinders.iter();
+            body.cylinders = cylinders
+                .filter_map(|c| c.transformed(|p| apply(rest, p)))
+                .collect();
         }
     }
     part
@@ -216,6 +223,7 @@ mod tests {
         let body = Body {
             faces: vec![face.clone()],
             cavities: vec![vec![face]],
+            cylinders: Vec::new(),
             closed: false,
             layer: None,
             hidden: false,
@@ -340,6 +348,7 @@ mod tests {
             bodies: vec![Body {
                 faces: vec![face],
                 cavities: Vec::new(),
+                cylinders: Vec::new(),
                 closed: false,
                 layer: None,
                 hidden: false,

@@ -19,6 +19,7 @@
     )
 )]
 
+mod cylinders;
 mod map;
 mod merge;
 mod packed;
@@ -27,6 +28,8 @@ mod rigid;
 mod tags;
 
 use std::fmt;
+
+pub use cylinders::Cylinder;
 
 /// A point or vector in millimeters.
 pub type Point = [f64; 3];
@@ -52,6 +55,9 @@ pub struct Body {
     pub faces: Vec<Face>,
     /// Sealed hollows inside a closed body, each a closed shell whose faces look into the hollow.
     pub cavities: Vec<Vec<Face>>,
+    /// The round surfaces among the faces, which stay as they are. Empty unless asked for with
+    /// [`Options::cylinders`].
+    pub cylinders: Vec<Cylinder>,
     /// True when the faces close into a watertight shell. An open body stays a surface body;
     /// holes are never patched to force a solid. The outer loops of a closed body run
     /// counterclockwise seen from outside.
@@ -190,8 +196,20 @@ impl Default for Limits {
     }
 }
 
+/// What to report beyond the flat faces. Nothing by default.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Options {
+    /// Report the right circular cylinders the file states, in [`Body::cylinders`].
+    pub cylinders: bool,
+}
+
 /// Read a `.skp` file. Never panics on bad input.
 pub fn read(bytes: &[u8], limits: &Limits) -> Result<Document, Error> {
+    read_with(bytes, limits, &Options::default())
+}
+
+/// [`read`], with more to report as `options` asks.
+pub fn read_with(bytes: &[u8], limits: &Limits, options: &Options) -> Result<Document, Error> {
     let size = bytes.len() as u64;
     if size > limits.max_bytes {
         return Err(Error::TooLarge {
@@ -208,7 +226,7 @@ pub fn read(bytes: &[u8], limits: &Limits) -> Result<Document, Error> {
         std::panic::catch_unwind(|| openskp::parse_skp(bytes, &openskp::ParseOptions::default()))
             .map_err(stopped)?;
     let model = parsed.map_err(|e| Error::Unreadable(e.to_string()))?;
-    let document = map::document(&model, limits)?;
+    let document = map::document(&model, limits, options)?;
     drop(model);
     // OpenSKP can read a damaged file as a model with nothing in it, and says nothing that tells
     // it apart from an empty one.

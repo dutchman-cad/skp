@@ -19,6 +19,8 @@ impl Document {
     pub fn with_rigid_placements(&self, limits: &Limits) -> Result<Document, Error> {
         let mut out = Document {
             unnamed_tags: self.unnamed_tags,
+            unit: self.unit,
+            version: self.version.clone(),
             ..Document::default()
         };
         let mut parts: HashMap<(usize, [i64; 9]), usize> = HashMap::new();
@@ -83,7 +85,8 @@ fn bytes(part: &Part) -> usize {
         let tag = body.layer.as_ref().map_or(0, String::len);
         size_of::<Body>() + tag + faces.sum::<usize>()
     });
-    size_of::<Part>() + part.name.len() + bodies.sum::<usize>()
+    let guid = part.guid.as_ref().map_or(0, String::len);
+    size_of::<Part>() + part.name.len() + guid + bodies.sum::<usize>()
 }
 
 fn broken() -> Error {
@@ -126,6 +129,8 @@ fn factor(linear: &Linear) -> Option<(Linear, Linear)> {
 fn scaled(part: &Part, rest: &Linear) -> Part {
     let mut part = part.clone();
     if *rest != IDENTITY {
+        // The GUID names the definition's own shape.
+        part.guid = None;
         let bodies = part.bodies.iter_mut();
         let faces = bodies.flat_map(|b| b.faces.iter_mut().chain(b.cavities.iter_mut().flatten()));
         for Face { outer, holes, .. } in faces {
@@ -222,6 +227,7 @@ mod tests {
         };
         let part = |name: &str| Part {
             name: name.into(),
+            guid: None,
             bodies: vec![body.clone()],
         };
         Document {
@@ -229,6 +235,8 @@ mod tests {
             instances,
             root: None,
             unnamed_tags: 0,
+            unit: None,
+            version: None,
         }
     }
 
@@ -337,6 +345,7 @@ mod tests {
         };
         doc.parts.push(Part {
             name: "Big".into(),
+            guid: None,
             bodies: vec![Body {
                 faces: vec![face],
                 cavities: Vec::new(),

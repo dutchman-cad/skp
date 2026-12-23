@@ -19,6 +19,7 @@
     )
 )]
 
+mod info;
 mod map;
 mod merge;
 mod packed;
@@ -27,6 +28,8 @@ mod rigid;
 mod tags;
 
 use std::fmt;
+
+pub use info::Unit;
 
 /// A point or vector in millimeters.
 pub type Point = [f64; 3];
@@ -75,6 +78,11 @@ impl Body {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Part {
     pub name: String,
+    /// The GUID of the definition, as 32 hex digits. SketchUp gives a definition a new one when it
+    /// is edited, so it names one shape of it, in this file or another. `None` for the model's
+    /// loose geometry, a definition without one, and a copy that
+    /// [`Document::with_rigid_placements`] made with another shape.
+    pub guid: Option<String>,
     pub bodies: Vec<Body>,
 }
 
@@ -108,6 +116,13 @@ pub struct Document {
     /// SketchUp 2021 give a face only the number of its tag, and the name is known when an edge
     /// has the same tag. Such a face has no [`Body::layer`], and shows even if its tag is hidden.
     pub unnamed_tags: usize,
+    /// The unit the file shows lengths in, for display only: the document is in millimeters.
+    /// `None` when the file doesn't say, or says it in a way we don't read, as files from before
+    /// SketchUp 2021 do.
+    pub unit: Option<Unit>,
+    /// The SketchUp version in the file's header, such as `25.0.575`. A file saved for an older
+    /// SketchUp has that older version.
+    pub version: Option<String>,
 }
 
 /// Why a file was not read.

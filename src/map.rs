@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use openskp::{CoEdge, Definition, EntityId, SkpModel};
 
+use crate::info;
 use crate::merge::{coplanar, points};
 use crate::tags::{Budget, Tags};
 use crate::{Body, Document, Error, Face, Instance, Limits, Part, Point};
@@ -35,7 +36,11 @@ pub(crate) fn document(model: &SkpModel, limits: &Limits) -> Result<Document, Er
     if unplaced > 0 {
         return Err(Error::Incomplete { unread: unplaced });
     }
-    let mut doc = Document::default();
+    let mut doc = Document {
+        unit: info::unit(model.units.as_deref()),
+        version: info::version(&model.version),
+        ..Document::default()
+    };
     let tags = Tags::new(model);
     let look = Look { model, tags: &tags };
     let mut budget = Budget::new(limits);
@@ -258,6 +263,7 @@ fn part(
         .collect::<Result<Vec<_>, _>>()?;
     Ok(Part {
         name: name.to_owned(),
+        guid: info::guid(&definition.guid),
         bodies: bodies(faces, look.tags, budget)?,
     })
 }

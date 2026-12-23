@@ -23,6 +23,11 @@ tag. The reader counts the faces where it isn't.
 Paint comes as a color with its opacity, on the side of a face that shows, or on a whole placement.
 Textures are left out, and only their base color is kept.
 
+The model also comes with the SketchUp version in its header, and each part has the GUID of its
+definition. Files since SketchUp 2021 name the unit they show lengths in. Every length we return is
+in millimeters all the same. The descriptions of components are left out, as OpenSKP does not read
+them, and so is the unit of older files.
+
 Neighboring faces that lie in one plane and look the same come as one face.
 Imported pictures are left out. The plan is in the
 [spec issue](https://github.com/dutchman-cad/skp/issues/1). Help is welcome.

@@ -72,7 +72,8 @@ fn placement(id: u32, definition: u32, stretch: Point, to: Point) -> Vec<u8> {
 
 /// A placement by where the x, y, and z axes point, and a move in millimeters.
 fn turned(id: u32, definition: u32, axes: [Point; 3], to: Point) -> Vec<u8> {
-    let ([[a, b, c], [d, e, f], [g, h, i]], [x, y, z]) = (axes, mm(to));
+    // Each axis is a column, and the file has the matrix by rows.
+    let ([[a, d, g], [b, e, h], [c, f, i]], [x, y, z]) = (axes, mm(to));
     common::placement(id, definition, &[a, b, c, d, e, f, g, h, i, x, y, z, 1.0])
 }
 

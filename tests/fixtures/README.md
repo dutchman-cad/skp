@@ -188,8 +188,11 @@ In cubic millimeters, every placed closed body together. A mirrored one counts a
 |---|---|
 | `box-group.skp`, `packed-box-group.skp` | 100 x 60 x 40 = 240,000 |
 | `holed-plate.skp`, `packed-tagged-plate.skp` | 90 x 50 x 8 = 36,000, less 8 times the hole, 24 triangles of 12 x 12 x sin(15 degrees) / 2 = 447.2393: 32,422.0855 |
+| `three-blocks.skp` | 30 x 20 x 10 = 6,000, times 3: 18,000 |
 | `nested-turns.skp`, `packed-nested-turns.skp` | 10 x 4 x 2 = 80 |
 | `hollow-box.skp` | 80 x 60 x 40 = 192,000, less 50 x 40 x 20 = 40,000: 152,000 |
 | `two-boxes.skp` | 30 x 20 x 10 = 6,000 and 15 x 25 x 35 = 13,125: 19,125 |
+| `hidden-and-tagged.skp` | 10 x 20 x 30 = 6,000, 15 x 10 x 5 = 750, 25 x 12 x 8 = 2,400, and 6 x 7 x 9 = 378: 9,528 |
+| `painted.skp` | 40 x 25 x 15 = 15,000 and 20 x 10 x 5 = 1,000: 16,000 |
 | `mirrored-and-scaled.skp` | The wedge is 30 x 20 x 10 / 2 = 3,000, times 1 + 1 + 8 + 2.25: 36,750 |
 | `packed-mirrored-and-scaled.skp` | 30 x 20 x 10 = 6,000, times 1 + 3: 24,000 |

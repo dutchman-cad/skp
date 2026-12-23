@@ -139,6 +139,11 @@ pub struct Document {
     /// face's size if that is more, and at most 0.0254 mm; counted once per part. One spread by
     /// no more than 0.254 mm is split into triangles on its own corners. Where it is spread
     /// further, or how to split it is not certain, it stays, and its body is not closed.
+    ///
+    /// In a scaled copy from [`Document::with_rigid_placements`], a face that had a plane is bent
+    /// only when it is off by more, beside its size, than it was allowed, or by more than
+    /// 0.0254 mm. One that can't be split there, and is within 0.254 mm, stays in its body as
+    /// closed as it was.
     pub bent_faces: usize,
     /// What the file holds that is not read, for the caller to tell the user.
     pub left_out: LeftOut,

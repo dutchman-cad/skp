@@ -45,7 +45,10 @@ as it is. A face too thin to have a plane is left out when its outline runs back
 between corners in exactly one place, and the shell is closed without it; one in the plane of a
 neighbor may also be joined into it. In every other case the face stays and its body is not closed,
 and the cavities of such a body are bodies of their own. No corner is moved. A scaled copy from
-`Document::with_rigid_placements` is checked and split in the same way. `Document::thin_faces` and
+`Document::with_rigid_placements` is checked again: a face that had a plane is bent there only when
+it is off by more, beside its size, than it was allowed, or by more than 0.0254 mm, so scaling to
+another unit changes nothing. Such a face is split in the same way, and where that is not certain it
+stays without opening the body, up to 0.254 mm. `Document::thin_faces` and
 `Document::bent_faces` count both kinds, once per part.
 
 Neighboring faces that lie in one plane and look the same come as one face.

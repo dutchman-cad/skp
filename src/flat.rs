@@ -9,12 +9,15 @@ use crate::map::{area_vector, cross, dot, length, minus, Bounded, Groups, Side};
 use crate::tags::Budget;
 use crate::{Face, OpenReason, Point};
 
-/// A face is too thin when twice its area, beside the square of its size, is at most this. It is
-/// ten times what Dutchman needs to make a plane, so that the order of the corners can't matter.
-const THIN: f64 = 1e-11;
+/// The caller can make a plane of a face when twice its area, beside the square of its size, is
+/// over this. The size is the greatest distance from the first corner to another.
+const CALLER_THIN: f64 = 1e-12;
 
-/// How far a corner may be from the plane of its face, beside the size of the face. The size is
-/// the greatest distance from the first corner to another.
+/// A face read from a file is too thin at ten times that, so that the order of its corners, which
+/// may still change, can't matter.
+const THIN: f64 = 10.0 * CALLER_THIN;
+
+/// How far a corner may be from the plane of its face, beside the size of the face.
 const OFF_PLANE: f64 = 1e-6;
 
 /// The same in millimeters, for small faces and for large ones. CAD files commonly state their
@@ -43,14 +46,48 @@ pub(crate) fn flaw(face: &Face) -> Option<(OpenReason, Point)> {
     if thin(&face.outer) {
         return Some((OpenReason::ThinFace, base));
     }
+    let (off, worst, size) = measure(face);
+    // Not "over the limit", so that a distance that is no number counts too.
+    let flat = off <= limit(size);
+    (!flat).then_some((OpenReason::BentFace, worst))
+}
+
+/// What is wrong with a face of a scaled copy, made from `before`, which had a plane. The corners
+/// are in the order the caller gets, so it is thin only when the caller could make no plane of it.
+/// Scaling takes how far corners are off along with the size, so it is bent only when it is off by
+/// more, beside its size, than `before` was allowed, or by more than SketchUp's tolerance.
+pub(crate) fn copy_flaw(before: &Face, after: &Face) -> Option<(OpenReason, Point)> {
+    let &base = after.outer.first()?;
+    if thin_at(&after.outer, CALLER_THIN) {
+        return Some((OpenReason::ThinFace, base));
+    }
+    let (off, worst, size) = measure(after);
+    let (.., was) = measure(before);
+    let grown = limit(was) * (size / was);
+    let flat = off <= limit(size).max(grown.min(OFF_PLANE_MM.1));
+    (!flat).then_some((OpenReason::BentFace, worst))
+}
+
+/// Whether a face is bent too far for its corners to be split into triangles.
+pub(crate) fn too_far_to_split(face: &Face) -> bool {
+    let near = measure(face).0 <= MOST_SPLIT_OFF;
+    !near
+}
+
+/// How far the corners of a face are spread across its plane, the corner to look at, and the size
+/// of the face.
+fn measure(face: &Face) -> (f64, Point, f64) {
+    let base = face.outer.first().copied().unwrap_or_default();
     let loops = || std::iter::once(&face.outer).chain(&face.holes).flatten();
     let size = loops().map(|&p| length(minus(p, base))).fold(0.0, f64::max);
-    let (least, most) = OFF_PLANE_MM;
-    let limit = (size * OFF_PLANE).clamp(least, most);
     let (off, worst) = spread(normal(&face.outer), loops());
-    // Not "over the limit", so that a distance that is no number counts too.
-    let flat = off <= limit;
-    (!flat).then_some((OpenReason::BentFace, worst))
+    (off, worst, size)
+}
+
+/// How far the corners of a face of this size may be spread before it is bent.
+fn limit(size: f64) -> f64 {
+    let (least, most) = OFF_PLANE_MM;
+    (size * OFF_PLANE).clamp(least, most)
 }
 
 /// The direction an outline faces, at length one.
@@ -77,6 +114,11 @@ fn spread<'a>(normal: Point, mut corners: impl Iterator<Item = &'a Point>) -> (f
 }
 
 fn thin(outer: &[Point]) -> bool {
+    thin_at(outer, THIN)
+}
+
+/// Whether twice the area of an outline, beside the square of its size, is at most `ratio`.
+fn thin_at(outer: &[Point], ratio: f64) -> bool {
     let Some(&base) = outer.first() else {
         return true;
     };
@@ -85,7 +127,7 @@ fn thin(outer: &[Point]) -> bool {
         .iter()
         .map(|&p| length(minus(p, base)))
         .fold(0.0, f64::max);
-    !(twice.is_finite() && twice > size * size * THIN)
+    !(twice.is_finite() && twice > size * size * ratio)
 }
 
 /// Counts the faces of one part that are too thin for a plane, and leaves out those that a shell

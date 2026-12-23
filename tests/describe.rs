@@ -44,7 +44,9 @@ fn hidden_and_tagged_boxes_are_counted_and_not_named() {
         "  Tag 1: 1 placement, 1 body",
         "  Tag 2: 0 placements, 1 body",
         "Faces with an unnamed tag: 0",
+        "Faces with a tag that is lost, as others of the same body or cavity differ: 0",
         "Hidden: 2 placements, 1 body",
+        "Hidden faces that show, as others of the same body or cavity do: 0",
     ] {
         has_line(&text, line);
     }
@@ -75,6 +77,22 @@ fn an_open_body_comes_with_its_reason() {
     let text = run(&[&fixture("open-box.skp")]).unwrap();
     has_line(&text, "Bodies: 0 closed, 1 open");
     has_line(&text, "  Open, an edge has only one face: 1");
+}
+
+#[test]
+fn faces_that_lose_their_tag_or_show_are_counted() {
+    let doc = Document {
+        shown_hidden_faces: 2,
+        untagged_faces: 3,
+        ..Document::default()
+    };
+    let text = describe::describe(&doc, false);
+    for line in [
+        "Faces with a tag that is lost, as others of the same body or cavity differ: 3",
+        "Hidden faces that show, as others of the same body or cavity do: 2",
+    ] {
+        has_line(&text, line);
+    }
 }
 
 #[test]

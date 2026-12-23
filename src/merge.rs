@@ -284,6 +284,7 @@ mod tests {
                 flipped: false,
                 known: Default::default(),
                 sound: None,
+                source: 0,
             };
             let holes = loops[1..].iter().map(|hole| walk(hole)).collect();
             out.push(look.outlined(walk(loops[0]), holes));

@@ -7,5 +7,6 @@
   "instance_hidden": [true, true, false, false],
   "instance_tags": [null, "Notes", null, null],
   "body_hidden": [false, false, false, true],
-  "body_tags": [null, null, "Frame", "Notes"]
+  "body_tags": [null, null, "Frame", "Notes"],
+  "volume": 9528
 }

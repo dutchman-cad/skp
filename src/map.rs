@@ -55,13 +55,13 @@ pub(crate) fn document(
     budget.cylinder_work = options.cylinders.then_some(0);
     if !model.root().faces.is_empty() {
         doc.root = Some(0);
-        doc.parts
-            .push(part(model.root(), "Model", &look, &mut budget)?);
+        let root = part(model.root(), "Model", &look, &mut budget, loops::SHORT)?;
+        doc.parts.push(root);
     }
-    place(&look, limits, &mut budget, &mut doc)?;
+    let short = place(&look, limits, &mut budget, &mut doc)?;
     doc.unnamed_tags = budget.unnamed_tags;
     doc.left_out = crate::left_out::count(model);
-    (doc.invalid_faces, doc.unchecked_faces) = loops::count(&doc.parts);
+    (doc.invalid_faces, doc.unchecked_faces) = loops::count(&doc.parts, &short);
     Ok(doc)
 }
 
@@ -89,14 +89,18 @@ struct Pending<'a> {
 }
 
 /// Walks the placements from the model root, parents before children and in file order, adding a
-/// part the first time a definition is placed.
+/// part for each definition that is placed, in the order they are first placed. Returns the limit
+/// for short edges of each part.
 fn place(
     look: &Look,
     limits: &Limits,
     budget: &mut Budget,
     doc: &mut Document,
-) -> Result<(), Error> {
+) -> Result<Vec<f64>, Error> {
     let Look { model, tags } = *look;
+    // Made after the walk, when the scales they are placed at are known.
+    let first = doc.parts.len();
+    let mut found = Vec::new();
     let mut parts: HashMap<EntityId, usize> = HashMap::new();
     let mut stack = Vec::new();
     let mut visited = 0;
@@ -123,10 +127,10 @@ fn place(
         let index = match parts.get(&definition.id) {
             Some(&index) => index,
             None => {
-                doc.parts
-                    .push(part(definition, &definition.name, look, budget)?);
-                parts.insert(definition.id, doc.parts.len() - 1);
-                doc.parts.len() - 1
+                let index = first + found.len();
+                found.push(definition);
+                parts.insert(definition.id, index);
+                index
             }
         };
         if contains_itself(doc, index, next.parent) {
@@ -153,7 +157,12 @@ fn place(
             &mut stack,
         )?;
     }
-    Ok(())
+    let short = loops::limits(&doc.instances, first + found.len());
+    for (definition, &limit) in found.into_iter().zip(short.iter().skip(first)) {
+        let made = part(definition, &definition.name, look, budget, limit)?;
+        doc.parts.push(made);
+    }
+    Ok(short)
 }
 
 fn push_children<'a>(
@@ -266,17 +275,18 @@ fn part(
     name: &str,
     look: &Look,
     budget: &mut Budget,
+    limit: f64,
 ) -> Result<Part, Error> {
     let faces = definition.faces.values();
     budget.unnamed_tags += faces.clone().filter(|face| look.tags.unnamed(face)).count();
     let faces = faces
         .map(|face| Bounded::new(definition, face, look))
         .collect::<Result<Vec<_>, _>>()?;
-    let (faces, short) = loops::clean(faces);
+    let (faces, stuck) = loops::clean(faces, limit);
     Ok(Part {
         name: name.to_owned(),
         guid: info::guid(&definition.guid),
-        bodies: bodies(definition, faces, &short, look.tags, budget)?,
+        bodies: bodies(definition, faces, (&stuck, limit), look.tags, budget)?,
     })
 }
 
@@ -445,7 +455,7 @@ fn boundary(definition: &Definition, edges: &[CoEdge]) -> Result<Boundary, Error
 fn bodies(
     definition: &Definition,
     faces: Vec<Bounded>,
-    short: &HashSet<EntityId>,
+    (stuck, limit): (&HashSet<EntityId>, f64),
     tags: &Tags,
     budget: &mut Budget,
 ) -> Result<Vec<Body>, Error> {
@@ -514,7 +524,7 @@ fn bodies(
     }
     let mut holders = holders(&shells, &mut budget.cavity_work)?;
     let faces = shells.iter().map(|shell| shell.faces.as_slice());
-    let opened = loops::stay_open(faces, short, &mut holders);
+    let opened = loops::stay_open(faces, stuck, &mut holders);
     for (shell, at) in shells.iter_mut().zip(opened) {
         if let Some(at) = at.filter(|_| shell.closed.is_ok()) {
             shell.closed = Err(Open::whole(OpenReason::ShortEdge, at));
@@ -528,7 +538,7 @@ fn bodies(
             cavities
                 .entry(holder)
                 .or_default()
-                .push(coplanar(faces, true));
+                .push(coplanar(faces, true, limit));
         }
     }
     let mut out = Vec::new();
@@ -542,7 +552,7 @@ fn bodies(
         let shared = shell.faces.iter().all(|bounded| bounded.tag == tag);
         let layer = budget.keep(tags.name(tag.filter(|_| shared)))?;
         let hidden = shell.faces.iter().all(|bounded| bounded.hidden);
-        let faces = coplanar(shell.faces, closed);
+        let faces = coplanar(shell.faces, closed, limit);
         let hollows = cavities.remove(&index).unwrap_or_default();
         // Found on the final faces, while they still know their edges.
         let cylinders = budget.cylinder_work.as_mut().map_or_else(Vec::new, |work| {
@@ -924,7 +934,8 @@ pub(crate) mod tests {
         let model = &SkpModel::default();
         let tags = &Tags::new(model);
         let look = Look { model, tags };
-        part(definition, "", &look, &mut Budget::new(&Limits::default()))
+        let budget = &mut Budget::new(&Limits::default());
+        part(definition, "", &look, budget, loops::SHORT)
     }
 
     pub(crate) fn mapped(definition: &Definition) -> Vec<Body> {

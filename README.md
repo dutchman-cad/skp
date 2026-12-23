@@ -38,9 +38,10 @@ them, and so is the unit of older files.
 
 Neighboring faces that lie in one plane and look the same come as one face.
 
-CAD kernels refuse some loops that SketchUp allows. Corners less than 0.0001 mm apart on one edge
+CAD kernels refuse some loops that SketchUp allows. Corners less than 0.0001 mm apart on one edge,
+at the largest size the part is placed at,
 are merged when every face around the edge can drop one, and otherwise the body is not closed. Faces
-are not joined into one whose loops would touch. A face whose outer loop touches itself at a corner
+are not joined into one whose loops would newly touch. A face whose outer loop touches itself at a corner
 is split there when that is exact. Nothing else is repaired: `Document::invalid_faces` counts the
 faces whose loops cross or touch, or have a hole outside, and `Document::unchecked_faces` those with
 too many corners to check.

@@ -71,7 +71,7 @@ impl Document {
                 ..instance.clone()
             });
         }
-        (out.invalid_faces, out.unchecked_faces) = crate::loops::count(&out.parts);
+        (out.invalid_faces, out.unchecked_faces) = crate::loops::count(&out.parts, &[]);
         Ok(out)
     }
 }
@@ -86,7 +86,9 @@ fn bytes(part: &Part) -> usize {
         });
         let tag = body.layer.as_ref().map_or(0, String::len);
         let cylinders = body.cylinders.iter().map(Cylinder::bytes);
-        size_of::<Body>() + tag + faces.sum::<usize>() + cylinders.sum::<usize>()
+        // A body that turns open gives each cavity a body and a tag of its own.
+        let own = (size_of::<Body>() + tag).saturating_mul(1 + body.cavities.len());
+        own.saturating_add(faces.sum::<usize>() + cylinders.sum::<usize>())
     });
     let guid = part.guid.as_ref().map_or(0, String::len);
     size_of::<Part>() + part.name.len() + guid + bodies.sum::<usize>()

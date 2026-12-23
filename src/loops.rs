@@ -7,16 +7,22 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use openskp::EntityId;
 
 use crate::map::{area_vector, cross, dot, length, minus, Bounded, Side};
-use crate::{Body, Face, Open, OpenReason, Part, Point};
+use crate::{Body, Face, Instance, Open, OpenReason, Part, Point};
 
-/// Corners nearer than this, in millimeters, count as one place.
-const SHORT: f64 = 1e-4;
+/// Corners nearer than this, in millimeters as placed, count as one place.
+pub(crate) const SHORT: f64 = 1e-4;
 
 /// The most corners that may be merged into one.
 const MOST_MERGED: usize = 16;
 
 /// Bounds the comparisons of one face. Past it, the face counts as unchecked.
 const MOST_PAIRS: usize = 50_000_000;
+
+/// The comparisons any face may have, however few its corners.
+const LEAST_PAIRS: usize = 4_000_000;
+
+/// The most places where a face touches itself that are kept track of.
+const MOST_PLACES: usize = 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Check {
@@ -26,18 +32,48 @@ pub(crate) enum Check {
     Unchecked,
 }
 
+/// The limit for each part, in its own millimeters: [`SHORT`] by the largest scale it is placed at,
+/// when that is above one. Parents come before their children.
+pub(crate) fn limits(instances: &[Instance], parts: usize) -> Vec<f64> {
+    let mut largest = vec![1.0_f64; parts];
+    let mut placed: Vec<[Point; 3]> = Vec::with_capacity(instances.len());
+    for instance in instances {
+        let [a, b, c, _, d, e, f, _, g, h, i, ..] = instance.transform;
+        let mut columns = [[a, b, c], [d, e, f], [g, h, i]];
+        if let Some(&[x, y, z]) = instance.parent.and_then(|parent| placed.get(parent)) {
+            columns = columns.map(|[u, v, w]| {
+                let [a, b, c] = x;
+                let ([d, e, f], [g, h, i]) = (y, z);
+                [
+                    a * u + d * v + g * w,
+                    b * u + e * v + h * w,
+                    c * u + f * v + i * w,
+                ]
+            });
+        }
+        placed.push(columns);
+        // At least the most that any length grows, and just that without shear.
+        let rows = columns.map(|one| columns.map(|two| dot(one, two).abs()).iter().sum::<f64>());
+        let scale = rows.into_iter().fold(0.0, f64::max).sqrt();
+        if let Some(slot) = largest.get_mut(instance.part) {
+            *slot = slot.max(scale);
+        }
+    }
+    largest.into_iter().map(|scale| SHORT / scale).collect()
+}
+
 /// Merges the corners of short edges among the faces of one definition, and splits faces whose
 /// outer loop touches itself. Also returns the edges that are still too short.
-pub(crate) fn clean(mut faces: Vec<Bounded>) -> (Vec<Bounded>, HashSet<EntityId>) {
-    let short = merge_corners(&mut faces);
+pub(crate) fn clean(mut faces: Vec<Bounded>, limit: f64) -> (Vec<Bounded>, HashSet<EntityId>) {
+    let stuck = merge_corners(&mut faces, limit);
     let mut out = Vec::with_capacity(faces.len());
     for face in faces {
-        match split(&face) {
+        match split(&face, limit) {
             Some(pieces) => out.extend(pieces),
             None => out.push(face),
         }
     }
-    (out, short)
+    (out, stuck)
 }
 
 /// The sides of each loop of a face, the outer one first. Only for faces that are as they were
@@ -51,7 +87,7 @@ fn sides_of(face: &Bounded) -> impl Iterator<Item = &[Side]> {
     })
 }
 
-fn merge_corners(faces: &mut [Bounded]) -> HashSet<EntityId> {
+fn merge_corners(faces: &mut [Bounded], limit: f64) -> HashSet<EntityId> {
     let sides = faces.iter().flat_map(|face| &face.edges);
     let at: BTreeMap<EntityId, Point> = sides.map(|side| side.from).collect();
     let (ids, points): (Vec<EntityId>, Vec<Point>) = at.into_iter().unzip();
@@ -62,7 +98,7 @@ fn merge_corners(faces: &mut [Bounded]) -> HashSet<EntityId> {
         .flat_map(sides_of)
         .map(|around| around.iter().map(|side| corner(side.from.0)).collect())
         .collect();
-    let (stands, short) = collapse(&points, &loops);
+    let (stands, short) = collapse(&points, &loops, limit);
     if stands.iter().enumerate().all(|(a, &b)| a == b) && short.is_empty() {
         return HashSet::new();
     }
@@ -115,10 +151,14 @@ fn walked(loops: &[Vec<usize>]) -> impl Iterator<Item = (usize, usize, usize)> +
 /// Merges the two corners of a short edge when every loop with both can drop one: it has the edge
 /// and keeps three corners, and no two edges end up in one place. Returns which corner stands for
 /// each, and the pairs of corners whose edge is still too short.
-fn collapse(points: &[Point], loops: &[Vec<usize>]) -> (Vec<usize>, HashSet<(usize, usize)>) {
+fn collapse(
+    points: &[Point],
+    loops: &[Vec<usize>],
+    limit: f64,
+) -> (Vec<usize>, HashSet<(usize, usize)>) {
     let mut stands: Vec<usize> = (0..points.len()).collect();
     let close = |a: usize, b: usize| match (points.get(a), points.get(b)) {
-        (Some(&a), Some(&b)) => length(minus(a, b)) < SHORT,
+        (Some(&a), Some(&b)) => length(minus(a, b)) < limit,
         _ => false,
     };
     let short: BTreeSet<(usize, usize)> = walked(loops)
@@ -235,7 +275,7 @@ fn collapse(points: &[Point], loops: &[Vec<usize>]) -> (Vec<usize>, HashSet<(usi
 /// The faces that a face with a pinched outer loop falls into, when that is exact: each part of the
 /// loop turns the way the face does, and none crosses, holds, or touches another but at corners.
 /// Every edge stays, walked as before.
-fn split(face: &Bounded) -> Option<Vec<Bounded>> {
+fn split(face: &Bounded, limit: f64) -> Option<Vec<Bounded>> {
     let mut loops = sides_of(face);
     let outer = loops.next()?;
     let mut seen = HashSet::new();
@@ -284,7 +324,7 @@ fn split(face: &Bounded) -> Option<Vec<Bounded>> {
     }
     let inner: Vec<Vec<Point>> = holes.iter().map(|hole| points(hole)).collect();
     let all: Vec<&[Point]> = outers.iter().chain(&inner).map(Vec::as_slice).collect();
-    let (check, within) = check_loops(&all, outers.len());
+    let (check, within) = check_loops(&all, outers.len(), limit, &mut |_| true);
     if check != Check::Valid {
         return None;
     }
@@ -361,7 +401,7 @@ pub(crate) fn rescaled(bodies: &mut Vec<Body>) {
                 loops.push(corners.collect());
             }
         }
-        let (stands, short) = collapse(&points, &loops);
+        let (stands, short) = collapse(&points, &loops, SHORT);
         let now = |corner: usize| stands.get(corner).copied().unwrap_or(corner);
         if stands.iter().enumerate().any(|(a, &b)| a != b) {
             let corner = |point: &Point| index.get(&point.map(f64::to_bits)).copied();
@@ -398,7 +438,7 @@ pub(crate) fn rescaled(bodies: &mut Vec<Body>) {
         let faces = body.faces.len();
         body.cylinders
             .retain(|cylinder| cylinder.faces.iter().all(|&face| face < faces));
-        let hidden = body.hidden;
+        let (layer, hidden) = (body.layer.clone(), body.hidden);
         out.push(body);
         out.extend(cavities.into_iter().map(|faces| Body {
             faces,
@@ -406,32 +446,71 @@ pub(crate) fn rescaled(bodies: &mut Vec<Body>) {
             cylinders: Vec::new(),
             closed: false,
             open,
-            layer: None,
+            layer: layer.clone(),
             hidden,
         }));
     }
     *bodies = out;
 }
 
-/// How many faces are invalid, and how many could not be checked, each part counted once.
-pub(crate) fn count(parts: &[Part]) -> (usize, usize) {
+/// How many faces are invalid, and how many could not be checked, each part counted once. A part
+/// without a limit of its own in `limits` has [`SHORT`].
+pub(crate) fn count(parts: &[Part], limits: &[f64]) -> (usize, usize) {
     let (mut invalid, mut unchecked) = (0, 0);
-    let bodies = parts.iter().flat_map(|part| &part.bodies);
-    for face in bodies.flat_map(Body::all_faces) {
-        match check(face) {
-            Check::Valid => {}
-            Check::Invalid => invalid += 1,
-            Check::Unchecked => unchecked += 1,
+    for (index, part) in parts.iter().enumerate() {
+        let limit = limits.get(index).copied().unwrap_or(SHORT);
+        for face in part.bodies.iter().flat_map(Body::all_faces) {
+            match check(face, limit) {
+                Check::Valid => {}
+                Check::Invalid => invalid += 1,
+                Check::Unchecked => unchecked += 1,
+            }
         }
     }
     (invalid, unchecked)
 }
 
 /// Whether a kernel can take the loops of a face. A face without area is not judged here.
-pub(crate) fn check(face: &Face) -> Check {
+pub(crate) fn check(face: &Face, limit: f64) -> Check {
+    check_face(face, limit, &mut |_| true)
+}
+
+/// [`check`], asking `found` about each place where something is wrong. It says whether that one
+/// counts.
+fn check_face(face: &Face, limit: f64, found: &mut dyn FnMut(Point) -> bool) -> Check {
     let loops = std::iter::once(&face.outer).chain(&face.holes);
     let loops: Vec<&[Point]> = loops.map(Vec::as_slice).collect();
-    check_loops(&loops, 1).0
+    check_loops(&loops, 1, limit, found).0
+}
+
+/// Whether `joined` touches itself only where one of the faces it is made of already did. When
+/// there is too much to compare, it is taken not to, and is counted as unchecked later.
+pub(crate) fn adds_no_touch<'a>(
+    joined: &Face,
+    sources: impl Iterator<Item = &'a Face>,
+    limit: f64,
+) -> bool {
+    if check(joined, limit) != Check::Invalid {
+        return true;
+    }
+    let mut known: Vec<Point> = Vec::new();
+    for face in sources {
+        check_face(face, limit, &mut |place| {
+            if known.len() < MOST_PLACES {
+                known.push(place);
+            }
+            known.len() >= MOST_PLACES
+        });
+    }
+    let x = |&[x, ..]: &Point| x;
+    known.sort_by(|a, b| x(a).total_cmp(&x(b)));
+    let mut new = |place: Point| {
+        let from = known.partition_point(|old| x(old) < x(&place) - limit);
+        let near = known.iter().skip(from);
+        let mut near = near.take_while(|old| x(old) <= x(&place) + limit);
+        !near.any(|&old| length(minus(old, place)) <= limit)
+    };
+    check_face(joined, limit, &mut new) != Check::Invalid
 }
 
 /// One side of a loop, with its box as seen in the plane of the face.
@@ -448,27 +527,34 @@ struct Segment {
 
 /// Checks that the loops stay clear of themselves and of one another. The first `outers` are outer
 /// boundaries, which may meet one another at corners, and the rest are holes, each inside one of
-/// them. Also returns, for each hole, the outer boundary it is in.
-fn check_loops(loops: &[&[Point]], outers: usize) -> (Check, Vec<Option<usize>>) {
+/// them. Also returns, for each hole, the outer boundary it is in. `found` is asked about each place
+/// where something is wrong, and the answer is invalid as soon as it says that one counts.
+fn check_loops(
+    loops: &[&[Point]],
+    outers: usize,
+    limit: f64,
+    found: &mut dyn FnMut(Point) -> bool,
+) -> (Check, Vec<Option<usize>>) {
     let mut within = vec![None; loops.len()];
     for around in loops {
         let next = around.iter().cycle().skip(1);
-        if around
-            .iter()
-            .zip(next)
-            .any(|(&a, &b)| length(minus(a, b)) < SHORT)
-        {
-            return (Check::Invalid, within);
+        for (&a, &b) in around.iter().zip(next) {
+            if length(minus(a, b)) < limit && (found(a) || found(b)) {
+                return (Check::Invalid, within);
+            }
         }
     }
-    let (i, j) = match seen_along(loops) {
-        Ok(axes) => axes,
+    let (base, mut axes) = match seen_along(loops, limit) {
+        Ok(frame) => frame,
         Err(check) => return (check, within),
     };
-    let flat = |p: Point| {
-        let axis = |i: usize| p.get(i).copied().unwrap_or_default();
-        [axis(i), axis(j)]
-    };
+    // Sweeping along the axis on which fewer sides overlap, as the long slots of a panel all do
+    // on the other one.
+    let [one, two] = axes.map(|axis| overlaps(loops, axis, limit));
+    if two < one {
+        axes.reverse();
+    }
+    let flat = |p: Point| axes.map(|axis| dot(minus(p, base), axis));
     let mut segments = Vec::new();
     for (ring, around) in loops.iter().enumerate() {
         let next = around.iter().cycle().skip(1);
@@ -490,22 +576,23 @@ fn check_loops(loops: &[&[Point]], outers: usize) -> (Check, Vec<Option<usize>>)
         let ([a, _], [b, _]) = (a.low, b.low);
         a.total_cmp(&b)
     });
-    let mut work = segments.len().saturating_mul(512).saturating_add(4096);
-    work = work.min(MOST_PAIRS);
+    let work = segments.len().saturating_mul(512);
+    let mut work = work.clamp(LEAST_PAIRS, MOST_PAIRS);
     for (at, one) in segments.iter().enumerate() {
         let [right, top] = one.high;
         let [_, bottom] = one.low;
         for two in segments.iter().skip(at + 1) {
             let [from, low] = two.low;
             let [_, high] = two.high;
-            if from > right + SHORT {
+            if from > right + limit {
                 break;
             }
             let Some(left) = work.checked_sub(1) else {
                 return (Check::Unchecked, within);
             };
             work = left;
-            if low <= top + SHORT && high >= bottom - SHORT && touches(one, two, outers) {
+            let level = low <= top + limit && high >= bottom - limit;
+            if level && touches(one, two, outers, limit, found) {
                 return (Check::Invalid, within);
             }
         }
@@ -566,20 +653,34 @@ fn check_loops(loops: &[&[Point]], outers: usize) -> (Check, Vec<Option<usize>>)
                     let Some(slot) = within.get_mut(inner) else {
                         continue;
                     };
-                    if wrong || slot.replace(outer).is_some() {
+                    if (wrong || slot.replace(outer).is_some())
+                        && probe(loops, inner).is_some_and(&mut *found)
+                    {
                         return (Check::Invalid, within);
                     }
                 }
             }
         }
     }
-    let astray = within.iter().skip(outers).any(Option::is_none);
-    let check = if astray { Check::Invalid } else { Check::Valid };
-    (check, within)
+    for (hole, around) in within.iter().enumerate().skip(outers) {
+        if around.is_none() && probe(loops, hole).is_some_and(&mut *found) {
+            return (Check::Invalid, within);
+        }
+    }
+    (Check::Valid, within)
 }
 
-/// The two axes to see the loops along, or what to answer when they span no plane.
-fn seen_along(loops: &[&[Point]]) -> Result<(usize, usize), Check> {
+/// The middle of the first side of a loop.
+fn probe(loops: &[&[Point]], ring: usize) -> Option<Point> {
+    let &[a, b, ..] = *loops.get(ring)? else {
+        return None;
+    };
+    Some(halfway(a, b))
+}
+
+/// Where to see the loops from and the two axes to see them along, the first along the longest
+/// side, or what to answer when they span no plane.
+fn seen_along(loops: &[&[Point]], limit: f64) -> Result<(Point, [Point; 2]), Check> {
     let points = || loops.iter().flat_map(|around| around.iter().copied());
     let longest = |a: &Point, b: &Point| length(*a).total_cmp(&length(*b));
     let base = points().next().ok_or(Check::Valid)?;
@@ -592,26 +693,69 @@ fn seen_along(loops: &[&[Point]]) -> Result<(usize, usize), Check> {
     if !length(normal).is_finite() {
         return Err(Check::Unchecked);
     }
-    if length(normal) <= SHORT * length(along) {
+    if length(normal) <= limit * length(along) {
         return Err(Check::Valid);
     }
-    let [x, y, z] = normal.map(f64::abs);
-    Ok(if x >= y && x >= z {
-        (1, 2)
-    } else if y >= z {
-        (2, 0)
+    let unit = |v: Point| {
+        let size = length(v);
+        v.map(|value| value / size)
+    };
+    let normal = unit(normal);
+    let sides = loops.iter().flat_map(|around| {
+        let next = around.iter().cycle().skip(1);
+        around.iter().zip(next).map(|(&a, &b)| minus(b, a))
+    });
+    let side = sides.max_by(longest).unwrap_or(along);
+    let off = dot(side, normal);
+    let level = minus(side, normal.map(|value| value * off));
+    let first = if length(level) > length(side) / 2.0 {
+        unit(level)
     } else {
-        (0, 1)
-    })
+        unit(along)
+    };
+    Ok((base, [first, cross(normal, first)]))
 }
 
-/// Whether two sides meet where they shouldn't.
-fn touches(one: &Segment, two: &Segment, outers: usize) -> bool {
-    let near = |p: Point, side: &Segment| {
+/// How many pairs of sides overlap, as seen along `axis`.
+fn overlaps(loops: &[&[Point]], axis: Point, limit: f64) -> usize {
+    let spans: Vec<(f64, f64)> = loops
+        .iter()
+        .flat_map(|around| {
+            let next = around.iter().cycle().skip(1);
+            around.iter().zip(next).map(|(&a, &b)| {
+                let (a, b) = (dot(a, axis), dot(b, axis));
+                (a.min(b), a.max(b))
+            })
+        })
+        .collect();
+    let mut lows: Vec<f64> = spans.iter().map(|&(low, _)| low).collect();
+    lows.sort_by(f64::total_cmp);
+    let after = spans.iter().map(|&(low, high)| {
+        let from = lows.partition_point(|&other| other < low);
+        let to = lows.partition_point(|&other| other <= high + limit);
+        to.saturating_sub(from)
+    });
+    after.fold(0, usize::saturating_add)
+}
+
+/// Whether two sides meet where they shouldn't, in a place that `found` says counts.
+fn touches(
+    one: &Segment,
+    two: &Segment,
+    outers: usize,
+    limit: f64,
+    found: &mut dyn FnMut(Point) -> bool,
+) -> bool {
+    let mut near = |p: Point, side: &Segment| {
         let along = minus(side.b, side.a);
         let from = minus(p, side.a);
-        let t = (dot(from, along) / dot(along, along)).clamp(0.0, 1.0);
-        length(minus(from, along.map(|value| value * t))) < SHORT
+        let square = dot(along, along);
+        let t = if square > 0.0 {
+            (dot(from, along) / square).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        length(minus(from, along.map(|value| value * t))) < limit && found(p)
     };
     if one.ring == two.ring {
         // Neighbors share a corner, and must not fold back over each other.
@@ -630,12 +774,21 @@ fn touches(one: &Segment, two: &Segment, outers: usize) -> bool {
             }
         }
     }
+    if near(one.a, two) || near(one.b, two) || near(two.a, one) || near(two.b, one) {
+        return true;
+    }
     let side = |[ax, ay]: [f64; 2], [bx, by]: [f64; 2], [x, y]: [f64; 2]| {
         (bx - ax) * (y - ay) - (by - ay) * (x - ax)
     };
     let ([a, b], [c, d]) = (one.flat, two.flat);
-    let crosses = side(a, b, c) * side(a, b, d) < 0.0 && side(c, d, a) * side(c, d, b) < 0.0;
-    crosses || near(one.a, two) || near(one.b, two) || near(two.a, one) || near(two.b, one)
+    let (from, to) = (side(c, d, a), side(c, d, b));
+    if side(a, b, c) * side(a, b, d) >= 0.0 || from * to >= 0.0 {
+        return false;
+    }
+    let along = minus(one.b, one.a).map(|value| value * (from / (from - to)));
+    let [x, y, z] = one.a;
+    let [u, v, w] = along;
+    found([x + u, y + v, z + w])
 }
 
 fn inside([x, y]: [f64; 2], around: &[[f64; 2]]) -> bool {
@@ -652,7 +805,7 @@ mod tests {
     use super::*;
     use crate::map::tests::{box_faces, corners, mapped, shape};
     use crate::map::MM_PER_INCH;
-    use crate::{Document, Instance, Limits};
+    use crate::{Document, Limits, Options};
 
     /// Far less than [`SHORT`], in inches.
     const TINY: f64 = 1e-6;
@@ -664,7 +817,7 @@ mod tests {
             guid: None,
             bodies,
         };
-        let (invalid, unchecked) = count(std::slice::from_ref(&part));
+        let (invalid, unchecked) = count(std::slice::from_ref(&part), &[]);
         assert_eq!(unchecked, 0);
         (part.bodies, invalid)
     }
@@ -711,9 +864,9 @@ mod tests {
         assert_eq!((bodies.len(), invalid), (1, 2));
         assert!(!bodies[0].closed);
         assert_eq!(bodies[0].open.unwrap().reason, OpenReason::ShortEdge);
-        // Not joined with the face beside it, which lies in its plane.
-        assert_eq!(bodies[0].faces.len(), 7);
-        assert_eq!(bodies[0].faces[6].outer, mm(&points, &[3, 8, 7]));
+        // Joined with the face beside it all the same, as that adds no touch.
+        assert_eq!(bodies[0].faces.len(), 6);
+        assert_eq!(bodies[0].faces[3].outer, mm(&points, &[2, 6, 8, 7, 3]));
     }
 
     #[test]
@@ -733,7 +886,7 @@ mod tests {
             assert!(!body.closed && body.cavities.is_empty());
             assert_eq!(body.open.unwrap().reason, OpenReason::ShortEdge);
         }
-        assert_eq!([0, 1].map(|i| bodies[i].faces.len()), [6, 7]);
+        assert_eq!([0, 1].map(|i| bodies[i].faces.len()), [6, 6]);
     }
 
     fn flat(points: &[[f64; 2]]) -> Vec<Point> {
@@ -785,11 +938,12 @@ mod tests {
     }
 
     fn checked(loops: &[&[[f64; 2]]]) -> Check {
-        check(&Face {
+        let face = Face {
             outer: flat(loops[0]),
             holes: loops[1..].iter().map(|hole| flat(hole)).collect(),
             color: None,
-        })
+        };
+        check(&face, SHORT)
     }
 
     #[test]
@@ -826,10 +980,77 @@ mod tests {
         assert_eq!(checked(&[&around]), Check::Valid);
     }
 
-    /// A closed body, placed at a thousandth of its size.
+    #[test]
+    fn a_panel_with_many_long_slots_is_checked() {
+        let outer = [
+            [-10.0, -10.0],
+            [1010.0, -10.0],
+            [1010.0, 1010.0],
+            [-10.0, 1010.0],
+        ];
+        for turned in [false, true] {
+            let (sin, cos) = if turned {
+                0.7_f64.sin_cos()
+            } else {
+                (0.0, 1.0)
+            };
+            let turn = |[x, y]: [f64; 2]| [x * cos - y * sin, x * sin + y * cos];
+            let slot = |i: u32| {
+                let y = f64::from(i) * 2.0;
+                [[0.0, y], [0.0, y + 1.0], [1000.0, y + 1.0], [1000.0, y]].map(turn)
+            };
+            let outer = outer.map(turn);
+            let slots: Vec<_> = (0..500).map(slot).collect();
+            let mut loops: Vec<&[[f64; 2]]> = vec![&outer];
+            loops.extend(slots.iter().map(|slot| slot.as_slice()));
+            assert_eq!(checked(&loops), Check::Valid, "{turned}");
+        }
+    }
+
+    /// The part of a box from [`doubled`], placed by way of another component.
+    fn placed(scales: [f64; 2]) -> Document {
+        // Under the limit as drawn.
+        let (points, faces) = doubled(9e-5 / MM_PER_INCH);
+        let mut model = openskp::SkpModel::default();
+        let place = |of, s| openskp::Instance {
+            ref_idx: Some(of),
+            matrix: vec![
+                1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, s,
+            ],
+            ..Default::default()
+        };
+        let mut boxed = shape(&points, &faces);
+        boxed.id = 2;
+        let holder = openskp::Definition {
+            id: 1,
+            instances: vec![place(2, scales[1])],
+            ..Default::default()
+        };
+        model.definitions.insert(1, holder);
+        model.definitions.insert(2, boxed);
+        model.root_mut().instances = vec![place(1, scales[0])];
+        crate::map::document(&model, &Limits::default(), &Options::default()).unwrap()
+    }
+
+    #[test]
+    fn the_limit_is_for_the_size_a_part_is_placed_at() {
+        let corners = |doc: &Document| doc.parts[1].bodies[0].faces[1].outer.len();
+        for scales in [[1.0, 1.0], [0.001, 1.0], [1000.0, 0.001]] {
+            assert_eq!(corners(&placed(scales)), 4, "{scales:?}");
+        }
+        for scales in [[1000.0, 1.0], [1.0, 1000.0], [40.0, 25.0]] {
+            let doc = placed(scales);
+            assert_eq!(corners(&doc), 5, "{scales:?}");
+            assert!(doc.parts[1].bodies[0].closed);
+            assert_eq!(doc.invalid_faces, 0);
+        }
+    }
+
+    /// A closed body with a tag, placed at a thousandth of its size.
     fn shrunk((points, faces): (Vec<Point>, Vec<Vec<Vec<usize>>>)) -> Document {
-        let (bodies, invalid) = read(&points, &faces);
-        assert_eq!((bodies[0].closed, invalid), (true, 0));
+        let (mut bodies, invalid) = read(&points, &faces);
+        assert_eq!((bodies.len(), bodies[0].closed, invalid), (1, true, 0));
+        bodies[0].layer = Some("Legs".into());
         let s = 0.001;
         let transform = [
             s, 0.0, 0.0, 0.0, //
@@ -843,7 +1064,7 @@ mod tests {
                 guid: None,
                 bodies,
             }],
-            instances: vec![Instance {
+            instances: vec![crate::Instance {
                 part: 0,
                 parent: None,
                 name: None,
@@ -877,5 +1098,29 @@ mod tests {
         let body = &rigid.parts[rigid.instances[0].part].bodies[0];
         assert_eq!(body.open.unwrap().reason, OpenReason::ShortEdge);
         assert_eq!(rigid.invalid_faces, 2);
+    }
+
+    #[test]
+    fn a_scaled_copy_lets_a_cavity_go_when_its_body_turns_open() {
+        let mut points = corners([-5.0; 3], [5.0; 3]);
+        let mut faces = box_faces(0);
+        points.extend([
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 1.0, 0.001],
+        ]);
+        // The thin wedge, looking inward.
+        let wedge = [[0, 1, 2], [0, 3, 1], [1, 3, 2], [0, 2, 3]];
+        faces.extend(wedge.map(|face| vec![face.map(|corner| corner + 8).to_vec()]));
+        let rigid = shrunk((points, faces));
+        let bodies = &rigid.parts[rigid.instances[0].part].bodies;
+        assert_eq!(bodies.len(), 2);
+        for body in bodies {
+            assert!(!body.closed && body.cavities.is_empty());
+            assert_eq!(body.open.unwrap().reason, OpenReason::ShortEdge);
+            assert_eq!(body.layer.as_deref(), Some("Legs"));
+        }
+        assert_eq!([0, 1].map(|i| bodies[i].faces.len()), [6, 4]);
     }
 }

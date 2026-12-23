@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use openskp::EntityId;
 
-use crate::loops::{self, Check};
+use crate::loops;
 use crate::map::{area_vector, dot, length, minus, Bounded, Side};
 use crate::Point;
 
@@ -22,8 +22,8 @@ const MOST_TRIES: u8 = 8;
 
 /// Joins what can be joined, each result in the place of its first face. Faces with different
 /// paint, tags, or visibility stay apart. When the joined loops would touch themselves or each
-/// other, the faces are left as they were.
-pub(crate) fn coplanar(faces: Vec<Bounded>, closed: bool) -> Vec<Bounded> {
+/// other where the faces didn't, within `limit`, the faces are left as they were.
+pub(crate) fn coplanar(faces: Vec<Bounded>, closed: bool, limit: f64) -> Vec<Bounded> {
     if faces.len() < 2 {
         return faces;
     }
@@ -48,7 +48,7 @@ pub(crate) fn coplanar(faces: Vec<Bounded>, closed: bool) -> Vec<Bounded> {
             continue;
         };
         let first = region.iter().copied().min();
-        if let Some((first, face)) = first.zip(join(&region, &faces, &areas, &uses)) {
+        if let Some((first, face)) = first.zip(join(&region, &faces, &areas, &uses, limit)) {
             joined.insert(first, face);
             gone.extend(region.into_iter().filter(|&index| index != first));
         }
@@ -125,6 +125,7 @@ fn join(
     faces: &[Bounded],
     areas: &[Point],
     uses: &HashMap<EntityId, Vec<usize>>,
+    limit: f64,
 ) -> Option<Bounded> {
     let within: HashSet<usize> = region.iter().copied().collect();
     let inner = |side: &Side| {
@@ -176,8 +177,10 @@ fn join(
     }
     let look = faces.get(*region.first()?)?;
     let joined = look.outlined(outer?, holes);
-    // Not when a kernel would refuse it, such as where two openings touch.
-    (loops::check(&joined.face) == Check::Valid).then_some(joined)
+    // Not when a kernel would refuse it for the join, such as where two openings come to touch.
+    let sources = region.iter().filter_map(|&index| faces.get(index));
+    let sources = sources.map(|source| &source.face);
+    loops::adds_no_touch(&joined.face, sources, limit).then_some(joined)
 }
 
 pub(crate) fn points(sides: &[Side]) -> Vec<Point> {
@@ -188,6 +191,7 @@ pub(crate) fn points(sides: &[Side]) -> Vec<Point> {
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
+    use crate::loops::{Check, SHORT};
     use crate::Face;
 
     type Look = (Option<[u8; 4]>, Option<[u8; 4]>, Option<usize>, bool);
@@ -255,7 +259,7 @@ mod tests {
     fn neighbors_in_one_plane_become_one_face() {
         let before = faces(&grid(0.0), &[(LEFT, PLAIN), (RIGHT, PLAIN)]);
         let area = total(&before);
-        let after = coplanar(before, true);
+        let after = coplanar(before, true, SHORT);
         assert_eq!(after.len(), 1);
         assert_eq!(after[0].face.outer.len(), 6);
         assert_eq!(total(&after), area);
@@ -267,7 +271,7 @@ mod tests {
     fn a_bend_keeps_faces_apart_however_slight() {
         for (lift, wanted) in [(0.0, 1), (1e-6, 1), (1e-3, 2), (0.5, 2)] {
             let bent = faces(&grid(lift), &[(LEFT, PLAIN), (RIGHT, PLAIN)]);
-            assert_eq!(coplanar(bent, true).len(), wanted, "{lift}");
+            assert_eq!(coplanar(bent, true, SHORT).len(), wanted, "{lift}");
         }
     }
 
@@ -283,7 +287,11 @@ mod tests {
             ((None, red, None, false), false, 2),
         ] {
             let pair = faces(&grid(0.0), &[(LEFT, PLAIN), (RIGHT, look)]);
-            assert_eq!(coplanar(pair, closed).len(), wanted, "{look:?} {closed}");
+            assert_eq!(
+                coplanar(pair, closed, SHORT).len(),
+                wanted,
+                "{look:?} {closed}"
+            );
         }
     }
 
@@ -291,7 +299,7 @@ mod tests {
     fn neighbors_that_face_opposite_ways_stay_apart() {
         let turned: &[&[usize]] = &[&[4, 5, 2, 1]];
         let pair = faces(&grid(0.0), &[(LEFT, PLAIN), (turned, PLAIN)]);
-        assert_eq!(coplanar(pair, false).len(), 2);
+        assert_eq!(coplanar(pair, false, SHORT).len(), 2);
     }
 
     /// A ring of eight triangles around a square opening.
@@ -310,7 +318,7 @@ mod tests {
         let (points, triangles) = ring();
         let loops: Vec<[&[usize]; 1]> = triangles.iter().map(|t| [t.as_slice()]).collect();
         let loops: Vec<_> = loops.iter().map(|l| (l.as_slice(), PLAIN)).collect();
-        let after = coplanar(faces(&points, &loops), true);
+        let after = coplanar(faces(&points, &loops), true, SHORT);
         assert_eq!(after.len(), 1);
         let face = &after[0].face;
         assert_eq!((face.outer.len(), face.holes.len()), (4, 1));
@@ -326,7 +334,7 @@ mod tests {
                 .map(|&[x, y, z]| [x * 1000.0, y * 1000.0, z])
                 .collect();
             let bent = faces(&wide, &[(LEFT, PLAIN), (RIGHT, PLAIN)]);
-            assert_eq!(coplanar(bent, true).len(), wanted, "{lift}");
+            assert_eq!(coplanar(bent, true, SHORT).len(), wanted, "{lift}");
         }
     }
 
@@ -350,7 +358,7 @@ mod tests {
                 (&[&[12, 14, 15, 13]], PLAIN),
             ],
         );
-        assert_eq!(coplanar(three, true).len(), 2);
+        assert_eq!(coplanar(three, true, SHORT).len(), 2);
     }
 
     #[test]
@@ -367,11 +375,63 @@ mod tests {
             let kept = kept.filter(|(index, _)| !without.contains(index));
             let loops: Vec<[&[usize]; 1]> = kept.map(|(_, square)| [square.as_slice()]).collect();
             let loops: Vec<_> = loops.iter().map(|l| (l.as_slice(), PLAIN)).collect();
-            let after = coplanar(faces(&points, &loops), true);
+            let after = coplanar(faces(&points, &loops), true, SHORT);
             assert_eq!(total(&after), [0.0, 0.0, (16 - without.len()) as f64]);
             after.len()
         };
         assert_eq!(count(&[5]), 1);
         assert_eq!(count(&[5, 10]), 14);
+    }
+
+    #[test]
+    fn a_join_that_would_bring_an_outline_to_touch_itself_is_not_made() {
+        // A rectangle, and a face on its right side that reaches back to just above its top.
+        for (gap, wanted) in [(5e-5, 2), (0.01, 1)] {
+            let points: Vec<Point> = [
+                [0.0, 0.0],
+                [4.0, 0.0],
+                [4.0, 2.0],
+                [0.0, 2.0],
+                [6.0, 0.0],
+                [6.0, 4.0],
+                [1.0, 4.0],
+                [1.0, 2.0 + gap],
+                [2.0, 2.0 + gap],
+                [2.0, 3.0],
+                [4.0, 3.0],
+            ]
+            .map(|[x, y]| [x, y, 0.0])
+            .to_vec();
+            let pair = faces(
+                &points,
+                &[
+                    (&[&[0, 1, 2, 3]], PLAIN),
+                    (&[&[1, 4, 5, 6, 7, 8, 9, 10, 2]], PLAIN),
+                ],
+            );
+            assert!(pair
+                .iter()
+                .all(|face| loops::check(&face.face, SHORT) == Check::Valid));
+            assert_eq!(coplanar(pair, false, SHORT).len(), wanted, "{gap}");
+        }
+    }
+
+    #[test]
+    fn a_join_too_large_to_check_is_made() {
+        // A star of long thin points, cut in two along a line through its middle.
+        let half = 10_000;
+        let points: Vec<Point> = (0..2 * half)
+            .map(|i| {
+                let angle = i as f64 * std::f64::consts::PI / half as f64;
+                let radius = if i % 2 == 0 { 100.0 } else { 1000.0 };
+                [radius * angle.cos(), radius * angle.sin(), 0.0]
+            })
+            .collect();
+        let upper: Vec<usize> = (0..=half).collect();
+        let lower: Vec<usize> = (half..2 * half).chain([0]).collect();
+        let pair = faces(&points, &[(&[&upper], PLAIN), (&[&lower], PLAIN)]);
+        let after = coplanar(pair, false, SHORT);
+        assert_eq!(after.len(), 1);
+        assert_eq!(loops::check(&after[0].face, SHORT), Check::Unchecked);
     }
 }

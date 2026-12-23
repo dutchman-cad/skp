@@ -461,7 +461,8 @@ fn bodies(faces: Vec<Bounded>, tags: &Tags, budget: &mut Budget) -> Result<Vec<B
             users => {
                 let first = users.first().map(|user| groups.first(user.0));
                 if let Some(fault) = first.and_then(|first| faults.get_mut(&first)) {
-                    Open::edge(fault, users.len(), || middle(&faces, users, edge));
+                    let walks = users.iter().map(|user| user.0);
+                    Open::edge(fault, walks, || middle(&faces, users, edge));
                 }
             }
         }
@@ -528,7 +529,8 @@ fn middle(faces: &[Bounded], users: &[(usize, bool)], edge: EntityId) -> Point {
     let side = face.and_then(|face| face.edges.iter().find(|side| side.edge == edge));
     side.map_or([0.0; 3], |side| {
         let ([a, b, c], [x, y, z]) = (side.from.1, side.to.1);
-        [(a + x) / 2.0, (b + y) / 2.0, (c + z) / 2.0]
+        // Halved first, as the sum of two huge numbers is infinite.
+        [a / 2.0 + x / 2.0, b / 2.0 + y / 2.0, c / 2.0 + z / 2.0]
     })
 }
 

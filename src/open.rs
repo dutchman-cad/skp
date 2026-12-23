@@ -1,5 +1,7 @@
 //! Why a body is open.
 
+use std::collections::BTreeSet;
+
 use crate::Point;
 
 /// What keeps the faces of a body from closing, as found in the file's own edges, before
@@ -12,7 +14,7 @@ pub struct Open {
     pub many_faces: usize,
     /// Edges with one face: the rim of a hole, a gap, or a free surface.
     pub one_face: usize,
-    /// Edges that one face walks twice, with no other face on them.
+    /// Edges that a face walks more than once, with at most one other face on them.
     pub face_twice: usize,
     /// A place to look, in millimeters in the part's own coordinates: the middle of an edge that
     /// has [`Open::reason`], or a corner of the body when the reason is not about edges.
@@ -26,7 +28,7 @@ pub enum OpenReason {
     ManyFaces,
     /// An edge has only one face.
     OneFace,
-    /// One face walks an edge twice, and no other face has it.
+    /// A face walks an edge more than once, and at most one other face has it.
     FaceTwice,
     /// Every edge joins two faces, but the surface has only one side.
     OneSided,
@@ -46,14 +48,20 @@ impl Open {
         }
     }
 
-    /// Counts an edge that doesn't join two faces. Faces walk it `times` times, and `at` is its
-    /// middle.
-    pub(crate) fn edge(found: &mut Option<Open>, times: usize, at: impl FnOnce() -> Point) {
+    /// Counts an edge that doesn't join two faces. `walks` has the face of each walk along it, and
+    /// `at` is its middle.
+    pub(crate) fn edge(
+        found: &mut Option<Open>,
+        walks: impl ExactSizeIterator<Item = usize>,
+        at: impl FnOnce() -> Point,
+    ) {
+        let times = walks.len();
+        let faces = walks.collect::<BTreeSet<_>>().len();
         // Any reason about an edge comes before the one it starts with.
         let open = found.get_or_insert(Open::whole(OpenReason::NoVolume, [0.0; 3]));
-        let (reason, count) = match times {
-            1 => (OpenReason::OneFace, &mut open.one_face),
-            2 => (OpenReason::FaceTwice, &mut open.face_twice),
+        let (reason, count) = match (times, faces) {
+            (1, _) => (OpenReason::OneFace, &mut open.one_face),
+            (_, 1 | 2) => (OpenReason::FaceTwice, &mut open.face_twice),
             _ => (OpenReason::ManyFaces, &mut open.many_faces),
         };
         *count += 1;
@@ -121,6 +129,23 @@ mod tests {
         let faces = [vec![vec![0, 1, 3, 1]]];
         let open = found(&unit(), &faces);
         check(open, OpenReason::FaceTwice, [0, 0, 2], [12.7, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn two_faces_are_not_called_three() {
+        // The first face walks two edges out and back, and the second has one of them.
+        let faces = [vec![vec![0, 1, 3, 1]], vec![vec![0, 1, 5]]];
+        let open = found(&unit(), &faces);
+        check(open, OpenReason::OneFace, [0, 2, 2], [25.4, 0.0, 12.7]);
+    }
+
+    #[test]
+    fn a_place_between_far_corners_is_finite() {
+        let far = f64::MAX / 30.0;
+        let points = [[far, 0.0, 0.0], [far, 1.0, 0.0], [far, 0.0, 1.0]];
+        let bodies = mapped(&shape(&points, &[vec![vec![0, 1, 2]]]));
+        let open = bodies[0].open.unwrap();
+        assert!(open.at.iter().all(|at| at.is_finite()));
     }
 
     #[test]

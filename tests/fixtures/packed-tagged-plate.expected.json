@@ -1,0 +1,15 @@
+{
+  "parts": 1,
+  "instances": 0,
+  "faces": 30,
+  "bbox": [[0, 0, 0], [90, 50, 8]],
+  "closed": [true],
+  "cavities": [0],
+  "hole_bboxes": [
+    [[13, 8, 0], [37, 32, 0]],
+    [[13, 8, 8], [37, 32, 8]]
+  ],
+  "body_hidden": [false],
+  "body_tags": ["Cover"],
+  "face_colors": [{ "rgba": [200, 10, 20, 255], "bbox": [[0, 0, 8], [90, 50, 8]] }]
+}

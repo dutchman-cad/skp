@@ -48,6 +48,8 @@ struct Expected {
     face_colors: Option<Vec<FaceColor>>,
     /// Parts once every placement is a rotation and a move.
     rigid_parts: Option<usize>,
+    /// The unit the file shows lengths in, such as `Millimeter`.
+    unit: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -128,6 +130,10 @@ fn check_details(doc: &dutchman_skp::Document, expected: &Expected, name: &str) 
         doc.unnamed_tags, expected.unnamed_tags,
         "{name}: unnamed tags"
     );
+    if let Some(wanted) = &expected.unit {
+        let got = doc.unit.map(|unit| format!("{unit:?}"));
+        assert_eq!(got.as_ref(), Some(wanted), "{name}: unit");
+    }
     if let Some(wanted) = &expected.cavities {
         let got: Vec<_> = bodies.iter().map(|b| b.cavities.len()).collect();
         assert_eq!(&got, wanted, "{name}: cavities per body");

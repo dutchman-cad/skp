@@ -1,0 +1,13 @@
+{
+  "parts": 1,
+  "instances": 1,
+  "faces": 6,
+  "bbox": [[10, 20, 30], [110, 80, 70]],
+  "closed": [true],
+  "cavities": [0],
+  "body_bboxes": [[[0, 0, 0], [100, 60, 40]]],
+  "body_tags": [null],
+  "parents": [null],
+  "transforms": [[[1, 0, 0], [0, 1, 0], [0, 0, 1], [10, 20, 30]]],
+  "unit": "Millimeter"
+}

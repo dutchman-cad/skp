@@ -12,8 +12,11 @@
 //! - `CHANGED_BYTES_ONLY=name:step` runs one case, with the seed that failed.
 //! - `CHANGED_BYTES_TRACE=1` names each case before it runs, for a crash that ends the process.
 
+mod common;
+
+use common::{number, pack, record, shape, Entry, Polygon, HEADER};
 use dutchman_skp::{read, Document, Face, Limits, Point};
-use openskp::zip::{crc32, ZipArchive};
+use openskp::zip::ZipArchive;
 use std::collections::HashMap;
 use std::io::Write;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -157,8 +160,6 @@ fn set_number(bytes: &mut [u8], at: usize, width: usize, random: &mut Random) ->
 
 // ── files ───────────────────────────────────────────────────────────────
 
-type Entry = (Vec<u8>, Vec<u8>);
-
 struct Target {
     name: String,
     /// What gets changed: a whole file, or the model of a packed one.
@@ -231,7 +232,7 @@ fn targets_of(name: &str, file: Vec<u8>, out: &mut Vec<Target>) {
     });
 }
 
-/// Every fixture, and a packed file made here, as the fixtures are all of the old format.
+/// Every fixture, and a packed file made here with more kinds of placement than they have.
 fn targets() -> Vec<Target> {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
     let mut paths: Vec<_> = std::fs::read_dir(folder)
@@ -247,65 +248,9 @@ fn targets() -> Vec<Target> {
         targets_of(&name, std::fs::read(&path).unwrap(), &mut out);
     }
     let entries = [(b"model.dat".to_vec(), model())];
-    let made = pack(&[0xff, 0xfe, 0xff, 0x0e], &entries);
+    let made = pack(&HEADER, &entries);
     targets_of("made-packed", made, &mut out);
     out
-}
-
-/// `before`, then a ZIP container with the entries stored as they are, with their checksums.
-fn pack(before: &[u8], entries: &[Entry]) -> Vec<u8> {
-    let (mut zip, mut directory) = (Vec::new(), Vec::new());
-    let short = |out: &mut Vec<u8>, value: usize| out.extend((value as u16).to_le_bytes());
-    let long = |out: &mut Vec<u8>, value: usize| out.extend((value as u32).to_le_bytes());
-    for (name, data) in entries {
-        let at = zip.len();
-        zip.extend(b"PK\x03\x04");
-        zip.extend([0u8; 22]);
-        short(&mut zip, name.len());
-        short(&mut zip, 0);
-        zip.extend(name);
-        zip.extend(data);
-
-        directory.extend(b"PK\x01\x02");
-        // Versions, flags, method, time, and date.
-        for value in [20, 20, 0, 0, 0, 0] {
-            short(&mut directory, value);
-        }
-        long(&mut directory, crc32(data) as usize);
-        long(&mut directory, data.len());
-        long(&mut directory, data.len());
-        short(&mut directory, name.len());
-        // Extra field, comment, disk, and attributes.
-        directory.extend([0u8; 12]);
-        long(&mut directory, at);
-        directory.extend(name);
-    }
-    let at = zip.len();
-    zip.extend(&directory);
-    zip.extend(b"PK\x05\x06");
-    for value in [0, 0, entries.len(), entries.len()] {
-        short(&mut zip, value);
-    }
-    long(&mut zip, directory.len());
-    long(&mut zip, at);
-    short(&mut zip, 0);
-    [before, &zip].concat()
-}
-
-fn record(tag: u16, inside: &[u8]) -> Vec<u8> {
-    let length = (inside.len() as u32).to_le_bytes();
-    [&tag.to_be_bytes()[..], &length, inside].concat()
-}
-
-fn number(tag: u16, value: u32) -> Vec<u8> {
-    record(tag, &value.to_le_bytes())
-}
-
-fn doubles(values: &[f64]) -> Vec<u8> {
-    values
-        .iter()
-        .flat_map(|value| value.to_le_bytes())
-        .collect()
 }
 
 /// The faces of a box, by corner: bit 0 is far in x, bit 1 in y, bit 2 in z. The top is last.
@@ -320,10 +265,9 @@ const BOX: [[usize; 4]; 6] = [
 
 /// The vertices, edges, and faces of a box with these faces, with IDs from `first` on.
 fn solid(first: u32, from: Point, size: Point, faces: &[Vec<usize>]) -> Vec<u8> {
-    let mut out = Vec::new();
-    for i in 0..8u32 {
-        let at: Vec<f64> = (0..3usize)
-            .map(|axis| {
+    let corners: Vec<Point> = (0..8)
+        .map(|i| {
+            std::array::from_fn(|axis| {
                 from[axis]
                     + if i & (1 << axis) != 0 {
                         size[axis]
@@ -331,57 +275,17 @@ fn solid(first: u32, from: Point, size: Point, faces: &[Vec<usize>]) -> Vec<u8> 
                         0.0
                     }
             })
-            .collect();
-        let id = number(0xDE05, first + i);
-        let at = record(0xC509, &doubles(&at));
-        out.extend(record(0xC409, &[id, at].concat()));
-    }
-    let mut edges: Vec<(usize, usize)> = Vec::new();
-    let mut records = Vec::new();
-    for (index, face) in faces.iter().enumerate() {
-        let mut uses = Vec::new();
-        for (k, &a) in face.iter().enumerate() {
-            let b = face[(k + 1) % face.len()];
-            let known = edges.iter().position(|&edge| edge == (b, a));
-            let (edge, backward) = match known {
-                Some(edge) => (edge, 1),
-                None => {
-                    edges.push((a, b));
-                    (edges.len() - 1, 0)
-                }
-            };
-            let used = [
-                number(0xA10F, first + 8 + edge as u32),
-                number(0xA20F, backward),
-            ];
-            uses.extend(record(0xA00F, &used.concat()));
-        }
-        let id = number(0xDE05, first + 40 + index as u32);
-        let loops = record(0xAE0D, &record(0x9411, &uses));
-        records.extend(record(0xAC0D, &[id, loops].concat()));
-    }
-    for (index, &(a, b)) in edges.iter().enumerate() {
-        let parts = [
-            number(0xDE05, first + 8 + index as u32),
-            number(0xB90B, first + a as u32),
-            number(0xBA0B, first + b as u32),
-        ];
-        out.extend(record(0xB80B, &parts.concat()));
-    }
-    out.extend(records);
-    out
+        })
+        .collect();
+    let faces: Vec<_> = faces.iter().map(|face| Polygon::plain(face)).collect();
+    shape(first, first + 40, &corners, &faces)
 }
 
 /// A placement with a stretch along each axis, a move, and a scale.
 fn placement(id: u32, definition: u32, stretch: Point, to: Point, scale: f64) -> Vec<u8> {
     let ([a, b, c], [x, y, z]) = (stretch, to);
     let matrix = [a, 0., 0., 0., b, 0., 0., 0., c, x, y, z, scale];
-    let parts = [
-        number(0xDE05, id),
-        number(0x6719, definition),
-        record(0x6619, &doubles(&matrix)),
-    ];
-    record(0x6419, &parts.concat())
+    common::placement(id, definition, &matrix)
 }
 
 /// A box placed as it is, mirrored, stretched, and inside another component at twice the size.

@@ -38,6 +38,7 @@ per instance the order of the instances.
 - `instance_colors`: the paint on each instance as RGBA, or `null`.
 - `face_colors`: every painted face, as its `rgba` and `bbox`, in any order.
 - `rigid_parts`: parts once every placement is a rotation and a move.
+- `unit`: the unit the file shows lengths in, such as `Millimeter`.
 
 The bounding box is checked a second time with every placement made rigid.
 
@@ -47,6 +48,13 @@ not from this reader's output. For a file made in code, work them out from its d
 Files we make ourselves are written by `tests/make_fixtures.rs` with OpenSKP's writer, and a test
 checks that each saved file is what that code writes. To add or change one, edit that file and run
 `UPDATE_FIXTURES=1 cargo test --test make_fixtures`.
+
+OpenSKP's writer writes the format from before SketchUp 2021 only. The files named `packed-*` are
+in the later one, a ZIP container. `tests/make_packed_fixtures.rs` writes them record by record,
+with the writer in `tests/common/`, and checks them the same way. To add or change one, edit that
+file and run `UPDATE_FIXTURES=1 cargo test --test make_packed_fixtures`. What the records mean is
+taken from OpenSKP's reader, so these files show that we read what it reads, not that SketchUp
+writes it so.
 
 ## Which files may go here
 
@@ -66,6 +74,9 @@ privately, a client's or employer's model, or anything whose license you can't s
 | `hidden-and-tagged.skp` | Ours, written by `tests/make_fixtures.rs`: boxes hidden by their group or a tag, and tagged bodies | CC0-1.0 |
 | `painted.skp` | Ours, written by `tests/make_fixtures.rs`: a box with painted faces and a box in a painted group | CC0-1.0 |
 | `two-boxes.skp` | Ours, written by `tests/make_fixtures.rs`: two separate boxes in one group | CC0-1.0 |
+| `packed-box-group.skp` | Ours, written by `tests/make_packed_fixtures.rs`: a 100 x 60 x 40 mm box in a group moved by 10, 20, 30 mm, in a file that shows millimeters | CC0-1.0 |
+| `packed-mirrored-and-scaled.skp` | Ours, written by `tests/make_packed_fixtures.rs`: a 30 x 20 x 10 mm component placed as it is, and mirrored and scaled | CC0-1.0 |
+| `packed-tagged-plate.skp` | Ours, written by `tests/make_packed_fixtures.rs`: a 90 x 50 x 8 mm plate with a 24-sided hole, a tag, and a painted top | CC0-1.0 |
 
 ## The arithmetic
 
@@ -150,3 +161,16 @@ Four boxes of 6 faces: 24. Hidden ones still count in the bounding box: x 0..96,
 
 One group, two closed bodies of 6 faces each. The second box starts at (50, 5, 2) and ends at
 (50 + 15, 5 + 25, 2 + 35) = (65, 30, 37).
+
+### `packed-mirrored-and-scaled.skp`
+
+The box spans 30 x 20 x 10. The second placement scales it by (-2, 1.5, 1) and moves it by
+(-10, 40, 5): x from -10 - 60 = -70 to -10, y from 40 to 40 + 30 = 70, and z from 5 to 15.
+Together with the first: x -70..30, y 0..70, z 0..15. With rigid placements the second one needs a
+part of its own, at twice the length and 1.5 times the width: 2 parts.
+
+### `packed-tagged-plate.skp`
+
+The plate and its hole are those of `holed-plate.skp`. It is loose geometry at the model root, so
+there is one part and no instance. Every face has the tag `Cover`, so the body has it, and only the
+top, at z 8, is painted: (200, 10, 20), opaque.

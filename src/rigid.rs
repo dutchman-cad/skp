@@ -154,19 +154,23 @@ struct Source {
 impl Source {
     fn new(face: &Face, limit: f64, strict: f64, work: &Work) -> Source {
         let judge = |limit| {
-            let check = loops::judge(face, limit, &work.compare);
+            let (check, area) = loops::judge_area(face, limit, &work.compare);
             let cut_off = check == Check::Unchecked && work.compare.get() == 0;
-            (!cut_off).then_some(check)
+            ((!cut_off).then_some(check), area)
         };
-        let first = judge(strict);
+        let (first, area) = judge(strict);
         // One without an area at that size is not looked at, and may not pass a smaller limit.
-        if first == Some(Check::Valid) && loops::spans(face, strict) {
+        if area {
             return Source {
                 check: first,
                 clear: Some(strict),
             };
         }
-        let check = if strict > limit { judge(limit) } else { first };
+        let check = if strict > limit {
+            judge(limit).0
+        } else {
+            first
+        };
         Source { check, clear: None }
     }
 }
@@ -314,7 +318,12 @@ fn scaled(
                     _ => false,
                 };
             }
-            check_planes(body, source, short, (start, &mut *found), work, &mut bodies);
+            // A face that is just as it was has no flaw that it did not have.
+            if moved || merged || short.iter().any(Option::is_some) {
+                check_planes(body, source, short, (start, &mut *found), work, &mut bodies);
+            } else {
+                bodies.push(body);
+            }
             start += faces;
         }
         // The GUID names the definition's own shape.

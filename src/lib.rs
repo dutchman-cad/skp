@@ -30,6 +30,7 @@ mod open;
 mod packed;
 mod records;
 mod rigid;
+mod small;
 mod tags;
 
 use std::fmt;

@@ -10,7 +10,7 @@ use crate::cylinders;
 use crate::flat;
 use crate::info;
 use crate::loops;
-use crate::merge::{coplanar, points};
+use crate::merge::{coplanar, find_joins, points};
 use crate::tags::{Budget, Tags};
 use crate::{
     Body, Cavity, Document, Error, Face, Instance, Limits, Open, OpenReason, Options, Part, Point,
@@ -65,7 +65,8 @@ pub(crate) fn document(
     (doc.thin_faces, doc.bent_faces) = (budget.thin_faces, budget.bent_faces);
     doc.left_out = crate::left_out::count(model);
     let left = &budget.compare_left;
-    (doc.invalid_faces, doc.unchecked_faces) = loops::count(&doc.parts, &short, left);
+    (doc.invalid_faces, doc.unchecked_faces) =
+        loops::count(&doc.parts, &short, &budget.sound, left);
     Ok(doc)
 }
 
@@ -312,6 +313,8 @@ pub(crate) struct Bounded {
     pub(crate) flipped: bool,
     /// What [`flat::flaw`] says of the face, once asked.
     pub(crate) known: OnceCell<Option<(OpenReason, Point)>>,
+    /// What it took to find that a kernel can take the loops, for a joined face found so.
+    pub(crate) sound: Option<usize>,
 }
 
 /// One edge as a face walks it.
@@ -359,6 +362,7 @@ impl Bounded {
             back,
             flipped: false,
             known: OnceCell::new(),
+            sound: None,
         })
     }
 
@@ -385,6 +389,7 @@ impl Bounded {
         self.flipped = !self.flipped;
         // The place to look may be another one now.
         self.known.take();
+        self.sound = None;
     }
 
     /// Whether nothing one can see tells the two faces apart.
@@ -403,6 +408,7 @@ impl Bounded {
             },
             edges: std::iter::once(outer).chain(holes).flatten().collect(),
             known: OnceCell::new(),
+            sound: None,
             ..*self
         }
     }
@@ -582,32 +588,40 @@ fn finish(
     budget: &mut Budget,
     out: &mut Vec<Body>,
 ) -> Result<(), Error> {
-    let open = shell.closed.err();
-    // Joining is for good, and goes by whether the body is closed. So the faces are kept as they
-    // were while one of them has no plane.
-    let mut all = std::iter::once(&shell.faces).chain(&hollows);
-    let flawed = all.any(|faces| worst(faces, stuck).is_some());
-    let kept = flawed.then(|| (shell.faces.clone(), hollows.clone()));
-    let faces = coplanar(shell.faces, open.is_none(), limit, &budget.compare_left);
-    let hollows: Vec<_> = hollows
-        .into_iter()
-        .map(|hollow| coplanar(hollow, true, limit, &budget.compare_left))
+    let Shell { faces, closed } = shell;
+    let open = closed.err();
+    let solid = open.is_none();
+    // Joining goes by whether the body is closed, so the joins are not made yet.
+    let before = budget.compare_left.get();
+    let joins = find_joins(&faces, solid, limit, &budget.compare_left);
+    let spent = before - budget.compare_left.get();
+    let inner: Vec<_> = hollows
+        .iter()
+        .map(|hollow| find_joins(hollow, true, limit, &budget.compare_left))
         .collect();
     // Looked for in the joined faces, as joining can take a thin one or a short edge in.
-    let flaws: Vec<_> = std::iter::once(&faces)
-        .chain(&hollows)
-        .map(|faces| worst(faces, stuck))
-        .collect();
+    let own = worst(joins.seen(&faces), stuck);
+    let theirs = hollows.iter().zip(&inner);
+    let theirs = theirs.map(|(hollow, joins)| worst(joins.seen(hollow), stuck));
+    let flaws: Vec<_> = std::iter::once(own).chain(theirs).collect();
     if flaws.iter().all(Option::is_none) {
+        let faces = joins.made(faces);
+        let hollows = inner.into_iter().zip(hollows);
+        let hollows = hollows.map(|(joins, hollow)| joins.made(hollow)).collect();
         out.push(body(definition, faces, hollows, open, tags, budget)?);
         return Ok(());
     }
-    let (faces, hollows) = kept.unwrap_or((faces, hollows));
-    let own = flaws.first().copied().flatten();
     let flaw = own.or_else(|| flaws.iter().flatten().copied().min_by_key(|flaw| flaw.0));
     let whole = |(reason, at)| Open::whole(reason, at);
     let open = open.or_else(|| flaw.map(whole));
-    let faces = coplanar(as_in_file(faces), false, limit, &budget.compare_left);
+    // Faces that were open and as in the file before are the same ones, and with as much left as
+    // it took, looking again would find the same joins. It is only spent again.
+    let same = !solid && !faces.iter().any(|face| face.flipped);
+    let faces = if same && loops::spend_again(&budget.compare_left, spent) {
+        joins.made(faces)
+    } else {
+        coplanar(as_in_file(faces), false, limit, &budget.compare_left)
+    };
     out.push(body(definition, faces, Vec::new(), open, tags, budget)?);
     for (mut hollow, flaw) in hollows.into_iter().zip(flaws.into_iter().skip(1)) {
         let faces = match flaw {
@@ -625,8 +639,11 @@ fn finish(
 }
 
 /// The first reason these faces of one shell can't be part of a solid.
-fn worst(faces: &[Bounded], stuck: &HashSet<EntityId>) -> Option<(OpenReason, Point)> {
-    let flaws = faces.iter().filter_map(Bounded::flaw);
+fn worst<'a>(
+    faces: impl Iterator<Item = &'a Bounded> + Clone,
+    stuck: &HashSet<EntityId>,
+) -> Option<(OpenReason, Point)> {
+    let flaws = faces.clone().filter_map(Bounded::flaw);
     let flaws = flaws.chain(loops::short_edge(faces, stuck));
     flaws.min_by_key(|&(reason, _)| reason)
 }
@@ -657,6 +674,13 @@ fn body(
     let cylinders = budget.cylinder_work.as_mut().map_or_else(Vec::new, |work| {
         cylinders::find(definition, &faces, &hollows, closed, work)
     });
+    // In the order of `Body::all_faces`.
+    for bounded in faces.iter().chain(hollows.iter().flatten()) {
+        budget
+            .sound
+            .extend(bounded.sound.map(|spent| (budget.made, spent)));
+        budget.made += 1;
+    }
     let paint = |faces: Vec<Bounded>, closed| -> Vec<Face> {
         let faces = faces.into_iter();
         let mut faces: Vec<Face> = faces.map(|bounded| bounded.painted(closed)).collect();
@@ -1336,6 +1360,7 @@ pub(crate) mod tests {
                     back: None,
                     flipped: false,
                     known: OnceCell::new(),
+                    sound: None,
                 }],
                 closed: Ok(Closed {
                     volume: 1.0,
@@ -1376,6 +1401,153 @@ pub(crate) mod tests {
         let mut budget = Budget::new(&Limits::default());
         let none = (&HashSet::new(), loops::SHORT);
         bodies(&definition, faces, none, tags, &mut budget).unwrap()
+    }
+
+    /// [`finish`] the long way: the joins are made first, and made anew from a copy of the faces
+    /// when one of them has a flaw.
+    fn finish_anew(
+        definition: &Definition,
+        shell: Shell,
+        hollows: Vec<Vec<Bounded>>,
+        (stuck, limit): (&HashSet<EntityId>, f64),
+        tags: &Tags,
+        budget: &mut Budget,
+        out: &mut Vec<Body>,
+    ) {
+        let open = shell.closed.err();
+        let kept = (shell.faces.clone(), hollows.clone());
+        let faces = coplanar(shell.faces, open.is_none(), limit, &budget.compare_left);
+        let hollows: Vec<_> = hollows
+            .into_iter()
+            .map(|hollow| coplanar(hollow, true, limit, &budget.compare_left))
+            .collect();
+        let shells = std::iter::once(&faces).chain(&hollows);
+        let flaws: Vec<_> = shells.map(|faces| worst(faces.iter(), stuck)).collect();
+        if flaws.iter().all(Option::is_none) {
+            out.push(super::body(definition, faces, hollows, open, tags, budget).unwrap());
+            return;
+        }
+        let (faces, hollows) = kept;
+        let flaw = flaws[0].or_else(|| flaws.iter().flatten().copied().min_by_key(|flaw| flaw.0));
+        let whole = |(reason, at)| Open::whole(reason, at);
+        let open = open.or_else(|| flaw.map(whole));
+        let faces = coplanar(as_in_file(faces), false, limit, &budget.compare_left);
+        out.push(super::body(definition, faces, Vec::new(), open, tags, budget).unwrap());
+        for (mut hollow, &flaw) in hollows.into_iter().zip(&flaws[1..]) {
+            let faces = if flaw.is_none() {
+                hollow.iter_mut().for_each(Bounded::flip);
+                coplanar(hollow, true, limit, &budget.compare_left)
+            } else {
+                coplanar(as_in_file(hollow), false, limit, &budget.compare_left)
+            };
+            let open = flaw.map(whole);
+            out.push(super::body(definition, faces, Vec::new(), open, tags, budget).unwrap());
+        }
+    }
+
+    /// Three squares in a row, each cut in two triangles, painted behind on some, with a corner
+    /// `lifted` and one brought `near` to another.
+    fn strip(lifted: f64, near: f64) -> Vec<Bounded> {
+        let mut points: Vec<Point> = (0..8)
+            .map(|i| [f64::from(i / 2), f64::from(i % 2), 0.0])
+            .collect();
+        points[7][2] = lifted;
+        points[5] = [1.0 + near, 1.0, 0.0];
+        let faces: Vec<_> = [0, 2, 4]
+            .iter()
+            .flat_map(|i| [vec![vec![*i, i + 2, i + 3]], vec![vec![*i, i + 3, i + 1]]])
+            .chain([vec![vec![6, 4, 5, 7]]])
+            .collect();
+        let definition = shape(&points, &faces);
+        let model = &SkpModel::default();
+        let tags = &Tags::new(model);
+        let look = Look { model, tags };
+        let made = definition.faces.values();
+        let made = made.map(|face| Bounded::new(&definition, face, &look).unwrap());
+        let mut made: Vec<_> = made.collect();
+        made[1].back = Some(RED);
+        made
+    }
+
+    #[test]
+    fn joins_found_once_are_the_same_as_when_found_again() {
+        let definition = Definition::default();
+        let model = &SkpModel::default();
+        let tags = &Tags::new(model);
+        let fault = Open::whole(OpenReason::OneSided, [0.0; 3]);
+        let stuck = HashSet::from([1]);
+        let mut seen = HashSet::new();
+        for case in 0..96 {
+            let on = |bit: usize| (case >> bit) & 1 == 1;
+            let faces = strip(if on(0) { 0.1 } else { 0.0 }, if on(1) { 0.0 } else { 1.0 });
+            let mut hollows = Vec::new();
+            let solid = on(2);
+            if solid && on(3) {
+                let mut hollow = strip(if on(4) { 0.1 } else { 0.0 }, 1.0);
+                hollow.iter_mut().for_each(Bounded::flip);
+                hollows.push(hollow);
+            }
+            let shell = |mut faces: Vec<Bounded>| {
+                if solid {
+                    faces.iter_mut().skip(3).for_each(Bounded::flip);
+                }
+                let closed = Closed {
+                    volume: 1.0,
+                    inward: false,
+                    low: [0.0; 3],
+                    high: [1.0; 3],
+                };
+                Shell {
+                    faces,
+                    closed: if solid { Ok(closed) } else { Err(fault) },
+                }
+            };
+            let none = HashSet::new();
+            let short = (if case >= 64 { &stuck } else { &none }, loops::SHORT);
+            // With little left, and with more than it takes.
+            for most in (0..200).chain([loops::MOST_COMPARED]) {
+                let budget = || {
+                    let budget = Budget::new(&Limits::default());
+                    budget.compare_left.set(most);
+                    budget
+                };
+                let (mut one, mut two) = (budget(), budget());
+                let (mut bodies, mut wanted) = (Vec::new(), Vec::new());
+                let (first, second) = (shell(faces.clone()), shell(faces.clone()));
+                let copy = hollows.clone();
+                finish(&definition, first, copy, short, tags, &mut one, &mut bodies).unwrap();
+                let copy = hollows.clone();
+                finish_anew(
+                    &definition,
+                    second,
+                    copy,
+                    short,
+                    tags,
+                    &mut two,
+                    &mut wanted,
+                );
+                assert_eq!(bodies, wanted, "{case} {most}");
+                assert_eq!(one.compare_left, two.compare_left, "{case} {most}");
+                assert_eq!(one.sound, two.sound, "{case} {most}");
+                // Counting with what is known of joined faces, and without.
+                let part = Part {
+                    name: String::new(),
+                    guid: None,
+                    bodies,
+                };
+                let parts = std::slice::from_ref(&part);
+                let count = |sound: &[(usize, usize)], left: &std::cell::Cell<usize>| {
+                    (loops::count(parts, &[], sound, left), left.get())
+                };
+                let known = count(&one.sound, &one.compare_left);
+                assert_eq!(known, count(&[], &two.compare_left), "{case} {most}");
+                seen.insert((one.sound.is_empty(), part.bodies.len(), known.0));
+            }
+        }
+        assert!(
+            seen.iter().any(|&(none, ..)| !none) && seen.len() > 4,
+            "{seen:?}"
+        );
     }
 
     const RED: Paint = [255, 0, 0, 255];

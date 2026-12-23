@@ -6,8 +6,12 @@ use openskp::create::{
     create, ComponentDefinitionBuilder, DefinitionHandle, DefinitionOptions, FaceOptions,
     GroupOptions, InstanceOptions, LayerOptions, Matrix3x3, PolylineOptions, SkpBuilder,
 };
-use std::f64::consts::{FRAC_PI_2, TAU};
+use std::f64::consts::FRAC_PI_2;
 use std::path::Path;
+
+#[path = "common/turn.rs"]
+mod turn;
+use turn::TURN;
 
 type Point = [f64; 3];
 
@@ -98,11 +102,8 @@ fn box_group() -> Vec<u8> {
 /// A 90 x 50 x 8 mm plate with a 24-sided hole of radius 12 mm through it, centered at 25, 20.
 fn holed_plate() -> Vec<u8> {
     let ring = |z: f64| -> Vec<Point> {
-        (0..24)
-            .map(|i| {
-                let (sin, cos) = (TAU * f64::from(i) / 24.0).sin_cos();
-                mm([25.0 + 12.0 * cos, 20.0 + 12.0 * sin, z])
-            })
+        TURN.iter()
+            .map(|(sin, cos)| mm([25.0 + 12.0 * cos, 20.0 + 12.0 * sin, z]))
             .collect()
     };
     let (low, high) = (ring(0.0), ring(8.0));
@@ -320,6 +321,7 @@ const FIXTURES: &[Fixture] = &[
 #[test]
 fn our_fixtures_are_what_this_code_writes() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let mut different = Vec::new();
     for (name, write) in FIXTURES {
         let bytes = write();
         let path = dir.join(name);
@@ -327,6 +329,12 @@ fn our_fixtures_are_what_this_code_writes() {
             std::fs::write(&path, &bytes).unwrap();
         }
         let saved = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-        assert!(saved == bytes, "{name} differs from what this code writes");
+        if saved != bytes {
+            different.push(name);
+        }
     }
+    assert!(
+        different.is_empty(),
+        "{different:?} differ from what this code writes"
+    );
 }

@@ -1,0 +1,279 @@
+//! Says what the reader found in a `.skp` file. Run it with
+//! `cargo run -q --release --example describe -- [--names] <file.skp>`.
+//!
+//! By default the text has counts and sizes only, and no names of parts, placements, or tags, so
+//! that it can be sent in place of a private file. `--names` adds the names. Without `-q`, cargo
+//! also prints the name of the file. A file that is refused gives the error alone, and exit code 1.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ffi::OsString;
+use std::fmt::Write as _;
+use std::io::Write as _;
+use std::process::ExitCode;
+
+use dutchman_skp::{Document, Limits, OpenReason};
+
+#[path = "common/placed.rs"]
+mod placed;
+use placed::{apply, placed, Bounds};
+
+const USAGE: &str = "usage: describe [--names] <file.skp>";
+
+fn main() -> ExitCode {
+    // The message of a panic can quote the file, so it is not shown.
+    std::panic::set_hook(Box::new(|_| {}));
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    let crashed = |_| Err((1, "the reader crashed on this file".to_owned()));
+    match std::panic::catch_unwind(|| run(&args)).unwrap_or_else(crashed) {
+        Ok(text) => match std::io::stdout().write_all(text.as_bytes()) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(_) => ExitCode::FAILURE,
+        },
+        Err((code, why)) => {
+            eprintln!("{why}");
+            ExitCode::from(code)
+        }
+    }
+}
+
+/// The text for the file named, or an exit code and what went wrong.
+pub fn run(args: &[OsString]) -> Result<String, (u8, String)> {
+    let (flags, files): (Vec<_>, Vec<_>) = args
+        .iter()
+        .partition(|arg| arg.to_string_lossy().starts_with('-'));
+    let ([file], true) = (&files[..], flags.iter().all(|flag| *flag == "--names")) else {
+        return Err((2, USAGE.into()));
+    };
+    let names = !flags.is_empty();
+    let bytes =
+        std::fs::read(file).map_err(|why| (1_u8, format!("the file can't be read: {why}")))?;
+    let doc = dutchman_skp::read(&bytes, &Limits::default())
+        .map_err(|why| (1_u8, refusal(&why.to_string(), names)))?;
+    Ok(describe(&doc, names))
+}
+
+/// An error in one line. The parser can quote the name of an entry in the file, which has the name
+/// of a material in it, so what is quoted is left out unless names are asked for.
+pub fn refusal(why: &str, names: bool) -> String {
+    let quoted = why.find('\'').zip(why.rfind('\''));
+    let shown = match quoted {
+        Some((from, to)) if from < to && !names => {
+            format!("{}'(name left out)'{}", &why[..from], &why[to + 1..])
+        }
+        _ => why.to_owned(),
+    };
+    let mut out = String::new();
+    for c in shown.chars() {
+        match c {
+            '\'' | '"' | '\\' => out.push(c),
+            _ => out.extend(c.escape_debug()),
+        }
+    }
+    out
+}
+
+#[derive(Default)]
+struct Tag {
+    placements: usize,
+    bodies: usize,
+}
+
+/// What a document holds, in lines. Names are escaped, so none can add a line of its own.
+pub fn describe(doc: &Document, names: bool) -> String {
+    let mut out = String::new();
+    let mut line = |text: std::fmt::Arguments| {
+        // Writing to a string doesn't fail.
+        let _ = writeln!(out, "{text}");
+    };
+    line(format_args!(
+        "{}",
+        if names {
+            "What dutchman-skp read. This text has names from the file in it."
+        } else {
+            "What dutchman-skp read. Names of parts, placements, and tags are left out; --names adds them."
+        }
+    ));
+    line(format_args!(
+        "Bodies and what is in them count once per part, however often it is placed."
+    ));
+
+    let version = doc.version.as_deref().unwrap_or("not known");
+    line(format_args!("SketchUp version in the file: {version}"));
+    match size(doc) {
+        Some([x, y, z]) => line(format_args!(
+            "Overall size: {x:.2} x {y:.2} x {z:.2} mm, hidden things included \
+             (from a box around each part, so parts turned at an angle can make it too large)"
+        )),
+        None => line(format_args!("Overall size: none, no faces are placed")),
+    }
+    let loose = if doc.root.is_some() {
+        ", one of them the loose geometry"
+    } else {
+        ""
+    };
+    line(format_args!("Parts: {}{loose}", doc.parts.len()));
+    line(format_args!("Placements: {}", doc.instances.len()));
+    line(format_args!("Nesting depth: {}", depth(doc)));
+
+    let bodies = || doc.parts.iter().flat_map(|part| &part.bodies);
+    let faces = || bodies().flat_map(|body| body.all_faces());
+    let closed = bodies().filter(|body| body.closed).count();
+    let open = bodies().count() - closed;
+    line(format_args!("Bodies: {closed} closed, {open} open"));
+    let mut reasons: BTreeMap<OpenReason, usize> = BTreeMap::new();
+    for open in bodies().filter_map(|body| body.open) {
+        *reasons.entry(open.reason).or_default() += 1;
+    }
+    for (reason, bodies) in reasons {
+        line(format_args!("  Open, {}: {bodies}", why(reason)));
+    }
+    line(format_args!("Faces: {}", faces().count()));
+    let holes: usize = faces().map(|face| face.holes.len()).sum();
+    line(format_args!("Holes in faces: {holes}"));
+    let cavities: usize = bodies().map(|body| body.cavities.len()).sum();
+    line(format_args!("Cavities: {cavities}"));
+    line(format_args!(
+        "Faces with a fault in the file: {} too thin, {} bent, {} with invalid loops, {} not checked",
+        doc.thin_faces, doc.bent_faces, doc.invalid_faces, doc.unchecked_faces
+    ));
+
+    let on_faces = || faces().filter_map(|face| face.color);
+    let on_placements = || doc.instances.iter().filter_map(|instance| instance.color);
+    let colors: HashSet<[u8; 4]> = on_faces().chain(on_placements()).collect();
+    line(format_args!(
+        "Colors: {} (on {} and {})",
+        colors.len(),
+        count(on_faces().count(), "face", "faces"),
+        count(on_placements().count(), "placement", "placements"),
+    ));
+
+    let tags = tags(doc);
+    line(format_args!(
+        "Tags on placements and whole bodies: {}",
+        tags.len()
+    ));
+    for (number, (name, tag)) in (1..).zip(&tags) {
+        let placements = count(tag.placements, "placement", "placements");
+        let bodies = count(tag.bodies, "body", "bodies");
+        if names {
+            line(format_args!(
+                "  Tag {number}, {name:?}: {placements}, {bodies}"
+            ));
+        } else {
+            line(format_args!("  Tag {number}: {placements}, {bodies}"));
+        }
+    }
+    line(format_args!(
+        "Faces with an unnamed tag: {}",
+        doc.unnamed_tags
+    ));
+    let hidden = doc.instances.iter().filter(|instance| instance.hidden);
+    line(format_args!(
+        "Hidden: {}, {}",
+        count(hidden.count(), "placement", "placements"),
+        count(
+            bodies().filter(|body| body.hidden).count(),
+            "body",
+            "bodies"
+        ),
+    ));
+    line(format_args!("In the file but not read: {}", doc.left_out));
+
+    if names {
+        line(format_args!("Names of parts:"));
+        for (number, part) in (1..).zip(&doc.parts) {
+            line(format_args!("  Part {number}: {:?}", part.name));
+        }
+        line(format_args!("Names of placements that have one:"));
+        for (number, instance) in (1..).zip(&doc.instances) {
+            if let Some(name) = &instance.name {
+                let part = instance.part + 1;
+                line(format_args!(
+                    "  Placement {number}, of part {part}: {name:?}"
+                ));
+            }
+        }
+    }
+    out
+}
+
+fn why(reason: OpenReason) -> &'static str {
+    match reason {
+        OpenReason::ManyFaces => "an edge has three or more faces",
+        OpenReason::OneFace => "an edge has only one face",
+        OpenReason::FaceTwice => "a face walks an edge more than once",
+        OpenReason::OneSided => "the surface has only one side",
+        OpenReason::NoVolume => "the faces enclose nothing",
+        OpenReason::ThinFace => "a face is too thin",
+        OpenReason::BentFace => "a face is bent",
+        OpenReason::ShortEdge => "an edge is too short",
+    }
+}
+
+fn count(number: usize, one: &str, many: &str) -> String {
+    format!("{number} {}", if number == 1 { one } else { many })
+}
+
+/// The size of the placed model. Only the corners of the box around a part are placed, so many
+/// copies of a part with many faces stay cheap.
+fn size(doc: &Document) -> Option<[f64; 3]> {
+    let boxes: Vec<Option<Bounds>> = doc
+        .parts
+        .iter()
+        .map(|part| {
+            let faces = part.bodies.iter().flat_map(|body| body.all_faces());
+            let mut bounds = None;
+            for &point in faces.flat_map(|face| &face.outer) {
+                bounds.get_or_insert(Bounds::EMPTY).add(point);
+            }
+            bounds
+        })
+        .collect();
+    let mut whole = None;
+    for (part, matrix) in placed(doc) {
+        let Some(Bounds { low, high }) = boxes[part] else {
+            continue;
+        };
+        let whole = whole.get_or_insert(Bounds::EMPTY);
+        for corner in 0..8 {
+            let far = |axis: usize| corner & (1 << axis) != 0;
+            let at = |axis: usize| if far(axis) { high[axis] } else { low[axis] };
+            whole.add(apply(&matrix, [at(0), at(1), at(2)]));
+        }
+    }
+    whole.map(|whole: Bounds| whole.size())
+}
+
+/// How many placements are inside one another at most: 1 when none is in another.
+fn depth(doc: &Document) -> usize {
+    let mut depths: Vec<usize> = Vec::with_capacity(doc.instances.len());
+    for instance in &doc.instances {
+        depths.push(1 + instance.parent.map_or(0, |parent| depths[parent]));
+    }
+    depths.into_iter().max().unwrap_or(0)
+}
+
+/// Each tag with its counts, in the order they are first found.
+fn tags(doc: &Document) -> Vec<(&str, Tag)> {
+    let mut tags: Vec<(&str, Tag)> = Vec::new();
+    let mut known: HashMap<&str, usize> = HashMap::new();
+    let placements = doc.instances.iter().map(|instance| (&instance.layer, true));
+    let bodies = doc.parts.iter().flat_map(|part| &part.bodies);
+    let bodies = bodies.map(|body| (&body.layer, false));
+    for (layer, placement) in placements.chain(bodies) {
+        let Some(name) = layer.as_deref() else {
+            continue;
+        };
+        let index = *known.entry(name).or_insert_with(|| {
+            tags.push((name, Tag::default()));
+            tags.len() - 1
+        });
+        let tag = &mut tags[index].1;
+        *if placement {
+            &mut tag.placements
+        } else {
+            &mut tag.bodies
+        } += 1;
+    }
+    tags
+}

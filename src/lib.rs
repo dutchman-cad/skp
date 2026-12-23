@@ -7,7 +7,7 @@
 //!
 //! A file that is seen to be damaged, or could only be read in part, is refused with a clear error,
 //! and so is a file without any faces. Not all damage can be seen. See the README for that, and
-//! for what is not mapped yet.
+//! for what is not mapped yet. [`LeftOut`] counts what a file holds that is not read.
 
 #![cfg_attr(
     not(test),
@@ -19,6 +19,7 @@
     )
 )]
 
+mod left_out;
 mod map;
 mod merge;
 mod packed;
@@ -27,6 +28,8 @@ mod rigid;
 mod tags;
 
 use std::fmt;
+
+pub use left_out::LeftOut;
 
 /// A point or vector in millimeters.
 pub type Point = [f64; 3];
@@ -108,6 +111,8 @@ pub struct Document {
     /// SketchUp 2021 give a face only the number of its tag, and the name is known when an edge
     /// has the same tag. Such a face has no [`Body::layer`], and shows even if its tag is hidden.
     pub unnamed_tags: usize,
+    /// What the file holds that is not read, for the caller to tell the user.
+    pub left_out: LeftOut,
 }
 
 /// Why a file was not read.
@@ -125,9 +130,11 @@ pub enum Error {
     Incomplete { unread: usize },
     /// The file describes more than the caller allows.
     TooComplex { what: &'static str, limit: u64 },
-    /// The file has no body: it is empty, holds only things that are left out, or is damaged in a
-    /// way that hides its contents.
+    /// The file has no body and nothing that is counted as left out: it is empty, or is damaged
+    /// in a way that hides its contents.
     Empty,
+    /// The file has no body, but it holds things that are left out, such as drawn lines.
+    NoFaces(LeftOut),
 }
 
 impl fmt::Display for Error {
@@ -151,6 +158,10 @@ impl fmt::Display for Error {
             Error::Empty => write!(
                 f,
                 "there is nothing to convert: no faces were found in the file"
+            ),
+            Error::NoFaces(left_out) => write!(
+                f,
+                "there is nothing to convert: no faces were found in the model, only {left_out}"
             ),
         }
     }
@@ -212,7 +223,8 @@ pub fn read(bytes: &[u8], limits: &Limits) -> Result<Document, Error> {
     drop(model);
     // OpenSKP can read a damaged file as a model with nothing in it, and says nothing that tells
     // it apart from an empty one.
-    if document.parts.iter().all(|part| part.bodies.is_empty()) {
+    let empty = document.parts.iter().all(|part| part.bodies.is_empty());
+    if empty && document.left_out == LeftOut::default() {
         return Err(Error::Empty);
     }
     // OpenSKP drops a record that runs past the one that holds it, with everything after it
@@ -221,6 +233,10 @@ pub fn read(bytes: &[u8], limits: &Limits) -> Result<Document, Error> {
         return Err(Error::Unreadable(
             "a record in the model runs past the one that holds it".into(),
         ));
+    }
+    // After the check above, so that a damaged file is not described by what is left of it.
+    if empty {
+        return Err(Error::NoFaces(document.left_out));
     }
     Ok(document)
 }

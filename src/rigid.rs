@@ -19,6 +19,7 @@ impl Document {
     pub fn with_rigid_placements(&self, limits: &Limits) -> Result<Document, Error> {
         let mut out = Document {
             unnamed_tags: self.unnamed_tags,
+            left_out: self.left_out,
             ..Document::default()
         };
         let mut parts: HashMap<(usize, [i64; 9]), usize> = HashMap::new();
@@ -229,6 +230,7 @@ mod tests {
             instances,
             root: None,
             unnamed_tags: 0,
+            left_out: Default::default(),
         }
     }
 

@@ -21,6 +21,7 @@
 
 mod map;
 mod merge;
+mod packed;
 mod records;
 mod rigid;
 mod tags;
@@ -116,7 +117,7 @@ pub enum Error {
     Unreadable(String),
     /// The file is larger than the caller allows.
     TooLarge { bytes: u64, limit: u64 },
-    /// The file is packed, and unpacks to more than the caller allows.
+    /// The file is packed, and could unpack to more than the caller allows.
     TooLargeUnpacked { bytes: u64, limit: u64 },
     /// Only part of the file could be read, so opening it would lose geometry. `unread` counts
     /// what is known to be missing: top-level objects that couldn't be read, or else groups that
@@ -138,7 +139,7 @@ impl fmt::Display for Error {
             }
             Error::TooLargeUnpacked { bytes, limit } => write!(
                 f,
-                "the file unpacks to {bytes} bytes, over the {limit}-byte limit"
+                "the file could unpack to {bytes} bytes, over the {limit}-byte limit"
             ),
             Error::Incomplete { unread } => write!(
                 f,
@@ -161,9 +162,10 @@ impl std::error::Error for Error {}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
     pub max_bytes: u64,
-    /// The sizes of everything packed in the file, added up, each entry once. This limits what is
-    /// packed, not what reading takes in memory. Files since SketchUp 2021 are ZIP containers, and
-    /// older files are not packed.
+    /// The most that parsing may unpack: the model and the materials, without pictures and styles,
+    /// which are left out. This limits what is unpacked, not what reading takes in memory. After
+    /// parsing, the model is unpacked once more for a check. Files since SketchUp 2021 are ZIP
+    /// containers, and older files are not packed.
     pub max_unpacked_bytes: u64,
     /// Placed components, counting each one inside every copy of what holds it.
     pub max_instances: usize,
@@ -198,13 +200,10 @@ pub fn read(bytes: &[u8], limits: &Limits) -> Result<Document, Error> {
         });
     }
     let stopped = |_| Error::Unreadable("the reader stopped on this file".into());
-    let unpacked = std::panic::catch_unwind(|| unpacked_bytes(bytes)).map_err(stopped)?;
-    if unpacked > limits.max_unpacked_bytes {
-        return Err(Error::TooLargeUnpacked {
-            bytes: unpacked,
-            limit: limits.max_unpacked_bytes,
-        });
-    }
+    let limit = limits.max_unpacked_bytes;
+    let used =
+        std::panic::catch_unwind(|| packed::used_entries(bytes, limit)).map_err(stopped)??;
+    let bytes = used.as_deref().unwrap_or(bytes);
     let parsed =
         std::panic::catch_unwind(|| openskp::parse_skp(bytes, &openskp::ParseOptions::default()))
             .map_err(stopped)?;
@@ -226,49 +225,14 @@ pub fn read(bytes: &[u8], limits: &Limits) -> Result<Document, Error> {
     Ok(document)
 }
 
-/// The ZIP container of a packed file, found and read as OpenSKP does, with its own ZIP reader.
-fn container(bytes: &[u8]) -> Option<openskp::zip::ZipArchive<'_>> {
-    let start = bytes
-        .windows(4)
-        .take(4096)
-        .position(|window| window == b"PK\x03\x04")?;
-    openskp::zip::ZipArchive::new(bytes.get(start..)?).ok()
-}
-
 /// Whether the records of a packed file's model fill one another exactly. True for a file that
 /// has no such model.
 fn records_fit(bytes: &[u8]) -> bool {
-    let Some(zip) = container(bytes) else {
-        return true;
-    };
-    let model = zip.locate(b"model.dat");
-    let Some(model) = model.and_then(|index| zip.extract(index).ok()) else {
+    let Some(model) = packed::model(bytes) else {
         return true;
     };
     // Past 4 GiB the lengths wrap around, which this does not follow.
     u32::try_from(model.len()).is_err() || records::fit(&model)
-}
-
-/// The sizes the ZIP container states for its entries, added up, or 0 without a container. OpenSKP
-/// never unpacks an entry past its stated size.
-fn unpacked_bytes(bytes: &[u8]) -> u64 {
-    let Some(zip) = container(bytes) else {
-        return 0;
-    };
-    let mut total = 0u64;
-    for index in 0..zip.len() as u32 {
-        let Ok(entry) = zip.stat(index) else {
-            continue;
-        };
-        if entry.is_directory {
-            continue;
-        }
-        // Entries are unpacked by name, so entries that share a name all unpack the same one.
-        let named = zip.locate(&entry.filename);
-        let named = named.and_then(|index| zip.stat(index).ok());
-        total = total.saturating_add(named.unwrap_or(entry).uncomp_size);
-    }
-    total
 }
 
 #[cfg(test)]
@@ -300,7 +264,7 @@ mod tests {
 
     /// A SketchUp header and a ZIP container. Each entry has a name, its packed bytes, and the
     /// size it states. It is stored as is when that is the number of bytes, and deflated if not.
-    fn packed(entries: &[(&str, &[u8], u32)]) -> Vec<u8> {
+    pub(crate) fn packed(entries: &[(&str, &[u8], u32)]) -> Vec<u8> {
         let (mut zip, mut directory) = (Vec::new(), Vec::new());
         let short = |out: &mut Vec<u8>, value: usize| out.extend((value as u16).to_le_bytes());
         let long = |out: &mut Vec<u8>, value: usize| out.extend((value as u32).to_le_bytes());
@@ -349,7 +313,10 @@ mod tests {
 
     #[test]
     fn a_small_file_that_unpacks_past_the_limit_is_refused_before_parsing() {
-        let bytes = packed(&[("model.dat", &[0], 100_000), ("other", &[0], 100_000)]);
+        let bytes = packed(&[
+            ("model.dat", &[0], 100_000),
+            ("meta/meta.dat", &[0], 100_000),
+        ]);
         assert_eq!(
             read(&bytes, &unpacked_to(150_000)),
             Err(Error::TooLargeUnpacked {
@@ -360,14 +327,18 @@ mod tests {
     }
 
     #[test]
-    fn entries_that_share_a_name_count_as_what_is_unpacked_for_it() {
-        // The name finds the second entry, so that one is unpacked twice.
-        let bytes = packed(&[("a", &[0], 10), ("A", &[0], 3000)]);
+    fn pictures_do_not_count_and_materials_count_as_often_as_they_can_be_unpacked() {
+        let bytes = packed(&[
+            ("model.dat", &[0], 100),
+            ("materials/a/material.xml", &[0], 1000),
+            ("materials/b/material.xml", &[0], 10),
+            ("materials/b/b.jpg", &[0], 1_000_000),
+        ]);
         assert_eq!(
-            read(&bytes, &unpacked_to(4096)),
+            read(&bytes, &unpacked_to(2000)),
             Err(Error::TooLargeUnpacked {
-                bytes: 6000,
-                limit: 4096
+                bytes: 100 + 2 * 1000 + 2 * 10,
+                limit: 2000
             })
         );
     }

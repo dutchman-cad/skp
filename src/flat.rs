@@ -43,10 +43,11 @@ const MOST_SPLIT_WORK: usize = 200_000_000;
 /// What keeps a face from being a flat face, and a place to look.
 pub(crate) fn flaw(face: &Face) -> Option<(OpenReason, Point)> {
     let &base = face.outer.first()?;
-    if thin(&face.outer) {
+    let (area, size) = (area_vector(&face.outer), reach(base, &face.outer));
+    if too_thin(area, size, THIN) {
         return Some((OpenReason::ThinFace, base));
     }
-    let (off, worst, size) = measure(face);
+    let (off, worst, size) = measure(face, area, size);
     // Not "over the limit", so that a distance that is no number counts too.
     let flat = off <= limit(size);
     (!flat).then_some((OpenReason::BentFace, worst))
@@ -64,10 +65,10 @@ pub(crate) fn adds_no_flaw<'a>(
     let Some((reason, at)) = flaw else {
         return true;
     };
-    let off = measure(joined).0;
+    let off = off_plane(joined);
     sources.any(|(source, flaw)| {
         let same = flaw == Some((reason, at));
-        same && (reason != OpenReason::BentFace || off <= measure(source).0 * (1.0 + 1e-6))
+        same && (reason != OpenReason::BentFace || off <= off_plane(source) * (1.0 + 1e-6))
     })
 }
 
@@ -77,24 +78,49 @@ pub(crate) fn adds_no_flaw<'a>(
 /// more, beside its size, than `before` was allowed, or by more than SketchUp's tolerance.
 pub(crate) fn copy_flaw(before: &Face, after: &Face) -> Option<(OpenReason, Point)> {
     let &base = after.outer.first()?;
-    if thin_at(&after.outer, CALLER_THIN) {
+    let (area, size) = (area_vector(&after.outer), reach(base, &after.outer));
+    if too_thin(area, size, CALLER_THIN) {
         return Some((OpenReason::ThinFace, base));
     }
-    let (off, worst, size) = measure(after);
-    let (.., was) = measure(before);
-    let grown = limit(was) * (size / was);
-    let flat = off <= limit(size).max(grown.min(OFF_PLANE_MM.1));
+    let (off, worst, size) = measure(after, area, size);
+    // What it was before can only allow it more.
+    let flat = off <= limit(size) || {
+        let was = full_size(before);
+        let grown = limit(was) * (size / was);
+        off <= grown.min(OFF_PLANE_MM.1)
+    };
     (!flat).then_some((OpenReason::BentFace, worst))
 }
 
 /// How far the corners of a face are spread across its plane, the corner to look at, and the size
-/// of the face.
-fn measure(face: &Face) -> (f64, Point, f64) {
+/// of the face, from the area and the size of its outline.
+fn measure(face: &Face, area: Point, size: f64) -> (f64, Point, f64) {
+    let corners = std::iter::once(&face.outer).chain(&face.holes).flatten();
+    let (off, worst) = spread(direction(area), corners);
+    (off, worst, with_holes(face, size))
+}
+
+fn off_plane(face: &Face) -> f64 {
+    measure(face, area_vector(&face.outer), 0.0).0
+}
+
+fn full_size(face: &Face) -> f64 {
     let base = face.outer.first().copied().unwrap_or_default();
-    let loops = || std::iter::once(&face.outer).chain(&face.holes).flatten();
-    let size = loops().map(|&p| length(minus(p, base))).fold(0.0, f64::max);
-    let (off, worst) = spread(normal(&face.outer), loops());
-    (off, worst, size)
+    with_holes(face, reach(base, &face.outer))
+}
+
+/// The size of a face, from that of its outline.
+fn with_holes(face: &Face, size: f64) -> f64 {
+    let base = face.outer.first().copied().unwrap_or_default();
+    let holes = face.holes.iter().map(|hole| reach(base, hole));
+    holes.fold(size, f64::max)
+}
+
+/// The greatest distance from `base` to a corner. The root of the greatest square is the greatest
+/// of the roots, so one is enough.
+fn reach(base: Point, corners: &[Point]) -> f64 {
+    let away = corners.iter().map(|&p| minus(p, base));
+    away.map(|p| dot(p, p)).fold(0.0, f64::max).sqrt()
 }
 
 /// How far the corners of a face of this size may be spread before it is bent.
@@ -105,8 +131,12 @@ fn limit(size: f64) -> f64 {
 
 /// The direction an outline faces, at length one.
 fn normal(outer: &[Point]) -> Point {
-    let area = area_vector(outer);
-    area.map(|value| value / length(area))
+    direction(area_vector(outer))
+}
+
+fn direction(area: Point) -> Point {
+    let size = length(area);
+    area.map(|value| value / size)
 }
 
 /// How far apart the two planes across `normal` are that hold all corners between them, which
@@ -127,36 +157,28 @@ fn spread<'a>(normal: Point, mut corners: impl Iterator<Item = &'a Point>) -> (f
 }
 
 fn thin(outer: &[Point]) -> bool {
-    thin_at(outer, THIN)
+    let base = outer.first();
+    base.is_none_or(|&base| too_thin(area_vector(outer), reach(base, outer), THIN))
 }
 
 /// Whether twice the area of an outline, beside the square of its size, is at most `ratio`.
-fn thin_at(outer: &[Point], ratio: f64) -> bool {
-    let Some(&base) = outer.first() else {
-        return true;
-    };
-    let twice = 2.0 * length(area_vector(outer));
-    let size = outer
-        .iter()
-        .map(|&p| length(minus(p, base)))
-        .fold(0.0, f64::max);
+fn too_thin(area: Point, size: f64, ratio: f64) -> bool {
+    let twice = 2.0 * length(area);
     !(twice.is_finite() && twice > size * size * ratio)
 }
 
 /// Counts the faces of one part that are too thin for a plane, and leaves out those that a shell
 /// closes without. The others stay.
 pub(crate) fn drop_thin(faces: Vec<Bounded>, budget: &mut Budget) -> Vec<Bounded> {
-    let flaws: Vec<_> = faces
-        .iter()
-        .map(|bounded| bounded.flaw().map(|(reason, _)| reason))
-        .collect();
-    let thin = Some(OpenReason::ThinFace);
-    let count = flaws.iter().filter(|&&flaw| flaw == thin).count();
-    budget.thin_faces += count;
-    match count {
-        0 => faces,
-        _ => without_thin(faces, &flaws),
+    let reason = |bounded: &Bounded| bounded.flaw().map(|(reason, _)| reason);
+    let thin = |bounded: &&Bounded| reason(bounded) == Some(OpenReason::ThinFace);
+    let count = faces.iter().filter(thin).count();
+    if count == 0 {
+        return faces;
     }
+    budget.thin_faces += count;
+    let flaws: Vec<_> = faces.iter().map(reason).collect();
+    without_thin(faces, &flaws)
 }
 
 /// Counts the bent faces of one part, and splits them into triangles where that is certain. The
@@ -166,11 +188,8 @@ pub(crate) fn split_bent(
     limits: (f64, f64),
     budget: &mut Budget,
 ) -> Vec<Bounded> {
-    let bent: Vec<bool> = faces
-        .iter()
-        .map(|bounded| matches!(bounded.flaw(), Some((OpenReason::BentFace, _))))
-        .collect();
-    let count = bent.iter().filter(|&&bent| bent).count();
+    let bent = |bounded: &Bounded| matches!(bounded.flaw(), Some((OpenReason::BentFace, _)));
+    let count = faces.iter().filter(|bounded| bent(bounded)).count();
     if count == 0 {
         return faces;
     }
@@ -181,9 +200,9 @@ pub(crate) fn split_bent(
         .map(|side| segment(place(side.from.1), place(side.to.1)))
         .collect();
     let mut out = Vec::with_capacity(faces.len());
-    for (face, bent) in faces.into_iter().zip(bent) {
+    for face in faces {
         let work = &mut budget.split_work;
-        let triangles = bent
+        let triangles = bent(&face)
             .then(|| split(&face, &mut joined, &mut next_edge, work, limits))
             .flatten();
         match triangles {
@@ -980,6 +999,102 @@ mod tests {
         // Bent at another corner, and bent further.
         assert!(!adds_no(&square(1, 0.01, 0.0)));
         assert!(!adds_no(&square(2, 0.02, 0.0)));
+    }
+
+    /// The size of a face, how far it is off its plane, and where, all of it worked out anew.
+    fn measured(face: &Face) -> (f64, Point, f64) {
+        let base = face.outer[0];
+        let loops = || std::iter::once(&face.outer).chain(&face.holes).flatten();
+        let size = loops().map(|&p| length(minus(p, base))).fold(0.0, f64::max);
+        let area = area_vector(&face.outer);
+        let normal = area.map(|value| value / length(area));
+        let (off, worst) = spread(normal, loops());
+        (off, worst, size)
+    }
+
+    fn thin_at(outer: &[Point], ratio: f64) -> bool {
+        let twice = 2.0 * length(area_vector(outer));
+        let away = outer.iter().map(|&p| length(minus(p, outer[0])));
+        let size = away.fold(0.0, f64::max);
+        !(twice.is_finite() && twice > size * size * ratio)
+    }
+
+    fn long_flaw(face: &Face) -> Option<(OpenReason, Point)> {
+        if thin_at(&face.outer, THIN) {
+            return Some((OpenReason::ThinFace, face.outer[0]));
+        }
+        let (off, worst, size) = measured(face);
+        (off > limit(size) || off.is_nan()).then_some((OpenReason::BentFace, worst))
+    }
+
+    fn long_copy_flaw(before: &Face, after: &Face) -> Option<(OpenReason, Point)> {
+        if thin_at(&after.outer, CALLER_THIN) {
+            return Some((OpenReason::ThinFace, after.outer[0]));
+        }
+        let (off, worst, size) = measured(after);
+        let (.., was) = measured(before);
+        let grown = limit(was) * (size / was);
+        let most = limit(size).max(grown.min(OFF_PLANE_MM.1));
+        (off > most || off.is_nan()).then_some((OpenReason::BentFace, worst))
+    }
+
+    #[test]
+    fn flaws_are_the_same_as_when_every_value_is_worked_out_anew() {
+        let mut state = 3_u64;
+        let mut of = |choices: &[f64]| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            choices[(state >> 33) as usize % choices.len()]
+        };
+        // By none, thin, and bent, for faces and for copies.
+        let mut seen = [[0; 3]; 2];
+        for _ in 0..50_000 {
+            let size = of(&[0.01, 1.0, 900.0, 1100.0, 25_000.0, 26_000.0, 1e9, 1e200]);
+            // About as narrow as is thin, for a face and for a copy.
+            let narrow = [0.99e-11, 1.01e-11, 0.99e-12, 1.01e-12, 0.3, 1.0, 1.0, 1.0];
+            let height = size * of(&narrow);
+            // About as far off as is bent.
+            let least = [0.0, 0.0, 0.00099, 0.00101, 0.0253, 0.0255];
+            let off = of(&least).max(size * of(&[0.0, 0.0, 0.99e-6, 1.01e-6]));
+            let mut outer = vec![
+                [0.1, 0.7, 0.0],
+                [size, 0.0, 0.0],
+                [size, height, off],
+                [size * of(&[0.0, 0.5]), height, 0.0],
+            ];
+            outer.truncate(of(&[3.0, 4.0, 4.0]) as usize);
+            let inside = [[0.2, 0.2], [0.2, 0.4], [0.4, 0.4]];
+            let hole = inside.map(|[x, y]| [x * size * 3.0, y * height, off]);
+            let face = Face {
+                outer,
+                holes: if of(&[0.0, 1.0]) > 0.0 {
+                    vec![hole.to_vec()]
+                } else {
+                    Vec::new()
+                },
+                color: None,
+            };
+            let kind = |flaw: Option<(OpenReason, Point)>| match flaw {
+                None => 0,
+                Some((OpenReason::ThinFace, _)) => 1,
+                Some(_) => 2,
+            };
+            let found = flaw(&face);
+            assert_eq!(found, long_flaw(&face), "{face:?}");
+            seen[0][kind(found)] += 1;
+            let alike = of(&[0.001, 0.5, 1.0, 1.99, 25.4, 1000.0]);
+            let scale = [alike, alike * of(&[1.0, 1.0, 3.0, 1e-11]), alike];
+            let mut copy = face.clone();
+            let Face { outer, holes, .. } = &mut copy;
+            for point in outer.iter_mut().chain(holes.iter_mut().flatten()) {
+                *point = [0, 1, 2].map(|i| point[i] * scale[i]);
+            }
+            let found = copy_flaw(&face, &copy);
+            assert_eq!(found, long_copy_flaw(&face, &copy), "{face:?} {scale:?}");
+            seen[1][kind(found)] += 1;
+        }
+        assert!(seen.iter().flatten().all(|&count| count > 1000), "{seen:?}");
     }
 
     #[test]

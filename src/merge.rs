@@ -22,17 +22,52 @@ const TILT: f64 = 1e-8;
 /// neighbors can't take forever. It is then left as it is.
 const MOST_TRIES: u8 = 8;
 
-/// Joins what can be joined, each result in the place of its first face. Faces with different
-/// paint, tags, or visibility stay apart. When the joined loops would touch themselves or each
-/// other where the faces didn't, within `limit`, the faces are left as they were.
+/// Joins what can be joined, as [`find_joins`] sees it.
 pub(crate) fn coplanar(
     faces: Vec<Bounded>,
     closed: bool,
     limit: f64,
     left: &Cell<usize>,
 ) -> Vec<Bounded> {
+    find_joins(&faces, closed, limit, left).made(faces)
+}
+
+/// Joined faces, each by the place of its first face, and the places of the others, which go.
+#[derive(Default)]
+pub(crate) struct Joins {
+    joined: HashMap<usize, Bounded>,
+    gone: HashSet<usize>,
+}
+
+impl Joins {
+    /// The faces there are once these joins are made in `faces`.
+    pub(crate) fn seen<'a>(
+        &'a self,
+        faces: &'a [Bounded],
+    ) -> impl Iterator<Item = &'a Bounded> + Clone {
+        let kept = faces.iter().enumerate();
+        let kept = kept.filter(move |(index, _)| !self.gone.contains(index));
+        kept.map(move |(index, face)| self.joined.get(&index).unwrap_or(face))
+    }
+
+    /// Makes these joins in `faces`.
+    pub(crate) fn made(mut self, faces: Vec<Bounded>) -> Vec<Bounded> {
+        if self.joined.is_empty() {
+            return faces;
+        }
+        let kept = faces.into_iter().enumerate();
+        let kept = kept.filter(|(index, _)| !self.gone.contains(index));
+        kept.map(|(index, face)| self.joined.remove(&index).unwrap_or(face))
+            .collect()
+    }
+}
+
+/// What can be joined, each result in the place of its first face. Faces with different paint, tags,
+/// or visibility stay apart. When the joined loops would touch themselves or each other where the
+/// faces didn't, within `limit`, the faces are left as they were.
+pub(crate) fn find_joins(faces: &[Bounded], closed: bool, limit: f64, left: &Cell<usize>) -> Joins {
     if faces.len() < 2 {
-        return faces;
+        return Joins::default();
     }
     let areas: Vec<Point> = faces.iter().map(|f| area_vector(&f.face.outer)).collect();
     let mut uses: HashMap<EntityId, Vec<usize>> = HashMap::new();
@@ -50,21 +85,17 @@ pub(crate) fn coplanar(
     let mut joined: HashMap<usize, Bounded> = HashMap::new();
     let mut gone: HashSet<usize> = HashSet::new();
     for seed in order {
-        let Some(region) = region(seed, &faces, &areas, &uses, closed, &mut tries, &mut taken)
+        let Some(region) = region(seed, faces, &areas, &uses, closed, &mut tries, &mut taken)
         else {
             continue;
         };
         let first = region.iter().copied().min();
-        if let Some((first, face)) = first.zip(join(&region, &faces, &areas, &uses, (limit, left)))
-        {
+        if let Some((first, face)) = first.zip(join(&region, faces, &areas, &uses, (limit, left))) {
             joined.insert(first, face);
             gone.extend(region.into_iter().filter(|&index| index != first));
         }
     }
-    let kept = faces.into_iter().enumerate();
-    let kept = kept.filter(|(index, _)| !gone.contains(index));
-    kept.map(|(index, face)| joined.remove(&index).unwrap_or(face))
-        .collect()
+    Joins { joined, gone }
 }
 
 /// The faces around `seed` that lie in its plane, or nothing when it is alone.
@@ -184,14 +215,21 @@ fn join(
         }
     }
     let look = faces.get(*region.first()?)?;
-    let joined = look.outlined(outer?, holes);
+    let mut joined = look.outlined(outer?, holes);
     // Joining must not make a face without a plane out of faces that each have one, nor one that a
     // kernel would refuse for the join, such as where two openings come to touch.
     let sources = region.iter().filter_map(|&index| faces.get(index));
     let flawed = sources.clone().map(|source| (&source.face, source.flaw()));
     let flat = flat::adds_no_flaw((&joined.face, joined.flaw()), flawed);
     let sources = sources.map(|source| &source.face);
-    (flat && loops::adds_no_touch(&joined.face, sources, limit, left)).then_some(joined)
+    if !flat {
+        return None;
+    }
+    let before = left.get();
+    let check = loops::adds_no_touch(&joined.face, sources, limit, left)?;
+    let sound = check == loops::Check::Valid;
+    joined.sound = sound.then(|| before - left.get());
+    Some(joined)
 }
 
 pub(crate) fn points(sides: &[Side]) -> Vec<Point> {
@@ -245,6 +283,7 @@ mod tests {
                 back: *back,
                 flipped: false,
                 known: Default::default(),
+                sound: None,
             };
             let holes = loops[1..].iter().map(|hole| walk(hole)).collect();
             out.push(look.outlined(walk(loops[0]), holes));

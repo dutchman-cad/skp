@@ -101,6 +101,10 @@ pub(crate) struct Budget {
     /// Faces too thin for a plane, and faces bent out of theirs. Counted, not limited.
     pub(crate) thin_faces: usize,
     pub(crate) bent_faces: usize,
+    /// How many faces the bodies made so far have, and those of them known to be sound, as
+    /// [`crate::loops::count`] takes them.
+    pub(crate) made: usize,
+    pub(crate) sound: Vec<(usize, usize)>,
 }
 
 impl Budget {
@@ -115,6 +119,8 @@ impl Budget {
             compare_left: Cell::new(MOST_COMPARED),
             thin_faces: 0,
             bent_faces: 0,
+            made: 0,
+            sound: Vec::new(),
         }
     }
 

@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use openskp::EntityId;
 
 use crate::map::{area_vector, cross, dot, length, minus, Bounded, Side};
+use crate::small;
 use crate::{Body, Face, Instance, OpenReason, Part, Point};
 
 /// Corners nearer than this, in millimeters as placed, count as one place.
@@ -376,11 +377,14 @@ fn split(face: &Bounded, limit: f64, left: &Cell<usize>) -> Option<Vec<Bounded>>
 }
 
 /// The first edge in `stuck` that these faces have, as a reason they can't be part of a solid.
-pub(crate) fn short_edge(
-    faces: &[Bounded],
+pub(crate) fn short_edge<'a>(
+    faces: impl Iterator<Item = &'a Bounded>,
     stuck: &HashSet<EntityId>,
 ) -> Option<(OpenReason, Point)> {
-    let mut sides = faces.iter().flat_map(|face| &face.edges);
+    if stuck.is_empty() {
+        return None;
+    }
+    let mut sides = faces.flat_map(|face| &face.edges);
     let side = sides.find(|side| stuck.contains(&side.edge))?;
     Some((OpenReason::ShortEdge, halfway(side.from.1, side.to.1)))
 }
@@ -402,7 +406,7 @@ pub(crate) fn rescaled(body: &mut Body) -> (Vec<Option<(OpenReason, Point)>>, bo
         .any(|around| {
             let next = around.iter().cycle().skip(1);
             let mut sides = around.iter().zip(next);
-            sides.any(|(&a, &b)| bits(a) != bits(b) && length(minus(a, b)) < SHORT)
+            sides.any(|(&a, &b)| length(minus(a, b)) < SHORT && bits(a) != bits(b))
         });
     if !short_side {
         return (vec![None; 1 + body.cavities.len()], false);
@@ -465,12 +469,26 @@ pub(crate) fn rescaled(body: &mut Body) -> (Vec<Option<(OpenReason, Point)>>, bo
 }
 
 /// How many faces are invalid, and how many could not be checked, each part counted once. A part
-/// without a limit of its own in `limits` has [`SHORT`].
-pub(crate) fn count(parts: &[Part], limits: &[f64], left: &Cell<usize>) -> (usize, usize) {
+/// without a limit of its own in `limits` has [`SHORT`]. `sound` has the faces, by their place among
+/// all of them, that were found valid at the same limit when they were made, each with what that
+/// took. The same check would find the same, so they only spend it again.
+pub(crate) fn count(
+    parts: &[Part],
+    limits: &[f64],
+    sound: &[(usize, usize)],
+    left: &Cell<usize>,
+) -> (usize, usize) {
     let (mut invalid, mut unchecked) = (0, 0);
+    let mut sound = sound.iter().peekable();
+    let mut place = 0;
     for (index, part) in parts.iter().enumerate() {
         let limit = limits.get(index).copied().unwrap_or(SHORT);
         for face in part.bodies.iter().flat_map(Body::all_faces) {
+            let known = sound.next_if(|&&(at, _)| at == place);
+            place += 1;
+            if known.is_some_and(|&(_, spent)| spend_again(left, spent)) {
+                continue;
+            }
             match judge(face, limit, left) {
                 Check::Valid => {}
                 Check::Invalid => invalid += 1,
@@ -496,6 +514,22 @@ pub(crate) fn judge(face: &Face, limit: f64, left: &Cell<usize>) -> Check {
     }
 }
 
+/// [`judge`], and whether the face is valid and has an area at this limit.
+pub(crate) fn judge_area(face: &Face, limit: f64, left: &Cell<usize>) -> (Check, bool) {
+    if told(face, (limit, left)) {
+        return (Check::Valid, true);
+    }
+    let check = judge(face, limit, left);
+    (check, check == Check::Valid && spans(face, limit))
+}
+
+/// Whether a small face is valid and has an area, and is told so at once. It spends what the full
+/// check would. With less than that left, the full check has to say what happens.
+fn told(face: &Face, (limit, left): (f64, &Cell<usize>)) -> bool {
+    face.holes.is_empty()
+        && small::sound(&face.outer, limit).is_some_and(|spent| spend_again(left, spent))
+}
+
 /// Whether a kernel can take the loops of a face. A face without area is not judged here.
 pub(crate) fn check(face: &Face, limit: f64, left: &Cell<usize>) -> Check {
     check_face(face, (limit, left), &mut |_| true)
@@ -508,6 +542,9 @@ fn check_face(
     bounds: (f64, &Cell<usize>),
     found: &mut dyn FnMut(Point) -> bool,
 ) -> Check {
+    if told(face, bounds) {
+        return Check::Valid;
+    }
     if face.holes.is_empty() {
         return check_loops(&[&face.outer], 1, bounds, found).0;
     }
@@ -528,17 +565,26 @@ fn spend(left: &Cell<usize>, steps: usize) -> bool {
     rest.is_some()
 }
 
-/// Whether `joined` touches itself only where one of the faces it is made of already did. It is
-/// taken to when there is too much to compare, or to keep track of, and is then counted as invalid
-/// or unchecked later.
+/// Takes `steps` from what is left when there is that much, for work whose outcome is known because
+/// the same was done before. Otherwise takes nothing, and the work has to be done.
+pub(crate) fn spend_again(left: &Cell<usize>, steps: usize) -> bool {
+    let rest = left.get().checked_sub(steps);
+    left.set(rest.unwrap_or(left.get()));
+    rest.is_some()
+}
+
+/// Whether `joined` touches itself only where one of the faces it is made of already did, and then
+/// what [`check`] says of it. It is taken to when there is too much to compare, or to keep track
+/// of, and is then counted as invalid or unchecked later.
 pub(crate) fn adds_no_touch<'a>(
     joined: &Face,
     sources: impl Iterator<Item = &'a Face>,
     limit: f64,
     left: &Cell<usize>,
-) -> bool {
-    if check(joined, limit, left) != Check::Invalid {
-        return true;
+) -> Option<Check> {
+    let first = check(joined, limit, left);
+    if first != Check::Invalid {
+        return Some(first);
     }
     let mut known: Vec<Point> = Vec::new();
     for face in sources {
@@ -547,7 +593,7 @@ pub(crate) fn adds_no_touch<'a>(
             known.len() >= MOST_PLACES
         });
         if known.len() >= MOST_PLACES {
-            return true;
+            return Some(first);
         }
     }
     let x = |&[x, ..]: &Point| x;
@@ -568,7 +614,7 @@ pub(crate) fn adds_no_touch<'a>(
         }
         true
     };
-    check_face(joined, (limit, left), &mut new) != Check::Invalid
+    (check_face(joined, (limit, left), &mut new) != Check::Invalid).then_some(first)
 }
 
 /// One side of a loop, with its box as seen in the plane of the face.
@@ -776,38 +822,39 @@ fn probe(loops: &[&[Point]], ring: usize) -> Option<Point> {
 /// side, or what to answer when they span no plane.
 fn seen_along(loops: &[&[Point]], limit: f64) -> Result<(Point, [Point; 2]), Check> {
     let points = || loops.iter().flat_map(|around| around.iter().copied());
-    let longest = |a: &Point, b: &Point| length(*a).total_cmp(&length(*b));
     let base = points().next().ok_or(Check::Valid)?;
-    let along = points().map(|p| minus(p, base)).max_by(longest);
-    let along = along.ok_or(Check::Valid)?;
-    let normal = points()
-        .map(|p| cross(along, minus(p, base)))
-        .max_by(longest)
-        .ok_or(Check::Valid)?;
-    if !length(normal).is_finite() {
+    let along = longest(points().map(|p| minus(p, base)));
+    let (reach, along) = along.ok_or(Check::Valid)?;
+    let normal = longest(points().map(|p| cross(along, minus(p, base))));
+    let (area, normal) = normal.ok_or(Check::Valid)?;
+    if !area.is_finite() {
         return Err(Check::Unchecked);
     }
-    if length(normal) <= limit * length(along) {
+    if area <= limit * reach {
         return Err(Check::Valid);
     }
-    let unit = |v: Point| {
-        let size = length(v);
-        v.map(|value| value / size)
-    };
-    let normal = unit(normal);
+    let unit = |v: Point, size: f64| v.map(|value| value / size);
+    let normal = unit(normal, area);
     let sides = loops.iter().flat_map(|around| {
         let next = around.iter().cycle().skip(1);
         around.iter().zip(next).map(|(&a, &b)| minus(b, a))
     });
-    let side = sides.max_by(longest).unwrap_or(along);
+    let (long, side) = longest(sides).unwrap_or((reach, along));
     let off = dot(side, normal);
     let level = minus(side, normal.map(|value| value * off));
-    let first = if length(level) > length(side) / 2.0 {
-        unit(level)
+    let size = length(level);
+    let first = if size > long / 2.0 {
+        unit(level, size)
     } else {
-        unit(along)
+        unit(along, reach)
     };
     Ok((base, [first, cross(normal, first)]))
+}
+
+/// The longest of these with its length, the last one when several are.
+fn longest(all: impl Iterator<Item = Point>) -> Option<(f64, Point)> {
+    all.map(|v| (length(v), v))
+        .max_by(|(a, _), (b, _)| a.total_cmp(b))
 }
 
 /// How many pairs of sides overlap, as seen along `axis`.
@@ -893,6 +940,16 @@ fn inside([x, y]: [f64; 2], around: &[[f64; 2]]) -> bool {
     crossed.count() % 2 == 1
 }
 
+/// For an outline without holes, whether the full check finds it valid, whether it has an area, and
+/// what the check takes.
+#[cfg(test)]
+pub(crate) fn full_check(outer: &[Point], limit: f64) -> (bool, bool, usize) {
+    let left = Cell::new(MOST_COMPARED);
+    let (check, _) = check_loops(&[outer], 1, (limit, &left), &mut |_| true);
+    let area = seen_along(&[outer], limit).is_ok();
+    (check == Check::Valid, area, MOST_COMPARED - left.get())
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
@@ -912,7 +969,7 @@ mod tests {
             bodies,
         };
         let left = Cell::new(MOST_COMPARED);
-        let (invalid, unchecked) = count(std::slice::from_ref(&part), &[], &left);
+        let (invalid, unchecked) = count(std::slice::from_ref(&part), &[], &[], &left);
         assert_eq!(unchecked, 0);
         (part.bodies, invalid)
     }
@@ -1128,16 +1185,19 @@ mod tests {
         let mut joined = old.clone();
         joined.outer.push([0.0, 9.0, 0.0]);
         let left = Cell::new(MOST_COMPARED);
-        assert!(adds_no_touch(&joined, std::iter::once(&old), SHORT, &left));
+        let made = |old: &Face, joined: &Face, left: &Cell<usize>| {
+            adds_no_touch(joined, std::iter::once(old), SHORT, left)
+        };
+        assert_eq!(made(&old, &joined, &left), Some(Check::Invalid));
         assert_eq!(judge(&joined, SHORT, &left), Check::Unchecked);
         // With one touch in the source, the new one is seen.
         let few = stuttering(1);
         let mut joined = few.clone();
         joined.outer.push([0.0, 9.0, 0.0]);
-        assert!(!adds_no_touch(&joined, std::iter::once(&few), SHORT, &left));
+        assert_eq!(made(&few, &joined, &left), None);
         // With nothing left to compare, the join is made.
         let none = Cell::new(0);
-        assert!(adds_no_touch(&joined, std::iter::once(&few), SHORT, &none));
+        assert_eq!(made(&few, &joined, &none), Some(Check::Unchecked));
         assert_eq!(judge(&joined, SHORT, &none), Check::Unchecked);
     }
 
@@ -1234,6 +1294,23 @@ mod tests {
             }
         }
         assert!(answers.iter().all(|&count| count > 1000), "{answers:?}");
+    }
+
+    #[test]
+    fn a_face_told_at_once_takes_no_less_when_little_is_left() {
+        let outer = flat(&[[0.0, 0.0], [9.0, 0.0], [9.0, 9.0], [0.0, 9.0]]);
+        let face = Face {
+            outer,
+            holes: Vec::new(),
+            color: None,
+        };
+        for most in 0..12 {
+            let (short, full) = (Cell::new(most), Cell::new(most));
+            let check = check(&face, SHORT, &short);
+            let bounds = (SHORT, &full);
+            let (wanted, _) = check_loops(&[&face.outer], 1, bounds, &mut |_| true);
+            assert_eq!((check, short.get()), (wanted, full.get()), "{most}");
+        }
     }
 
     #[test]

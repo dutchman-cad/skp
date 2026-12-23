@@ -61,6 +61,8 @@ pub struct Body {
     /// Neighboring faces in one plane are joined when they look the same.
     pub faces: Vec<Face>,
     /// Sealed hollows inside a closed body, each a closed shell whose faces look into the hollow.
+    /// Where a face without a plane keeps such a body from being closed, each hollow is a body of
+    /// its own instead.
     pub cavities: Vec<Vec<Face>>,
     /// The round surfaces among the faces, which stay as they are. Empty unless asked for with
     /// [`Options::cylinders`].
@@ -129,12 +131,14 @@ pub struct Document {
     /// has the same tag. Such a face has no [`Body::layer`], and shows even if its tag is hidden.
     pub unnamed_tags: usize,
     /// Faces too thin to have a plane, counted once per part. One is left out where the shell is
-    /// closed without it, as its outline runs back over itself. Any other stays, and its body is
-    /// not closed.
+    /// closed without it, as its outline runs back over itself. Another may be joined into a
+    /// neighbor in its plane, and then its body can be closed. A face that stays without a plane
+    /// keeps its body from being closed.
     pub thin_faces: usize,
-    /// Faces with corners off their plane by more than 0.001 mm, or a millionth of the face's size
-    /// if that is more, and at most 0.0254 mm; counted once per part. Each is split into triangles
-    /// on its own corners. Where that is not certain it stays, and its body is not closed.
+    /// Faces with corners spread across their plane by more than 0.001 mm, or a millionth of the
+    /// face's size if that is more, and at most 0.0254 mm; counted once per part. One spread by
+    /// no more than 0.254 mm is split into triangles on its own corners. Where it is spread
+    /// further, or how to split it is not certain, it stays, and its body is not closed.
     pub bent_faces: usize,
     /// What the file holds that is not read, for the caller to tell the user.
     pub left_out: LeftOut,

@@ -36,13 +36,16 @@ definition. Files since SketchUp 2021 name the unit they show lengths in. Every 
 in millimeters all the same. The descriptions of components are left out, as OpenSKP does not read
 them, and so is the unit of older files.
 
-Every face of a closed body is flat. A face with corners off its plane by more than 0.001 mm, or
-a millionth of its size if that is more, and at most 0.0254 mm (SketchUp's own tolerance), is split
-into triangles on its own corners, when its loops don't touch or cross, seen along its normal, and
-no new edge would double one. A face too thin to have a plane is left out when its outline runs back
-over itself, between corners in exactly one place, and the shell is closed without it. In every
-other case the face stays and its body is not closed. No corner is moved. A scaled copy from
-`Document::with_rigid_placements` is checked again, but not split. `Document::thin_faces` and
+Every face of a closed body has a plane. A face whose corners are spread across its plane by more
+than 0.001 mm, or a millionth of its size if that is more, and at most 0.0254 mm (SketchUp's own
+tolerance), is bent. A bent face spread by no more than 0.254 mm (ten times that tolerance) is split
+into triangles on its own corners, when its loops don't touch or cross, seen along its normal, its
+holes are inside its outline and apart, and no new edge would double one. A face bent further stays
+as it is. A face too thin to have a plane is left out when its outline runs back over itself,
+between corners in exactly one place, and the shell is closed without it; one in the plane of a
+neighbor may also be joined into it. In every other case the face stays and its body is not closed,
+and the cavities of such a body are bodies of their own. No corner is moved. A scaled copy from
+`Document::with_rigid_placements` is checked and split in the same way. `Document::thin_faces` and
 `Document::bent_faces` count both kinds, once per part.
 
 Neighboring faces that lie in one plane and look the same come as one face.

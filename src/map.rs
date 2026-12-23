@@ -272,7 +272,8 @@ fn part(
     let faces = faces
         .map(|face| Bounded::new(definition, face, look))
         .collect::<Result<Vec<_>, _>>()?;
-    let faces = flat::mend(faces, budget);
+    let faces = flat::drop_thin(faces, budget);
+    let faces = flat::split_bent(faces, budget);
     Ok(Part {
         name: name.to_owned(),
         guid: info::guid(&definition.guid),
@@ -281,6 +282,7 @@ fn part(
 }
 
 /// A face with the edges of its loops, each with the direction it is walked in.
+#[derive(Clone)]
 pub(crate) struct Bounded {
     pub(crate) face: Face,
     pub(crate) edges: Vec<Side>,
@@ -288,6 +290,8 @@ pub(crate) struct Bounded {
     pub(crate) hidden: bool,
     pub(crate) front: Option<Paint>,
     pub(crate) back: Option<Paint>,
+    /// It runs the other way around than in the file.
+    pub(crate) flipped: bool,
 }
 
 /// One edge as a face walks it.
@@ -333,6 +337,7 @@ impl Bounded {
             hidden,
             front,
             back,
+            flipped: false,
         })
     }
 
@@ -351,6 +356,7 @@ impl Bounded {
         self.face.holes.iter_mut().for_each(|hole| hole.reverse());
         reverse(&mut self.edges);
         std::mem::swap(&mut self.front, &mut self.back);
+        self.flipped = !self.flipped;
     }
 
     /// Whether nothing one can see tells the two faces apart.
@@ -517,10 +523,7 @@ fn bodies(
         if let Some(holder) = *holder {
             let mut faces = std::mem::take(&mut shell.faces);
             faces.iter_mut().for_each(Bounded::flip);
-            cavities
-                .entry(holder)
-                .or_default()
-                .push(coplanar(faces, true));
+            cavities.entry(holder).or_default().push(faces);
         }
     }
     let mut out = Vec::new();
@@ -528,52 +531,111 @@ fn bodies(
         if holder.is_some() {
             continue;
         }
-        let tag = shell.faces.first().and_then(|bounded| bounded.tag);
-        let shared = shell.faces.iter().all(|bounded| bounded.tag == tag);
-        let layer = budget.keep(tags.name(tag.filter(|_| shared)))?;
-        let hidden = shell.faces.iter().all(|bounded| bounded.hidden);
-        // A face without a plane keeps the body from being solid, and its backs then show.
-        let flawed = shell.faces.iter().any(|b| flat::flaw(&b.face).is_some());
-        let mut faces = coplanar(shell.faces, shell.closed.is_ok() && !flawed);
         let hollows = cavities.remove(&index).unwrap_or_default();
-        // Looked for in the final faces, as joining can take a thin one in.
-        let all = faces.iter().chain(hollows.iter().flatten());
-        let flaws = all.filter_map(|b| flat::flaw(&b.face));
-        let flaw = flaws.min_by_key(|&(reason, _)| reason);
-        let open = shell
-            .closed
-            .err()
-            .or_else(|| flaw.map(|(reason, at)| Open::whole(reason, at)));
-        let closed = open.is_none();
-        // Found on the final faces, while they still know their edges.
-        let cylinders = budget.cylinder_work.as_mut().map_or_else(Vec::new, |work| {
-            cylinders::find(definition, &faces, &hollows, closed, work)
-        });
-        let paint = |faces: Vec<Bounded>, closed| -> Vec<Face> {
-            let faces = faces.into_iter();
-            faces.map(|bounded| bounded.painted(closed)).collect()
-        };
-        // An open body has no cavities: their faces are faces like the others, in the same order.
-        let hollows = if closed {
-            hollows
-        } else {
-            faces.extend(hollows.into_iter().flatten());
-            Vec::new()
-        };
-        out.push(Body {
-            layer,
-            hidden,
-            faces: paint(faces, closed),
-            cavities: hollows
-                .into_iter()
-                .map(|hollow| paint(hollow, true))
-                .collect(),
-            cylinders,
-            closed,
-            open,
-        });
+        finish(definition, shell, hollows, tags, budget, &mut out)?;
     }
     Ok(out)
+}
+
+/// Adds a shell with its cavities as one body. When a face without a plane keeps it from being
+/// solid, each cavity is a body of its own, closed if its own faces are sound.
+fn finish(
+    definition: &Definition,
+    shell: Shell,
+    hollows: Vec<Vec<Bounded>>,
+    tags: &Tags,
+    budget: &mut Budget,
+    out: &mut Vec<Body>,
+) -> Result<(), Error> {
+    let open = shell.closed.err();
+    // Joining is for good, and goes by whether the body is closed. So the faces are kept as they
+    // were while one of them has no plane.
+    let mut all = std::iter::once(&shell.faces).chain(&hollows).flatten();
+    let flawed = all.any(|bounded| flat::flaw(&bounded.face).is_some());
+    let kept = flawed.then(|| (shell.faces.clone(), hollows.clone()));
+    let faces = coplanar(shell.faces, open.is_none());
+    let hollows: Vec<_> = hollows
+        .into_iter()
+        .map(|hollow| coplanar(hollow, true))
+        .collect();
+    // Looked for in the joined faces, as joining can take a thin one in.
+    let flaws: Vec<_> = std::iter::once(&faces)
+        .chain(&hollows)
+        .map(|faces| worst(faces))
+        .collect();
+    if flaws.iter().all(Option::is_none) {
+        out.push(body(definition, faces, hollows, open, tags, budget)?);
+        return Ok(());
+    }
+    let (faces, hollows) = kept.unwrap_or((faces, hollows));
+    let own = flaws.first().copied().flatten();
+    let flaw = own.or_else(|| flaws.iter().flatten().copied().min_by_key(|flaw| flaw.0));
+    let whole = |(reason, at)| Open::whole(reason, at);
+    let open = open.or_else(|| flaw.map(whole));
+    let faces = coplanar(as_in_file(faces), false);
+    out.push(body(definition, faces, Vec::new(), open, tags, budget)?);
+    for (mut hollow, flaw) in hollows.into_iter().zip(flaws.into_iter().skip(1)) {
+        let faces = match flaw {
+            // As a solid of its own, it looks the other way.
+            None => {
+                hollow.iter_mut().for_each(Bounded::flip);
+                coplanar(hollow, true)
+            }
+            Some(_) => coplanar(as_in_file(hollow), false),
+        };
+        let open = flaw.map(whole);
+        out.push(body(definition, faces, Vec::new(), open, tags, budget)?);
+    }
+    Ok(())
+}
+
+/// The first reason among these faces that they have no plane.
+fn worst(faces: &[Bounded]) -> Option<(OpenReason, Point)> {
+    let flaws = faces.iter().filter_map(|bounded| flat::flaw(&bounded.face));
+    flaws.min_by_key(|&(reason, _)| reason)
+}
+
+/// The faces running as the file has them, so that front and back are what they were.
+fn as_in_file(mut faces: Vec<Bounded>) -> Vec<Bounded> {
+    for face in faces.iter_mut().filter(|face| face.flipped) {
+        face.flip();
+    }
+    faces
+}
+
+fn body(
+    definition: &Definition,
+    faces: Vec<Bounded>,
+    hollows: Vec<Vec<Bounded>>,
+    open: Option<Open>,
+    tags: &Tags,
+    budget: &mut Budget,
+) -> Result<Body, Error> {
+    let closed = open.is_none();
+    let tag = faces.first().and_then(|bounded| bounded.tag);
+    let shared = faces.iter().all(|bounded| bounded.tag == tag);
+    let layer = budget.keep(tags.name(tag.filter(|_| shared)))?;
+    let hidden = faces.iter().all(|bounded| bounded.hidden);
+    // Found on the final faces, while they still know their edges.
+    let cylinders = budget.cylinder_work.as_mut().map_or_else(Vec::new, |work| {
+        cylinders::find(definition, &faces, &hollows, closed, work)
+    });
+    let paint = |faces: Vec<Bounded>, closed| -> Vec<Face> {
+        let faces = faces.into_iter();
+        faces.map(|bounded| bounded.painted(closed)).collect()
+    };
+    Ok(Body {
+        layer,
+        hidden,
+        faces: paint(faces, closed),
+        cavities: hollows
+            .into_iter()
+            .map(|hollow| paint(hollow, true))
+            .collect(),
+        cylinders,
+        closed,
+        open,
+    })
 }
 
 /// The middle of an edge, found on the first face that walks it.
@@ -1204,6 +1266,7 @@ pub(crate) mod tests {
                     hidden: false,
                     front: None,
                     back: None,
+                    flipped: false,
                 }],
                 closed: Ok(Closed {
                     volume: 1.0,
@@ -1216,6 +1279,61 @@ pub(crate) mod tests {
         assert!(holders(&shells, &mut 0).is_ok());
         let mut nearly = MOST_CAVITY_WORK - 500_000;
         assert!(holders(&shells, &mut nearly).is_err());
+    }
+
+    /// A hollow box with one corner raised by 1 mm, the faces of the hollow red in front and blue
+    /// behind.
+    fn bent_hollow(corner: usize) -> Vec<Body> {
+        let mut points = corners([0.0; 3], [10.0; 3]);
+        points.extend(corners([4.0; 3], [6.0; 3]));
+        points[corner][2] += 1.0 / MM_PER_INCH;
+        let mut faces = box_faces(0);
+        faces.extend(box_faces(8).into_iter().map(|mut face| {
+            face[0].reverse();
+            face
+        }));
+        let definition = shape(&points, &faces);
+        let model = &SkpModel::default();
+        let tags = &Tags::new(model);
+        let look = Look { model, tags };
+        let mut faces: Vec<Bounded> = definition
+            .faces
+            .values()
+            .map(|face| Bounded::new(&definition, face, &look).unwrap())
+            .collect();
+        for face in faces.iter_mut().skip(6) {
+            (face.front, face.back) = (Some(RED), Some(BLUE));
+        }
+        let mut budget = Budget::new(&Limits::default());
+        bodies(&definition, faces, tags, &mut budget).unwrap()
+    }
+
+    const RED: Paint = [255, 0, 0, 255];
+    const BLUE: Paint = [0, 0, 255, 255];
+
+    fn colored(body: &Body, color: Paint) -> bool {
+        body.faces.iter().all(|face| face.color == Some(color))
+    }
+
+    #[test]
+    fn a_sound_cavity_of_a_bent_body_is_a_solid_of_its_own() {
+        let bodies = bent_hollow(7);
+        assert_eq!(summary(&bodies), [(6, false), (6, true)]);
+        assert_eq!(cavities(&bodies), [0, 0]);
+        assert_eq!(bodies[0].open.unwrap().reason, OpenReason::BentFace);
+        // Turned outward, what faces out is the back in the file.
+        assert!((volume(&bodies[1]) - 8.0).abs() < 1e-6);
+        assert!(colored(&bodies[1], BLUE));
+    }
+
+    #[test]
+    fn a_bent_cavity_keeps_its_direction_and_its_front_paint() {
+        let bodies = bent_hollow(15);
+        assert_eq!(summary(&bodies), [(6, false), (6, false)]);
+        assert_eq!(cavities(&bodies), [0, 0]);
+        assert!(bodies.iter().all(|body| body.open.is_some()));
+        assert!(volume(&bodies[1]) < -7.0);
+        assert!(colored(&bodies[1], RED));
     }
 
     #[test]

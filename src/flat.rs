@@ -22,6 +22,15 @@ const OFF_PLANE: f64 = 1e-6;
 /// for one.
 const OFF_PLANE_MM: (f64, f64) = (0.001, 0.0254);
 
+/// The farthest a face may be from flat and still be split, in millimeters: ten times SketchUp's
+/// tolerance. Which diagonals we choose changes the shape, which only hardly matters while the
+/// face is nearly flat.
+const MOST_SPLIT_OFF: f64 = 0.254;
+
+/// Corners closer than this, in millimeters, or than this beside the size of the face, are one to
+/// the split.
+const SAME: (f64, f64) = (1e-6, 1e-12);
+
 /// The most corners a bent face may have to be split into triangles.
 const MOST_CORNERS: usize = 500;
 
@@ -34,17 +43,37 @@ pub(crate) fn flaw(face: &Face) -> Option<(OpenReason, Point)> {
     if thin(&face.outer) {
         return Some((OpenReason::ThinFace, base));
     }
-    let area = area_vector(&face.outer);
-    let normal = area.map(|value| value / length(area));
     let loops = || std::iter::once(&face.outer).chain(&face.holes).flatten();
     let size = loops().map(|&p| length(minus(p, base))).fold(0.0, f64::max);
     let (least, most) = OFF_PLANE_MM;
     let limit = (size * OFF_PLANE).clamp(least, most);
-    let off = |p: &Point| dot(minus(*p, base), normal).abs();
-    let worst = loops().max_by(|a, b| off(a).total_cmp(&off(b)))?;
+    let (off, worst) = spread(normal(&face.outer), loops());
     // Not "over the limit", so that a distance that is no number counts too.
-    let flat = off(worst) <= limit;
-    (!flat).then_some((OpenReason::BentFace, *worst))
+    let flat = off <= limit;
+    (!flat).then_some((OpenReason::BentFace, worst))
+}
+
+/// The direction an outline faces, at length one.
+fn normal(outer: &[Point]) -> Point {
+    let area = area_vector(outer);
+    area.map(|value| value / length(area))
+}
+
+/// How far apart the two planes across `normal` are that hold all corners between them, which
+/// does not depend on where a loop starts, and the corner farthest from the first one's.
+fn spread<'a>(normal: Point, mut corners: impl Iterator<Item = &'a Point>) -> (f64, Point) {
+    let Some(&base) = corners.next() else {
+        return (0.0, [0.0; 3]);
+    };
+    let (mut low, mut high, mut far, mut worst) = (0.0_f64, 0.0_f64, 0.0, base);
+    for &point in corners {
+        let off = dot(minus(point, base), normal);
+        (low, high) = (low.min(off), high.max(off));
+        if off.abs() > far {
+            (far, worst) = (off.abs(), point);
+        }
+    }
+    (high - low, worst)
 }
 
 fn thin(outer: &[Point]) -> bool {
@@ -59,39 +88,42 @@ fn thin(outer: &[Point]) -> bool {
     !(twice.is_finite() && twice > size * size * THIN)
 }
 
-/// Counts the faces of one part that have no plane, leaves out the thin ones that a shell closes
-/// without, and splits the bent ones into triangles where that is certain. The others stay.
-pub(crate) fn mend(faces: Vec<Bounded>, budget: &mut Budget) -> Vec<Bounded> {
+/// Counts the faces of one part that are too thin for a plane, and leaves out those that a shell
+/// closes without. The others stay.
+pub(crate) fn drop_thin(faces: Vec<Bounded>, budget: &mut Budget) -> Vec<Bounded> {
     let flaws: Vec<_> = faces
         .iter()
         .map(|bounded| flaw(&bounded.face).map(|(reason, _)| reason))
         .collect();
-    let count = |kind| flaws.iter().filter(|&&flaw| flaw == Some(kind)).count();
-    let (thin, bent) = (count(OpenReason::ThinFace), count(OpenReason::BentFace));
-    budget.thin_faces += thin;
-    budget.bent_faces += bent;
-    // The thin ones first, as that can change the edges of the faces beside them.
-    let faces = match thin {
+    let thin = Some(OpenReason::ThinFace);
+    let count = flaws.iter().filter(|&&flaw| flaw == thin).count();
+    budget.thin_faces += count;
+    match count {
         0 => faces,
         _ => without_thin(faces, &flaws),
-    };
-    match bent {
-        0 => faces,
-        _ => triangulated(faces, &mut budget.split_work),
     }
 }
 
-/// The faces with each bent one as triangles, where that is certain.
-fn triangulated(faces: Vec<Bounded>, work: &mut usize) -> Vec<Bounded> {
+/// Counts the bent faces of one part, and splits them into triangles where that is certain. The
+/// others stay.
+pub(crate) fn split_bent(faces: Vec<Bounded>, budget: &mut Budget) -> Vec<Bounded> {
+    let bent: Vec<bool> = faces
+        .iter()
+        .map(|bounded| matches!(flaw(&bounded.face), Some((OpenReason::BentFace, _))))
+        .collect();
+    let count = bent.iter().filter(|&&bent| bent).count();
+    if count == 0 {
+        return faces;
+    }
+    budget.bent_faces += count;
     let sides = || faces.iter().flat_map(|bounded| &bounded.edges);
     let mut next_edge = sides().map(|side| side.edge).fold(0, EntityId::min);
-    // Every pair of places that an edge already joins, so that no new one doubles it.
-    let mut joined: HashSet<Segment> = sides()
+    let mut joined: Joined = sides()
         .map(|side| segment(place(side.from.1), place(side.to.1)))
         .collect();
     let mut out = Vec::with_capacity(faces.len());
-    for face in faces {
-        let bent = matches!(flaw(&face.face), Some((OpenReason::BentFace, _)));
+    for (face, bent) in faces.into_iter().zip(bent) {
+        let work = &mut budget.split_work;
         let triangles = bent
             .then(|| split(&face, &mut joined, &mut next_edge, work))
             .flatten();
@@ -103,8 +135,24 @@ fn triangulated(faces: Vec<Bounded>, work: &mut usize) -> Vec<Bounded> {
     out
 }
 
+/// Every pair of places that an edge already joins, so that no new one doubles it.
+pub(crate) type Joined = HashSet<Segment>;
+
+pub(crate) fn joined<'a>(faces: impl Iterator<Item = &'a Face>) -> Joined {
+    let loops = faces.flat_map(|face| std::iter::once(&face.outer).chain(&face.holes));
+    loops
+        .flat_map(|points| {
+            let next = points.iter().cycle().skip(1);
+            points
+                .iter()
+                .zip(next)
+                .map(|(&a, &b)| segment(place(a), place(b)))
+        })
+        .collect()
+}
+
 type Place = [u64; 3];
-type Segment = (Place, Place);
+pub(crate) type Segment = (Place, Place);
 
 /// A point as something to look up. Adding zero makes the two zeros one.
 fn place(point: Point) -> Place {
@@ -238,8 +286,8 @@ fn close_without(
 /// The corners of one face, laid out on its plane.
 struct Flat {
     at: Vec<[f64; 2]>,
-    /// Below this, twice the area of a triangle is taken for nothing.
-    least: f64,
+    /// Distances below this are taken for nothing.
+    near: f64,
 }
 
 impl Flat {
@@ -253,20 +301,33 @@ impl Flat {
         self.at.get(index).copied().unwrap_or_default()
     }
 
+    /// On which side of the line from `a` to `b` corner `c` is: 1 for the left, -1 for the
+    /// right, and 0 when it is on the line.
+    fn side(&self, a: usize, b: usize, c: usize) -> i8 {
+        let ([ax, ay], [bx, by]) = (self.get(a), self.get(b));
+        let off = self.turn(a, b, c) / (bx - ax).hypot(by - ay);
+        i8::from(off > self.near) - i8::from(off < -self.near)
+    }
+
     /// Whether the two lines cross at a place inside both.
     fn cross(&self, (a, b): (usize, usize), (c, d): (usize, usize)) -> bool {
-        let apart = |one: f64, two: f64| {
-            (one > self.least && two < -self.least) || (one < -self.least && two > self.least)
-        };
-        apart(self.turn(a, b, c), self.turn(a, b, d))
-            && apart(self.turn(c, d, a), self.turn(c, d, b))
+        self.side(a, b, c) * self.side(a, b, d) < 0 && self.side(c, d, a) * self.side(c, d, b) < 0
     }
 
     /// Whether corner `c` is on the line between `a` and `b`.
     fn on(&self, (a, b): (usize, usize), c: usize) -> bool {
         let ([ax, ay], [bx, by], [cx, cy]) = (self.get(a), self.get(b), self.get(c));
-        self.turn(a, b, c).abs() <= self.least
-            && (cx - ax) * (cx - bx) + (cy - ay) * (cy - by) <= 0.0
+        self.side(a, b, c) == 0 && (cx - ax) * (cx - bx) + (cy - ay) * (cy - by) <= 0.0
+    }
+
+    /// Whether corner `c` is inside a loop, which it is not on.
+    fn inside(&self, around: &[(usize, usize)], c: usize) -> bool {
+        let [x, y] = self.get(c);
+        let crossed = around.iter().filter(|&&(a, b)| {
+            let ([ax, ay], [bx, by]) = (self.get(a), self.get(b));
+            (ay > y) != (by > y) && x < ax + (y - ay) * (bx - ax) / (by - ay)
+        });
+        crossed.count() % 2 == 1
     }
 
     /// The cosine of the angle at `c` between the lines to `a` and `b`.
@@ -282,62 +343,66 @@ fn spend(work: &mut usize, steps: usize) -> Option<()> {
     (*work <= MOST_SPLIT_WORK).then_some(())
 }
 
-/// The triangles of a bent face over its own corners, or nothing when that is not certain: the
-/// loops must not touch or cross, seen along the face's normal, every triangle must have a plane,
-/// and no new edge may join places that an edge already joins.
-fn split(
-    face: &Bounded,
-    joined: &mut HashSet<Segment>,
-    next_edge: &mut EntityId,
+/// The triangles over the corners of a bent face, as positions in `corners`, which has those of
+/// each loop in turn, `lengths` of them, the outline first. Nothing when it is not certain: the
+/// face must be nearly flat, its loops must not touch or cross, seen along its normal, its holes
+/// must be inside the outline and not in one another, every triangle must have a plane, their
+/// areas must add up to the face's, and no new edge may join places that an edge already joins.
+fn triangles(
+    lengths: &[usize],
+    corners: &[Point],
+    joined: &mut Joined,
     work: &mut usize,
-) -> Option<Vec<Bounded>> {
-    let count = face.edges.len();
+) -> Option<Vec<[usize; 3]>> {
+    let count = corners.len();
     if count > MOST_CORNERS {
         return None;
     }
     spend(work, count * count)?;
-    // Each corner with where it is, and the side that starts there with the corner it ends at.
-    let mut corners: Vec<(EntityId, Point)> = Vec::with_capacity(count);
-    let mut sides: HashMap<(usize, usize), Side> = HashMap::new();
-    let mut front: Vec<(usize, usize)> = Vec::with_capacity(count);
-    let mut rest = face.edges.as_slice();
-    for points in face.loops() {
-        let (around, others) = rest.split_at_checked(points.len())?;
-        rest = others;
-        let first = corners.len();
-        for (i, &side) in around.iter().enumerate() {
-            let ends = (first + i, first + (i + 1) % around.len());
-            corners.push(side.from);
-            sides.insert(ends, side);
-            front.push(ends);
-        }
-    }
-    let ids: HashSet<EntityId> = corners.iter().map(|corner| corner.0).collect();
-    let places: HashSet<Place> = corners.iter().map(|corner| place(corner.1)).collect();
-    if ids.len() != count || places.len() != count {
+    let places: HashSet<Place> = corners.iter().map(|&corner| place(corner)).collect();
+    if places.len() != count {
         return None;
     }
-    let area = area_vector(&face.face.outer);
-    let normal = area.map(|value| value / length(area));
-    let &(_, base) = corners.first()?;
+    let outer = corners.get(..*lengths.first()?)?;
+    if thin(outer) {
+        return None;
+    }
+    let normal = normal(outer);
+    let (off, _) = spread(normal, corners.iter());
+    let nearly_flat = off <= MOST_SPLIT_OFF;
+    if !nearly_flat {
+        return None;
+    }
+    let &base = corners.first()?;
     let toward = corners
         .iter()
-        .map(|&(_, p)| cross(normal, minus(p, base)))
+        .map(|&p| cross(normal, minus(p, base)))
         .max_by(|a, b| length(*a).total_cmp(&length(*b)))?;
     let v = toward.map(|value| value / length(toward));
     let u = cross(v, normal);
     let at: Vec<[f64; 2]> = corners
         .iter()
-        .map(|&(_, p)| [dot(minus(p, base), u), dot(minus(p, base), v)])
+        .map(|&p| [dot(minus(p, base), u), dot(minus(p, base), v)])
         .collect();
     let size = at.iter().map(|[x, y]| x.hypot(*y)).fold(0.0, f64::max);
+    let (least, beside) = SAME;
     let flat = Flat {
         at,
-        least: size * size * 1e-10,
+        near: (size * beside).max(least),
     };
-    if !flat.least.is_finite() {
+    if !flat.near.is_finite() {
         return None;
     }
+    let mut loops: Vec<Vec<(usize, usize)>> = Vec::with_capacity(lengths.len());
+    let mut first = 0;
+    for &n in lengths {
+        loops.push((0..n).map(|i| (first + i, first + (i + 1) % n)).collect());
+        first += n;
+    }
+    if first != count {
+        return None;
+    }
+    let mut front: Vec<(usize, usize)> = loops.iter().flatten().copied().collect();
     // The loops must be plain: no two sides cross, and no corner lies on another side.
     for (i, &one) in front.iter().enumerate() {
         if front.iter().skip(i + 1).any(|&two| flat.cross(one, two)) {
@@ -347,19 +412,47 @@ fn split(
             return None;
         }
     }
-    let wanted = (count + 2 * face.face.holes.len()).checked_sub(2)?;
-    let position = |i: usize| corners.get(i).map(|corner| corner.1).unwrap_or_default();
+    // Twice the area of each loop: the outline counterclockwise, and the holes the other way.
+    let areas: Vec<f64> = loops
+        .iter()
+        .map(|around| {
+            let sides = around.iter().map(|&(a, b)| {
+                let ([ax, ay], [bx, by]) = (flat.get(a), flat.get(b));
+                ax * by - ay * bx
+            });
+            sides.sum()
+        })
+        .collect();
+    let (&outline, holes) = areas.split_first()?;
+    if outline <= 0.0 || holes.iter().any(|&area| area >= 0.0) {
+        return None;
+    }
+    let (around, within) = loops.split_first()?;
+    for (i, hole) in within.iter().enumerate() {
+        let &(corner, _) = hole.first()?;
+        spend(work, count)?;
+        let nested = within
+            .iter()
+            .enumerate()
+            .any(|(j, other)| i != j && flat.inside(other, corner));
+        if nested || !flat.inside(around, corner) {
+            return None;
+        }
+    }
+    let wanted = (count + 2 * within.len()).checked_sub(2)?;
+    let position = |i: usize| corners.get(i).copied().unwrap_or_default();
     let ends = |a: usize, b: usize| segment(place(position(a)), place(position(b)));
-    let mut added: HashSet<Segment> = HashSet::new();
-    let mut triangles = Vec::with_capacity(wanted);
+    // The face's own sides too, so that no new edge doubles one from its far side.
+    let mut added: Joined = front.iter().map(|&(a, b)| ends(a, b)).collect();
+    let mut out = Vec::with_capacity(wanted);
     // Each stretch of the front needs a triangle on its left.
     while let Some((a, b)) = front.pop() {
-        if triangles.len() == wanted {
+        if out.len() == wanted {
             return None;
         }
         spend(work, count)?;
         let mut others: Vec<(f64, usize)> = (0..count)
-            .filter(|&c| c != a && c != b && flat.turn(a, b, c) > flat.least)
+            .filter(|&c| c != a && c != b && flat.side(a, b, c) > 0)
             .map(|c| (flat.cosine(a, b, c), c))
             .collect();
         // The widest angle first, which gives the best shaped triangles.
@@ -370,7 +463,7 @@ fn split(
             let inside = |p: usize| {
                 [(a, b), (b, c), (c, a)]
                     .iter()
-                    .all(|&(from, to)| flat.turn(from, to, p) >= -flat.least)
+                    .all(|&(from, to)| flat.side(from, to, p) >= 0)
             };
             // A side of the triangle is on the front, or is a new edge.
             let usable = |from: usize, to: usize| {
@@ -399,11 +492,50 @@ fn split(
                 front.push((to, from));
             }
         }
-        triangles.push([a, b, c]);
+        out.push([a, b, c]);
     }
-    if triangles.len() != wanted {
+    let covered: f64 = out.iter().map(|&[a, b, c]| flat.turn(a, b, c)).sum();
+    let face: f64 = areas.iter().sum();
+    let adds_up = (covered - face).abs() <= outline * 1e-9;
+    if out.len() != wanted || !adds_up {
         return None;
     }
+    joined.extend(added);
+    Some(out)
+}
+
+/// A bent face of a part as triangles with their edges, which are numbered down from `next_edge`.
+fn split(
+    face: &Bounded,
+    joined: &mut Joined,
+    next_edge: &mut EntityId,
+    work: &mut usize,
+) -> Option<Vec<Bounded>> {
+    let count = face.edges.len();
+    if count > MOST_CORNERS {
+        return None;
+    }
+    // Each corner with where it is, and the side that starts there with the corner it ends at.
+    let mut corners: Vec<(EntityId, Point)> = Vec::with_capacity(count);
+    let mut sides: HashMap<(usize, usize), Side> = HashMap::new();
+    let mut lengths = Vec::with_capacity(face.face.holes.len() + 1);
+    let mut rest = face.edges.as_slice();
+    for points in face.loops() {
+        let (around, others) = rest.split_at_checked(points.len())?;
+        rest = others;
+        let first = corners.len();
+        lengths.push(around.len());
+        for (i, &side) in around.iter().enumerate() {
+            corners.push(side.from);
+            sides.insert((first + i, first + (i + 1) % around.len()), side);
+        }
+    }
+    let ids: HashSet<EntityId> = corners.iter().map(|corner| corner.0).collect();
+    if ids.len() != count {
+        return None;
+    }
+    let points: Vec<Point> = corners.iter().map(|corner| corner.1).collect();
+    let triangles = triangles(&lengths, &points, joined, work)?;
     let mut diagonals: HashMap<(usize, usize), EntityId> = HashMap::new();
     let mut out = Vec::with_capacity(triangles.len());
     for [a, b, c] in triangles {
@@ -413,10 +545,14 @@ fn split(
                 Some(&side) => side,
                 None => {
                     let ends = (from.min(to), from.max(to));
-                    let edge = *diagonals.entry(ends).or_insert_with(|| {
-                        *next_edge -= 1;
-                        *next_edge
-                    });
+                    let edge = match diagonals.get(&ends) {
+                        Some(&edge) => edge,
+                        None => {
+                            *next_edge = next_edge.checked_sub(1)?;
+                            diagonals.insert(ends, *next_edge);
+                            *next_edge
+                        }
+                    };
                     Side {
                         edge,
                         forward: from < to,
@@ -429,8 +565,26 @@ fn split(
         }
         out.push(face.outlined(around, Vec::new()));
     }
-    joined.extend(added);
     Some(out)
+}
+
+/// A bent face without edges as triangles.
+pub(crate) fn split_face(face: &Face, joined: &mut Joined, work: &mut usize) -> Option<Vec<Face>> {
+    let loops = || std::iter::once(&face.outer).chain(&face.holes);
+    let lengths: Vec<usize> = loops().map(Vec::len).collect();
+    let corners: Vec<Point> = loops().flatten().copied().collect();
+    let triangles = triangles(&lengths, &corners, joined, work)?;
+    let triangles = triangles.into_iter().map(|triangle| {
+        Some(Face {
+            outer: triangle
+                .iter()
+                .map(|&corner| corners.get(corner).copied())
+                .collect::<Option<_>>()?,
+            holes: Vec::new(),
+            color: face.color,
+        })
+    });
+    triangles.collect()
 }
 
 #[cfg(test)]
@@ -471,12 +625,26 @@ mod tests {
     #[test]
     fn a_bent_face_is_split_into_triangles() {
         let mut points = unit();
-        points[7][2] = 1.1;
+        points[7][2] = 1.0 + raised(0.2);
         let (body, thin, bent) = counted(&shape(&points, &box_faces(0)));
         assert_eq!((thin, bent), (0, 1));
         assert!(body.closed && all_flat(&body), "{:?}", body.open);
         assert_eq!(body.faces.len(), 7);
-        assert!(volume(&body) > 1.0 && volume(&body) < 1.05);
+        assert!(volume(&body) > 1.0 && volume(&body) < 1.005);
+    }
+
+    /// Millimeters in the inches of a shape.
+    fn raised(mm: f64) -> f64 {
+        mm / crate::map::MM_PER_INCH
+    }
+
+    #[test]
+    fn a_face_bent_too_far_to_split_leaves_the_body_open() {
+        let mut points = unit();
+        points[7][2] = 1.0 + raised(1.0);
+        let (body, _, bent) = counted(&shape(&points, &box_faces(0)));
+        assert_eq!((body.faces.len(), body.closed, bent), (6, false, 1));
+        assert_eq!(body.open.unwrap().reason, OpenReason::BentFace);
     }
 
     #[test]
@@ -497,11 +665,11 @@ mod tests {
         faces[0].push(vec![8, 9, 11, 10]);
         faces[1].push(vec![12, 14, 15, 13]);
         // A corner of the hole in the top is raised, which leaves the walls of the hole flat.
-        points[12][2] = 3.1;
+        points[12][2] = 3.0 + raised(0.2);
         let (body, thin, bent) = counted(&shape(&points, &faces));
         assert_eq!((thin, bent), (0, 1));
         assert!(body.closed && all_flat(&body), "{:?}", body.open);
-        assert!(volume(&body) > 24.0 && volume(&body) < 24.3);
+        assert!(volume(&body) > 24.0 && volume(&body) < 24.01);
     }
 
     #[test]
@@ -515,7 +683,7 @@ mod tests {
                 [100.0 * cos, 100.0 * sin, z]
             }));
         }
-        points[count][2] = 1.5;
+        points[count][2] = 1.0 + raised(0.2);
         let mut faces = vec![
             vec![(0..count).rev().collect()],
             vec![(count..2 * count).collect()],
@@ -560,6 +728,53 @@ mod tests {
         assert!(!body.closed);
         assert_eq!(body.open.unwrap().reason, OpenReason::ThinFace);
         assert_eq!(body.faces.len(), 7);
+    }
+
+    /// Squares in one plane, each with its lowest corner, its size, and whether it is a hole.
+    fn squares(all: &[([f64; 2], f64, bool)]) -> Option<usize> {
+        let mut corners = Vec::new();
+        for &([x, y], size, hole) in all {
+            let mut square = [[0.0, 0.0], [size, 0.0], [size, size], [0.0, size]];
+            if hole {
+                square.reverse();
+            }
+            corners.extend(square.map(|[a, b]| [x + a, y + b, 0.0]));
+        }
+        let lengths = vec![4; all.len()];
+        let found = triangles(&lengths, &corners, &mut Joined::new(), &mut 0);
+        found.map(|found| found.len())
+    }
+
+    #[test]
+    fn holes_must_be_in_the_outline_and_apart() {
+        let outline = ([0.0, 0.0], 10.0, false);
+        assert_eq!(squares(&[outline, ([2.0, 2.0], 6.0, true)]), Some(8));
+        // Outside the outline, in another hole, and running the wrong way.
+        assert_eq!(squares(&[outline, ([20.0, 2.0], 3.0, true)]), None);
+        let nested = [outline, ([2.0, 2.0], 6.0, true), ([4.0, 4.0], 2.0, true)];
+        assert_eq!(squares(&nested), None);
+        assert_eq!(squares(&[outline, ([2.0, 2.0], 6.0, false)]), None);
+    }
+
+    #[test]
+    fn a_short_side_of_a_large_face_is_not_taken_for_touching() {
+        // 30 m, with a side of 0.001 mm, and a corner 100 mm beside it.
+        let outline = [
+            [0.0, 0.0],
+            [30000.0, 0.0],
+            [30000.0, 1000.0],
+            [30000.0, 1000.001],
+            [30000.0, 30000.0],
+            [0.0, 30000.0],
+            [0.0, 2000.0],
+            [29900.0, 1000.0005],
+            [0.0, 500.0],
+        ];
+        let mut points: Vec<Point> = outline.map(|[x, y]| [raised(x), raised(y), 0.0]).to_vec();
+        points[4][2] = raised(0.2);
+        let (body, _, bent) = counted(&shape(&points, &[vec![(0..9).collect()]]));
+        assert_eq!(bent, 1);
+        assert!(body.faces.len() > 1 && all_flat(&body));
     }
 
     #[test]

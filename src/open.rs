@@ -36,9 +36,8 @@ pub enum OpenReason {
     NoVolume,
     /// A face is too thin to have a plane, and the shell does not close without it.
     ThinFace,
-    /// The corners of a face don't lie in one plane, and how to split it is not certain. A scaled
-    /// copy from [`Document::with_rigid_placements`](crate::Document::with_rigid_placements) is
-    /// not split, and has this too.
+    /// The corners of a face don't lie in one plane, and it is too far from one to split, or how
+    /// to split it is not certain.
     BentFace,
 }
 

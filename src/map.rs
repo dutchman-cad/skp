@@ -12,7 +12,7 @@ use crate::loops;
 use crate::merge::{coplanar, points};
 use crate::tags::{Budget, Tags};
 use crate::{
-    Body, Document, Error, Face, Instance, Limits, Open, OpenReason, Options, Part, Point,
+    Body, Cavity, Document, Error, Face, Instance, Limits, Open, OpenReason, Options, Part, Point,
 };
 
 /// SketchUp stores every length in inches, whatever unit the model displays.
@@ -64,8 +64,7 @@ pub(crate) fn document(
     (doc.thin_faces, doc.bent_faces) = (budget.thin_faces, budget.bent_faces);
     doc.left_out = crate::left_out::count(model);
     let left = &budget.compare_left;
-    (doc.invalid_faces, doc.unchecked_faces, doc.judged) = loops::count(&doc.parts, &short, left);
-    doc.compared = loops::MOST_COMPARED - left.get();
+    (doc.invalid_faces, doc.unchecked_faces) = loops::count(&doc.parts, &short, left);
     Ok(doc)
 }
 
@@ -633,7 +632,7 @@ fn body(
 ) -> Result<Body, Error> {
     let closed = open.is_none();
     let (layer, hidden) = shown(&faces, tags, budget)?;
-    let hollow_looks: Vec<_> = hollows
+    let looks: Vec<_> = hollows
         .iter()
         .map(|hollow| shown(hollow, tags, budget))
         .collect::<Result<_, _>>()?;
@@ -651,12 +650,16 @@ fn body(
         faces: paint(faces, closed),
         cavities: hollows
             .into_iter()
-            .map(|hollow| paint(hollow, true))
+            .zip(looks)
+            .map(|(hollow, (layer, hidden))| Cavity {
+                faces: paint(hollow, true),
+                layer,
+                hidden,
+            })
             .collect(),
         cylinders,
         closed,
         open,
-        hollow_looks,
     })
 }
 
@@ -1140,7 +1143,7 @@ pub(crate) mod tests {
         assert_eq!(summary(&bodies), [(6, true), (6, true)]);
         assert_eq!(cavities(&bodies), [1, 0]);
         let inner = Body {
-            faces: bodies[0].cavities[0].clone(),
+            faces: bodies[0].cavities[0].faces.clone(),
             ..bodies[1].clone()
         };
         assert!((volume(&inner) + 8.0).abs() < 1e-6);
@@ -1162,7 +1165,7 @@ pub(crate) mod tests {
         let bodies = mapped(&shape(&points, &faces));
         assert_eq!(summary(&bodies), [(6, true)]);
         assert_eq!(cavities(&bodies), [1]);
-        assert_eq!(bodies[0].cavities[0].len(), 4);
+        assert_eq!(bodies[0].cavities[0].faces.len(), 4);
     }
 
     #[test]
@@ -1366,7 +1369,8 @@ pub(crate) mod tests {
         }
         let bodies = mapped(&definition);
         assert!(!bodies[0].hidden);
-        assert_eq!(bodies[0].hollow_looks, [(None, true)]);
+        let cavity = &bodies[0].cavities[0];
+        assert_eq!((&cavity.layer, cavity.hidden), (&None, true));
     }
 
     #[test]

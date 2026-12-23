@@ -408,7 +408,10 @@ pub(crate) fn rescaled(body: &mut Body) -> Vec<Option<(OpenReason, Point)>> {
                 .filter_map(|(&a, _)| points.get(now(a)).copied())
                 .collect();
         };
-        let cavities = body.cavities.iter_mut().flatten();
+        let cavities = body
+            .cavities
+            .iter_mut()
+            .flat_map(|cavity| &mut cavity.faces);
         for Face { outer, holes, .. } in body.faces.iter_mut().chain(cavities) {
             merge(outer);
             holes.iter_mut().for_each(merge);
@@ -429,35 +432,26 @@ pub(crate) fn rescaled(body: &mut Body) -> Vec<Option<(OpenReason, Point)>> {
             side.map(|(&a, &b)| (OpenReason::ShortEdge, halfway(a, b)))
         })
     };
-    let shells = std::iter::once(&body.faces).chain(&body.cavities);
+    let cavities = body.cavities.iter().map(|cavity| &cavity.faces);
+    let shells = std::iter::once(&body.faces).chain(cavities);
     shells.map(short).collect()
 }
 
 /// How many faces are invalid, and how many could not be checked, each part counted once. A part
-/// without a limit of its own in `limits` has [`SHORT`]. Also returns what each face of each part
-/// counts as, for scaled copies to compare with.
-pub(crate) fn count(
-    parts: &[Part],
-    limits: &[f64],
-    left: &Cell<usize>,
-) -> (usize, usize, Vec<Vec<Check>>) {
-    let judged: Vec<Vec<Check>> = parts
-        .iter()
-        .enumerate()
-        .map(|(index, part)| {
-            let limit = limits.get(index).copied().unwrap_or(SHORT);
-            let faces = part.bodies.iter().flat_map(Body::all_faces);
-            faces.map(|face| judge(face, limit, left)).collect()
-        })
-        .collect();
-    let all = |wanted| {
-        judged
-            .iter()
-            .flatten()
-            .filter(|&&check| check == wanted)
-            .count()
-    };
-    (all(Check::Invalid), all(Check::Unchecked), judged)
+/// without a limit of its own in `limits` has [`SHORT`].
+pub(crate) fn count(parts: &[Part], limits: &[f64], left: &Cell<usize>) -> (usize, usize) {
+    let (mut invalid, mut unchecked) = (0, 0);
+    for (index, part) in parts.iter().enumerate() {
+        let limit = limits.get(index).copied().unwrap_or(SHORT);
+        for face in part.bodies.iter().flat_map(Body::all_faces) {
+            match judge(face, limit, left) {
+                Check::Valid => {}
+                Check::Invalid => invalid += 1,
+                Check::Unchecked => unchecked += 1,
+            }
+        }
+    }
+    (invalid, unchecked)
 }
 
 /// What a face counts as. One that is wrong in [`MOST_PLACES`] or more counts as unchecked, as
@@ -852,7 +846,7 @@ mod tests {
             bodies,
         };
         let left = Cell::new(MOST_COMPARED);
-        let (invalid, unchecked, _) = count(std::slice::from_ref(&part), &[], &left);
+        let (invalid, unchecked) = count(std::slice::from_ref(&part), &[], &left);
         assert_eq!(unchecked, 0);
         (part.bodies, invalid)
     }
@@ -962,7 +956,7 @@ mod tests {
         let bodies = &doc.parts[0].bodies;
         assert_eq!((bodies.len(), bodies[0].closed), (1, true));
         assert_eq!(bodies[0].faces.len(), 7);
-        assert_eq!(bodies[0].cavities[0].len(), 6);
+        assert_eq!(bodies[0].cavities[0].faces.len(), 6);
         assert_eq!((doc.bent_faces, doc.invalid_faces), (1, 0));
     }
 
@@ -1190,8 +1184,8 @@ mod tests {
         let (mut bodies, invalid) = read(&points, &faces);
         assert_eq!((bodies.len(), bodies[0].closed, invalid), (1, true, 0));
         bodies[0].layer = Some("Legs".into());
-        for look in &mut bodies[0].hollow_looks {
-            *look = (Some("Inner".into()), true);
+        for cavity in &mut bodies[0].cavities {
+            (cavity.layer, cavity.hidden) = (Some("Inner".into()), true);
         }
         let s = 0.001;
         let transform = [

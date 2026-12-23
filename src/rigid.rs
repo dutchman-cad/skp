@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use crate::flat::{self, copy_flaw, flaw};
 use crate::loops::{self, Check, MOST_COMPARED, SHORT};
 use crate::{
-    Body, Cylinder, Document, Error, Face, Instance, Limits, Open, OpenReason, Part, Point,
+    Body, Cavity, Cylinder, Document, Error, Face, Instance, Limits, Open, OpenReason, Part, Point,
 };
 
 type Linear = [[f64; 3]; 3];
@@ -21,7 +21,17 @@ impl Document {
     /// The same model with every transform a rotation and a move, possibly mirrored, for programs
     /// that can't place a scaled copy. A part placed at another scale becomes a part of its own
     /// with the scale applied to its points; copies at the same scale still share one part.
+    ///
+    /// The faces of scaled copies are checked again. Each call judges the faces of a part once as
+    /// they are, and those of its copies, under one bound on the comparing for the whole call.
     pub fn with_rigid_placements(&self, limits: &Limits) -> Result<Document, Error> {
+        let (out, _) = self.rigid(limits, MOST_COMPARED)?;
+        Ok(out)
+    }
+
+    /// [`Document::with_rigid_placements`] with `compare` comparisons at most. Also returns how
+    /// many it took.
+    fn rigid(&self, limits: &Limits, compare: usize) -> Result<(Document, usize), Error> {
         let mut out = Document {
             unnamed_tags: self.unnamed_tags,
             left_out: self.left_out,
@@ -36,12 +46,13 @@ impl Document {
         let mut parts: HashMap<(usize, [i64; 9]), usize> = HashMap::new();
         let mut work = Work {
             split: 0,
-            compare: Cell::new(MOST_COMPARED.saturating_sub(self.compared)),
+            compare: Cell::new(compare),
         };
         let short = loops::limits(&self.instances, self.parts.len());
         // By part: how its faces were judged, and which of them copies newly fault, so that a face
         // counts once however many copies there are.
-        let mut before: HashMap<usize, Vec<Check>> = HashMap::new();
+        // A verdict is `None` where the bound was used up before it was reached.
+        let mut before: HashMap<usize, Vec<Option<Check>>> = HashMap::new();
         let mut found: HashMap<usize, Found> = HashMap::new();
         // What is applied to the geometry of each instance's part, to carry down to its children.
         let mut copied = 0_usize;
@@ -85,19 +96,22 @@ impl Document {
                     // A larger copy elsewhere may have left edges that are short at this size.
                     // Rounding in a rotation is no scale.
                     let check = rest != IDENTITY || limit < SHORT * (1.0 - TOLERANCE);
-                    // Kept from reading, and worked out here for a document put together by hand.
-                    let judged = match self.judged.get(instance.part) {
-                        Some(judged) => judged.as_slice(),
-                        None if check => before.entry(instance.part).or_insert_with(|| {
+                    let judged = if check {
+                        let judged = before.entry(instance.part).or_insert_with(|| {
                             let faces = source.bodies.iter().flat_map(Body::all_faces);
-                            let judged = faces.map(|face| loops::judge(face, limit, &work.compare));
+                            let judged = faces.map(|face| {
+                                let check = loops::judge(face, limit, &work.compare);
+                                let cut_off = check == Check::Unchecked && work.compare.get() == 0;
+                                (!cut_off).then_some(check)
+                            });
                             judged.collect()
-                        }),
-                        None => &[],
+                        });
+                        Some(judged.as_slice())
+                    } else {
+                        None
                     };
                     let found = found.entry(instance.part).or_default();
-                    let copy = scaled(source, &rest, check.then_some(judged), found, &mut work)
-                        .ok_or_else(vast)?;
+                    let copy = scaled(source, &rest, judged, found, &mut work).ok_or_else(vast)?;
                     // Splitting bent faces makes it larger.
                     count(bytes(&copy).saturating_sub(bytes(source)))?;
                     out.parts.push(copy);
@@ -118,8 +132,7 @@ impl Document {
             out.invalid_faces += found.invalid.len();
             out.unchecked_faces += found.unchecked.len();
         }
-        out.compared = MOST_COMPARED - work.compare.get();
-        Ok(out)
+        Ok((out, compare - work.compare.get()))
     }
 }
 
@@ -150,8 +163,8 @@ fn bytes(part: &Part) -> usize {
         let cylinders = body.cylinders.iter().map(Cylinder::bytes);
         // A body that turns open gives each cavity a body and a tag of its own.
         let own = size_of::<Body>().saturating_mul(1 + body.cavities.len());
-        let looks = body.hollow_looks.iter();
-        let tags = looks.map(|(tag, _)| tag.as_ref().map_or(0, String::len));
+        let cavities = body.cavities.iter();
+        let tags = cavities.map(|cavity| cavity.layer.as_ref().map_or(0, String::len));
         let tags = tag + tags.sum::<usize>();
         own.saturating_add(tags + faces.sum::<usize>() + cylinders.sum::<usize>())
     });
@@ -195,13 +208,13 @@ fn factor(linear: &Linear) -> Option<(Linear, Linear)> {
 }
 
 /// A part with `rest` applied to its points. `rest` never mirrors, so boundaries keep their
-/// direction. With `judged`, how the faces of `part` were judged when read, the copy is checked
+/// direction. With `judged`, how the faces of `source` were judged as they are, the copy is checked
 /// again, and `found` gets what is newly wrong. `None` when a point ends up too large to be a
 /// number.
 fn scaled(
     source: &Part,
     rest: &Linear,
-    judged: Option<&[Check]>,
+    judged: Option<&[Option<Check>]>,
     found: &mut Found,
     work: &mut Work,
 ) -> Option<Part> {
@@ -222,7 +235,10 @@ fn scaled(
                         return None;
                     }
                 }
-                let cavities = body.cavities.iter_mut().flatten();
+                let cavities = body
+                    .cavities
+                    .iter_mut()
+                    .flat_map(|cavity| &mut cavity.faces);
                 for Face { outer, holes, .. } in body.faces.iter_mut().chain(cavities) {
                     for point in outer.iter_mut().chain(holes.iter_mut().flatten()) {
                         *point = apply(rest, *point);
@@ -241,10 +257,11 @@ fn scaled(
             // Judged before bent faces are split, while each is still in its place.
             let mut index = start;
             for face in body.all_faces() {
-                let was = judged.get(index).copied();
+                let was = judged.get(index).copied().flatten();
                 match loops::judge(face, SHORT, &work.compare) {
                     Check::Invalid if was != Some(Check::Invalid) => found.invalid.insert(index),
-                    Check::Unchecked if was != Some(Check::Unchecked) => {
+                    // One known to be invalid counts as that alone.
+                    Check::Unchecked if matches!(was, None | Some(Check::Valid)) => {
                         found.unchecked.insert(index)
                     }
                     _ => false,
@@ -322,8 +339,12 @@ fn check_planes(
         return;
     }
     let mut joined = flat::joined(body.all_faces());
-    let shells =
-        std::iter::once(std::mem::take(&mut body.faces)).chain(std::mem::take(&mut body.cavities));
+    let cavities = std::mem::take(&mut body.cavities).into_iter();
+    let (hollows, looks): (Vec<_>, Vec<_>) = cavities
+        .map(|cavity| (cavity.faces, (cavity.layer, cavity.hidden)))
+        .unzip();
+    let shells = std::iter::once(std::mem::take(&mut body.faces)).chain(hollows);
+    let mut looks = looks.into_iter();
     let mut changed = changed.into_iter();
     let mut start = 0;
     let mut place = 0;
@@ -385,11 +406,9 @@ fn check_planes(
             body.cylinders = outer.cylinders(&cylinders, 0).collect();
             body.faces = std::mem::take(&mut outer.faces);
         }
-        let mut looks = std::mem::take(&mut body.hollow_looks).into_iter();
-        let hidden = body.hidden;
         out.push(body);
         for mut shell in shells {
-            let (layer, hidden) = looks.next().unwrap_or((None, hidden));
+            let (layer, hidden) = looks.next().unwrap_or_default();
             let sound = shell.worst.is_none();
             let mut on: Vec<_> = shell.cylinders(&cylinders, 0).collect();
             if sound {
@@ -410,7 +429,6 @@ fn check_planes(
                 open: shell.worst.map(whole),
                 layer,
                 hidden,
-                hollow_looks: Vec::new(),
             });
         }
         return;
@@ -422,7 +440,14 @@ fn check_planes(
         from += faces.len();
         match index {
             0 => body.faces = faces,
-            _ => body.cavities.push(faces),
+            _ => {
+                let (layer, hidden) = looks.next().unwrap_or_default();
+                body.cavities.push(Cavity {
+                    faces,
+                    layer,
+                    hidden,
+                });
+            }
         }
     }
     out.push(body);
@@ -506,13 +531,15 @@ mod tests {
         };
         let body = Body {
             faces: vec![face.clone()],
-            cavities: vec![vec![face]],
+            cavities: vec![Cavity {
+                faces: vec![face],
+                ..Cavity::default()
+            }],
             cylinders: Vec::new(),
             closed: false,
             open: None,
             layer: None,
             hidden: false,
-            hollow_looks: Vec::new(),
         };
         let part = |name: &str| Part {
             name: name.into(),
@@ -531,8 +558,6 @@ mod tests {
             unchecked_faces: 0,
             unit: None,
             version: None,
-            compared: 0,
-            judged: Vec::new(),
         }
     }
 
@@ -652,7 +677,11 @@ mod tests {
         assert!(!outer.closed && outer.cavities.is_empty());
         assert_eq!(outer.open.unwrap().reason, OpenReason::ThinFace);
         assert!(cavity.closed && cavity.open.is_none());
-        let turned: Vec<_> = bodies(0)[0].cavities[0][0].outer.iter().rev().collect();
+        let turned: Vec<_> = bodies(0)[0].cavities[0].faces[0]
+            .outer
+            .iter()
+            .rev()
+            .collect();
         assert_eq!(cavity.faces[0].outer[0][0], turned[0][0]);
         assert_eq!((rigid.thin_faces, rigid.bent_faces), (1, 0));
     }
@@ -734,7 +763,7 @@ mod tests {
                 [1000.0 * cos, 1000.0 * sin, 0.0]
             })
             .collect();
-        let compared = |doc: &Document, scales: u32| {
+        let compared = |doc: &Document, scales: u32, most: usize| {
             let mut doc = doc.clone();
             doc.instances = (0..scales)
                 .map(|i| {
@@ -743,18 +772,34 @@ mod tests {
                     placed(0, None, scale, [0.0; 3])
                 })
                 .collect();
-            let rigid = doc.with_rigid_placements(&Limits::default()).unwrap();
-            (rigid.compared - doc.compared, rigid.unchecked_faces)
+            let (rigid, spent) = doc.rigid(&Limits::default(), most).unwrap();
+            (spent, rigid.unchecked_faces)
         };
         // The source is judged once, however many copies there are.
-        let ((one, _), (two, _), (three, _)) =
-            (compared(&doc, 1), compared(&doc, 2), compared(&doc, 3));
+        let all = |scales| compared(&doc, scales, MOST_COMPARED).0;
+        let (one, two, three) = (all(1), all(2), all(3));
         assert!(two - one < one && three - two < one);
-        // With little left, no more than that is done, and the face, sound when read, counts as
-        // unchecked.
-        doc.judged = vec![vec![Check::Valid], vec![Check::Valid]];
-        doc.compared = MOST_COMPARED - 1000;
-        assert_eq!(compared(&doc, 50), (1000, 1));
+        // With little left, no more than that is done, and the face counts as unchecked.
+        assert_eq!(compared(&doc, 50, 1000), (1000, 1));
+    }
+
+    #[test]
+    fn a_face_invalid_as_it_is_is_not_counted_as_unchecked_too() {
+        let mut doc = document(Vec::new());
+        let body = &mut doc.parts[0].bodies[0];
+        body.cavities = Vec::new();
+        // Two sides that cross.
+        body.faces[0].outer = vec![[0.0; 3], [9.0, 9.0, 0.0], [9.0, 0.0, 0.0], [0.0, 5.0, 0.0]];
+        let left = Cell::new(MOST_COMPARED);
+        let check = loops::judge(&body.faces[0], SHORT, &left);
+        assert_eq!(check, Check::Invalid);
+        let half = [[0.5, 0.0, 0.0], [0.0, 0.5, 0.0], [0.0, 0.0, 0.5]];
+        doc.instances = vec![placed(0, None, half, [0.0; 3])];
+        doc.invalid_faces = 1;
+        // Just enough for the face as it is, and nothing for the copy.
+        let enough = MOST_COMPARED - left.get();
+        let (rigid, _) = doc.rigid(&Limits::default(), enough).unwrap();
+        assert_eq!((rigid.invalid_faces, rigid.unchecked_faces), (1, 0));
     }
 
     #[test]
@@ -784,7 +829,6 @@ mod tests {
                 open: None,
                 layer: None,
                 hidden: false,
-                hollow_looks: Vec::new(),
             }],
         });
         let limits = Limits {

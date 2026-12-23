@@ -55,16 +55,27 @@ pub struct Face {
     pub color: Option<[u8; 4]>,
 }
 
+/// A sealed hollow inside a [`Body`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Cavity {
+    /// A closed shell whose faces look into the hollow.
+    pub faces: Vec<Face>,
+    /// The SketchUp tag (layer) all these faces have, as [`Body::layer`].
+    pub layer: Option<String>,
+    /// Every one of these faces is hidden, as [`Body::hidden`].
+    pub hidden: bool,
+}
+
 /// Faces that hang together through shared edges. Separate pieces of one group or component
 /// definition are separate bodies.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Body {
     /// Neighboring faces in one plane are joined when they look the same.
     pub faces: Vec<Face>,
-    /// Sealed hollows inside a closed body, each a closed shell whose faces look into the hollow.
+    /// Sealed hollows inside a closed body.
     /// Where a face without a plane, or an edge that is too short, keeps such a body from being
     /// closed, each hollow is a body of its own instead.
-    pub cavities: Vec<Vec<Face>>,
+    pub cavities: Vec<Cavity>,
     /// The round surfaces among the faces, which stay as they are. Empty unless asked for with
     /// [`Options::cylinders`].
     pub cylinders: Vec<Cylinder>,
@@ -79,24 +90,13 @@ pub struct Body {
     pub layer: Option<String>,
     /// Every face around the outside is hidden in SketchUp, directly or through its tag.
     pub hidden: bool,
-    /// The tag and the hidden state of each cavity, for a scaled copy that lets it go.
-    pub(crate) hollow_looks: Vec<(Option<String>, bool)>,
 }
 
 impl Body {
-    /// A body of these faces, without cavities, a tag, or a reason for being open. The caller vouches
-    /// for `closed`. For tests and for callers that make their own documents.
-    pub fn new(faces: Vec<Face>, closed: bool) -> Self {
-        Self {
-            faces,
-            closed,
-            ..Self::default()
-        }
-    }
-
     /// Every face, those of the cavities included.
     pub fn all_faces(&self) -> impl Iterator<Item = &Face> {
-        self.faces.iter().chain(self.cavities.iter().flatten())
+        let cavities = self.cavities.iter().flat_map(|cavity| &cavity.faces);
+        self.faces.iter().chain(cavities)
     }
 }
 
@@ -164,7 +164,9 @@ pub struct Document {
     /// in one place, or crosses or touches itself or another, or a hole is not inside the outer
     /// loop. They are kept as they are.
     pub invalid_faces: usize,
-    /// Faces with too many corners close together to check for that, counted once per part.
+    /// Faces not checked for that, counted once per part: too many corners close together, wrong
+    /// in very many places, or past the bound on the comparing. Reading has one bound for the whole
+    /// file.
     pub unchecked_faces: usize,
     /// The unit the file shows lengths in, for display only: the document is in millimeters.
     /// `None` when the file doesn't say, or says it in a way we don't read, as files from before
@@ -173,10 +175,6 @@ pub struct Document {
     /// The SketchUp version in the file's header, such as `25.0.575`. A file saved for an older
     /// SketchUp has that older version.
     pub version: Option<String>,
-    /// Comparisons spent to check the loops of faces, which scaled copies carry on from.
-    pub(crate) compared: usize,
-    /// What the loops of each face of each part counted as when read.
-    pub(crate) judged: Vec<Vec<loops::Check>>,
 }
 
 /// Why a file was not read.

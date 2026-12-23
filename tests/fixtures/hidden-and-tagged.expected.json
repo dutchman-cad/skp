@@ -1,0 +1,11 @@
+{
+  "parts": 4,
+  "instances": 4,
+  "faces": 24,
+  "bbox": [[0, 0, 0], [96, 72, 30]],
+  "closed": [true, true, true, true],
+  "instance_hidden": [true, true, false, false],
+  "instance_tags": [null, "Notes", null, null],
+  "body_hidden": [false, false, false, true],
+  "body_tags": [null, null, "Frame", "Notes"]
+}

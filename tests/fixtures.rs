@@ -1,10 +1,14 @@
 //! Runs every `.skp` in `tests/fixtures/` and checks it against the `.expected.json` beside it:
-//! parts, instances, faces, bounding box, and closed or open per body. See tests/fixtures/README.md.
+//! parts, instances, faces, bounding box, closed or open per body, and whatever else that file
+//! asks for. See tests/fixtures/README.md.
 
 use serde::Deserialize;
 use std::path::Path;
 
+type Bbox = [[f64; 3]; 2];
+
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Expected {
     /// Component definitions, each counted once.
     parts: usize,
@@ -19,6 +23,38 @@ struct Expected {
     /// Allowed bounding-box difference in millimeters.
     #[serde(default = "tolerance")]
     tolerance_mm: f64,
+    /// Faces whose tag could not be named.
+    #[serde(default)]
+    unnamed_tags: usize,
+    // The rest are checked only when given. Lists per body follow the order of `closed`.
+    /// Cavities per body.
+    cavities: Option<Vec<usize>>,
+    /// Box around each body's outer shell, in the part's own millimeters.
+    body_bboxes: Option<Vec<Bbox>>,
+    /// Box around each cavity, body by body.
+    cavity_bboxes: Option<Vec<Bbox>>,
+    /// Box around each hole in a face, face by face.
+    hole_bboxes: Option<Vec<Bbox>>,
+    body_hidden: Option<Vec<bool>>,
+    body_tags: Option<Vec<Option<String>>>,
+    /// The instance each instance is nested in.
+    parents: Option<Vec<Option<usize>>>,
+    /// Per instance, relative to its parent: where the x, y, and z axes point, and the origin.
+    transforms: Option<Vec<[[f64; 3]; 4]>>,
+    instance_hidden: Option<Vec<bool>>,
+    instance_tags: Option<Vec<Option<String>>>,
+    instance_colors: Option<Vec<Option<[u8; 4]>>>,
+    /// Every painted face, in any order.
+    face_colors: Option<Vec<FaceColor>>,
+    /// Parts once every placement is a rotation and a move.
+    rigid_parts: Option<usize>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FaceColor {
+    rgba: [u8; 4],
+    bbox: Bbox,
 }
 
 fn tolerance() -> f64 {
@@ -61,6 +97,124 @@ fn placed_points(doc: &dutchman_skp::Document) -> Vec<[f64; 3]> {
     out
 }
 
+fn bbox<'a>(points: impl IntoIterator<Item = &'a [f64; 3]>) -> Bbox {
+    let mut out = [[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]];
+    for p in points {
+        for axis in 0..3 {
+            out[0][axis] = out[0][axis].min(p[axis]);
+            out[1][axis] = out[1][axis].max(p[axis]);
+        }
+    }
+    out
+}
+
+fn near(a: &Bbox, b: &Bbox, tolerance: f64) -> bool {
+    let mut pairs = a.as_flattened().iter().zip(b.as_flattened());
+    pairs.all(|(a, b)| (a - b).abs() <= tolerance)
+}
+
+fn check_boxes(got: &[Bbox], wanted: &[Bbox], tolerance: f64, what: &str) {
+    assert!(
+        got.len() == wanted.len() && got.iter().zip(wanted).all(|(a, b)| near(a, b, tolerance)),
+        "{what}: {got:?}, expected {wanted:?}"
+    );
+}
+
+/// The fields that only some expected files give.
+fn check_details(doc: &dutchman_skp::Document, expected: &Expected, name: &str) {
+    let tolerance = expected.tolerance_mm;
+    let bodies: Vec<_> = doc.parts.iter().flat_map(|p| p.bodies.iter()).collect();
+    assert_eq!(
+        doc.unnamed_tags, expected.unnamed_tags,
+        "{name}: unnamed tags"
+    );
+    if let Some(wanted) = &expected.cavities {
+        let got: Vec<_> = bodies.iter().map(|b| b.cavities.len()).collect();
+        assert_eq!(&got, wanted, "{name}: cavities per body");
+    }
+    if let Some(wanted) = &expected.body_bboxes {
+        let got: Vec<_> = bodies
+            .iter()
+            .map(|b| bbox(b.faces.iter().flat_map(|f| &f.outer)))
+            .collect();
+        check_boxes(&got, wanted, tolerance, &format!("{name}: body boxes"));
+    }
+    if let Some(wanted) = &expected.cavity_bboxes {
+        let got: Vec<_> = bodies
+            .iter()
+            .flat_map(|b| &b.cavities)
+            .map(|c| bbox(c.iter().flat_map(|f| &f.outer)))
+            .collect();
+        check_boxes(&got, wanted, tolerance, &format!("{name}: cavity boxes"));
+    }
+    if let Some(wanted) = &expected.hole_bboxes {
+        let got: Vec<_> = bodies
+            .iter()
+            .flat_map(|b| b.all_faces())
+            .flat_map(|f| &f.holes)
+            .map(bbox)
+            .collect();
+        check_boxes(&got, wanted, tolerance, &format!("{name}: hole boxes"));
+    }
+    if let Some(wanted) = &expected.body_hidden {
+        let got: Vec<_> = bodies.iter().map(|b| b.hidden).collect();
+        assert_eq!(&got, wanted, "{name}: hidden per body");
+    }
+    if let Some(wanted) = &expected.body_tags {
+        let got: Vec<_> = bodies.iter().map(|b| b.layer.clone()).collect();
+        assert_eq!(&got, wanted, "{name}: tag per body");
+    }
+    if let Some(wanted) = &expected.parents {
+        let got: Vec<_> = doc.instances.iter().map(|i| i.parent).collect();
+        assert_eq!(&got, wanted, "{name}: parents");
+    }
+    if let Some(wanted) = &expected.transforms {
+        assert_eq!(doc.instances.len(), wanted.len(), "{name}: transforms");
+        for (index, (instance, wanted)) in doc.instances.iter().zip(wanted).enumerate() {
+            for (column, wanted) in wanted.iter().enumerate() {
+                // The origin is a length. The axes are not, and are exact but for rounding.
+                let allowed = if column == 3 { tolerance } else { 1e-9 };
+                let got = &instance.transform[column * 4..column * 4 + 3];
+                assert!(
+                    got.iter()
+                        .zip(wanted)
+                        .all(|(a, b)| (a - b).abs() <= allowed),
+                    "{name}: instance {index}, column {column} is {got:?}, expected {wanted:?}"
+                );
+            }
+        }
+    }
+    if let Some(wanted) = &expected.instance_hidden {
+        let got: Vec<_> = doc.instances.iter().map(|i| i.hidden).collect();
+        assert_eq!(&got, wanted, "{name}: hidden per instance");
+    }
+    if let Some(wanted) = &expected.instance_tags {
+        let got: Vec<_> = doc.instances.iter().map(|i| i.layer.clone()).collect();
+        assert_eq!(&got, wanted, "{name}: tag per instance");
+    }
+    if let Some(wanted) = &expected.instance_colors {
+        let got: Vec<_> = doc.instances.iter().map(|i| i.color).collect();
+        assert_eq!(&got, wanted, "{name}: color per instance");
+    }
+    if let Some(wanted) = &expected.face_colors {
+        let got: Vec<_> = bodies
+            .iter()
+            .flat_map(|b| b.all_faces())
+            .filter_map(|f| Some((f.color?, bbox(&f.outer))))
+            .collect();
+        assert_eq!(got.len(), wanted.len(), "{name}: painted faces {got:?}");
+        for face in wanted {
+            assert!(
+                got.iter()
+                    .any(|(rgba, at)| *rgba == face.rgba && near(at, &face.bbox, tolerance)),
+                "{name}: no face painted {:?} at {:?} in {got:?}",
+                face.rgba,
+                face.bbox
+            );
+        }
+    }
+}
+
 #[test]
 fn every_fixture_matches_its_expected_file() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
@@ -100,20 +254,21 @@ fn every_fixture_matches_its_expected_file() {
             .map(|b| b.closed)
             .collect();
         assert_eq!(closed, expected.closed, "{name}: closed/open per body");
-        let points = placed_points(&doc);
-        assert!(!points.is_empty(), "{name}: no placed faces");
-        for axis in 0..3 {
-            let lo = points.iter().map(|p| p[axis]).fold(f64::INFINITY, f64::min);
-            let hi = points
-                .iter()
-                .map(|p| p[axis])
-                .fold(f64::NEG_INFINITY, f64::max);
+        check_details(&doc, &expected, &name.to_string());
+        let rigid = doc
+            .with_rigid_placements(&dutchman_skp::Limits::default())
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        if let Some(parts) = expected.rigid_parts {
+            assert_eq!(rigid.parts.len(), parts, "{name}: rigid parts");
+        }
+        for (doc, what) in [(&doc, "as read"), (&rigid, "with rigid placements")] {
+            let points = placed_points(doc);
+            assert!(!points.is_empty(), "{name}: no placed faces");
+            let got = bbox(&points);
             assert!(
-                (lo - expected.bbox[0][axis]).abs() <= expected.tolerance_mm
-                    && (hi - expected.bbox[1][axis]).abs() <= expected.tolerance_mm,
-                "{name}: bounding box axis {axis} is {lo}..{hi}, expected {}..{}",
-                expected.bbox[0][axis],
-                expected.bbox[1][axis]
+                near(&got, &expected.bbox, expected.tolerance_mm),
+                "{name}: bounding box {what} is {got:?}, expected {:?}",
+                expected.bbox
             );
         }
     }

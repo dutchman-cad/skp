@@ -1,16 +1,19 @@
 //! Maps the parsed file into a [`Document`]: inches to millimeters, loops to points, component
 //! definitions to parts, and placements to instances.
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use openskp::{CoEdge, Definition, EntityId, SkpModel};
 
 use crate::cylinders;
+use crate::flat;
 use crate::info;
+use crate::loops;
 use crate::merge::{coplanar, points};
 use crate::tags::{Budget, Tags};
 use crate::{
-    Body, Document, Error, Face, Instance, Limits, Open, OpenReason, Options, Part, Point,
+    Body, Cavity, Document, Error, Face, Instance, Limits, Open, OpenReason, Options, Part, Point,
 };
 
 /// SketchUp stores every length in inches, whatever unit the model displays.
@@ -54,12 +57,15 @@ pub(crate) fn document(
     budget.cylinder_work = options.cylinders.then_some(0);
     if !model.root().faces.is_empty() {
         doc.root = Some(0);
-        doc.parts
-            .push(part(model.root(), "Model", &look, &mut budget)?);
+        let root = part(model.root(), "Model", &look, &mut budget, 1.0)?;
+        doc.parts.push(root);
     }
-    place(&look, limits, &mut budget, &mut doc)?;
+    let short = place(&look, limits, &mut budget, &mut doc)?;
     doc.unnamed_tags = budget.unnamed_tags;
+    (doc.thin_faces, doc.bent_faces) = (budget.thin_faces, budget.bent_faces);
     doc.left_out = crate::left_out::count(model);
+    let left = &budget.compare_left;
+    (doc.invalid_faces, doc.unchecked_faces) = loops::count(&doc.parts, &short, left);
     Ok(doc)
 }
 
@@ -87,14 +93,18 @@ struct Pending<'a> {
 }
 
 /// Walks the placements from the model root, parents before children and in file order, adding a
-/// part the first time a definition is placed.
+/// part for each definition that is placed, in the order they are first placed. Returns the limit
+/// for short edges of each part.
 fn place(
     look: &Look,
     limits: &Limits,
     budget: &mut Budget,
     doc: &mut Document,
-) -> Result<(), Error> {
+) -> Result<Vec<f64>, Error> {
     let Look { model, tags } = *look;
+    // Made after the walk, when the scales they are placed at are known.
+    let first = doc.parts.len();
+    let mut found = Vec::new();
     let mut parts: HashMap<EntityId, usize> = HashMap::new();
     let mut stack = Vec::new();
     let mut visited = 0;
@@ -121,10 +131,10 @@ fn place(
         let index = match parts.get(&definition.id) {
             Some(&index) => index,
             None => {
-                doc.parts
-                    .push(part(definition, &definition.name, look, budget)?);
-                parts.insert(definition.id, doc.parts.len() - 1);
-                doc.parts.len() - 1
+                let index = first + found.len();
+                found.push(definition);
+                parts.insert(definition.id, index);
+                index
             }
         };
         if contains_itself(doc, index, next.parent) {
@@ -151,7 +161,12 @@ fn place(
             &mut stack,
         )?;
     }
-    Ok(())
+    let scales = loops::scales(&doc.instances, first + found.len());
+    for (definition, &scale) in found.into_iter().zip(scales.iter().skip(first)) {
+        let made = part(definition, &definition.name, look, budget, scale)?;
+        doc.parts.push(made);
+    }
+    Ok(scales.into_iter().map(loops::short_at).collect())
 }
 
 fn push_children<'a>(
@@ -264,20 +279,28 @@ fn part(
     name: &str,
     look: &Look,
     budget: &mut Budget,
+    scale: f64,
 ) -> Result<Part, Error> {
+    // How far a bent face may be to be split is about the shape as it is placed.
+    let limit = loops::short_at(scale);
+    let most_off = flat::MOST_SPLIT_OFF / scale;
     let faces = definition.faces.values();
     budget.unnamed_tags += faces.clone().filter(|face| look.tags.unnamed(face)).count();
     let faces = faces
         .map(|face| Bounded::new(definition, face, look))
         .collect::<Result<Vec<_>, _>>()?;
+    let faces = flat::drop_thin(faces, budget);
+    let (faces, stuck) = loops::clean(faces, limit, &budget.compare_left);
+    let faces = flat::split_bent(faces, (limit, most_off), budget);
     Ok(Part {
         name: name.to_owned(),
         guid: info::guid(&definition.guid),
-        bodies: bodies(definition, faces, look.tags, budget)?,
+        bodies: bodies(definition, faces, (&stuck, limit), look.tags, budget)?,
     })
 }
 
 /// A face with the edges of its loops, each with the direction it is walked in.
+#[derive(Clone)]
 pub(crate) struct Bounded {
     pub(crate) face: Face,
     pub(crate) edges: Vec<Side>,
@@ -285,6 +308,10 @@ pub(crate) struct Bounded {
     pub(crate) hidden: bool,
     pub(crate) front: Option<Paint>,
     pub(crate) back: Option<Paint>,
+    /// It runs the other way around than in the file.
+    pub(crate) flipped: bool,
+    /// What [`flat::flaw`] says of the face, once asked.
+    pub(crate) known: OnceCell<Option<(OpenReason, Point)>>,
 }
 
 /// One edge as a face walks it.
@@ -330,7 +357,14 @@ impl Bounded {
             hidden,
             front,
             back,
+            flipped: false,
+            known: OnceCell::new(),
         })
+    }
+
+    /// [`flat::flaw`] of the face, worked out once.
+    pub(crate) fn flaw(&self) -> Option<(OpenReason, Point)> {
+        *self.known.get_or_init(|| flat::flaw(&self.face))
     }
 
     /// The face with the paint of the side that shows. In a closed body that is its front, which
@@ -348,6 +382,9 @@ impl Bounded {
         self.face.holes.iter_mut().for_each(|hole| hole.reverse());
         reverse(&mut self.edges);
         std::mem::swap(&mut self.front, &mut self.back);
+        self.flipped = !self.flipped;
+        // The place to look may be another one now.
+        self.known.take();
     }
 
     /// Whether nothing one can see tells the two faces apart.
@@ -365,6 +402,7 @@ impl Bounded {
                 color: None,
             },
             edges: std::iter::once(outer).chain(holes).flatten().collect(),
+            known: OnceCell::new(),
             ..*self
         }
     }
@@ -442,6 +480,7 @@ fn boundary(definition: &Definition, edges: &[CoEdge]) -> Result<Boundary, Error
 fn bodies(
     definition: &Definition,
     faces: Vec<Bounded>,
+    (stuck, limit): (&HashSet<EntityId>, f64),
     tags: &Tags,
     budget: &mut Budget,
 ) -> Result<Vec<Body>, Error> {
@@ -514,10 +553,7 @@ fn bodies(
         if let Some(holder) = *holder {
             let mut faces = std::mem::take(&mut shell.faces);
             faces.iter_mut().for_each(Bounded::flip);
-            cavities
-                .entry(holder)
-                .or_default()
-                .push(coplanar(faces, true));
+            cavities.entry(holder).or_default().push(faces);
         }
     }
     let mut out = Vec::new();
@@ -525,36 +561,133 @@ fn bodies(
         if holder.is_some() {
             continue;
         }
-        let open = shell.closed.err();
-        let closed = open.is_none();
-        let tag = shell.faces.first().and_then(|bounded| bounded.tag);
-        let shared = shell.faces.iter().all(|bounded| bounded.tag == tag);
-        let layer = budget.keep(tags.name(tag.filter(|_| shared)))?;
-        let hidden = shell.faces.iter().all(|bounded| bounded.hidden);
-        let faces = coplanar(shell.faces, closed);
         let hollows = cavities.remove(&index).unwrap_or_default();
-        // Found on the final faces, while they still know their edges.
-        let cylinders = budget.cylinder_work.as_mut().map_or_else(Vec::new, |work| {
-            cylinders::find(definition, &faces, &hollows, closed, work)
-        });
-        let paint = |faces: Vec<Bounded>, closed| -> Vec<Face> {
-            let faces = faces.into_iter();
-            faces.map(|bounded| bounded.painted(closed)).collect()
-        };
-        out.push(Body {
-            layer,
-            hidden,
-            faces: paint(faces, closed),
-            cavities: hollows
-                .into_iter()
-                .map(|hollow| paint(hollow, true))
-                .collect(),
-            cylinders,
-            closed,
-            open,
-        });
+        let short = (stuck, limit);
+        finish(definition, shell, hollows, short, tags, budget, &mut out)?;
     }
     Ok(out)
+}
+
+/// Adds a shell with its cavities as one body. When a face without a plane, or an edge in `stuck`
+/// that is too short, keeps it from being solid, each cavity is a body of its own, closed if its
+/// own faces are sound.
+fn finish(
+    definition: &Definition,
+    shell: Shell,
+    hollows: Vec<Vec<Bounded>>,
+    (stuck, limit): (&HashSet<EntityId>, f64),
+    tags: &Tags,
+    budget: &mut Budget,
+    out: &mut Vec<Body>,
+) -> Result<(), Error> {
+    let open = shell.closed.err();
+    // Joining is for good, and goes by whether the body is closed. So the faces are kept as they
+    // were while one of them has no plane.
+    let mut all = std::iter::once(&shell.faces).chain(&hollows);
+    let flawed = all.any(|faces| worst(faces, stuck).is_some());
+    let kept = flawed.then(|| (shell.faces.clone(), hollows.clone()));
+    let faces = coplanar(shell.faces, open.is_none(), limit, &budget.compare_left);
+    let hollows: Vec<_> = hollows
+        .into_iter()
+        .map(|hollow| coplanar(hollow, true, limit, &budget.compare_left))
+        .collect();
+    // Looked for in the joined faces, as joining can take a thin one or a short edge in.
+    let flaws: Vec<_> = std::iter::once(&faces)
+        .chain(&hollows)
+        .map(|faces| worst(faces, stuck))
+        .collect();
+    if flaws.iter().all(Option::is_none) {
+        out.push(body(definition, faces, hollows, open, tags, budget)?);
+        return Ok(());
+    }
+    let (faces, hollows) = kept.unwrap_or((faces, hollows));
+    let own = flaws.first().copied().flatten();
+    let flaw = own.or_else(|| flaws.iter().flatten().copied().min_by_key(|flaw| flaw.0));
+    let whole = |(reason, at)| Open::whole(reason, at);
+    let open = open.or_else(|| flaw.map(whole));
+    let faces = coplanar(as_in_file(faces), false, limit, &budget.compare_left);
+    out.push(body(definition, faces, Vec::new(), open, tags, budget)?);
+    for (mut hollow, flaw) in hollows.into_iter().zip(flaws.into_iter().skip(1)) {
+        let faces = match flaw {
+            // As a solid of its own, it looks the other way.
+            None => {
+                hollow.iter_mut().for_each(Bounded::flip);
+                coplanar(hollow, true, limit, &budget.compare_left)
+            }
+            Some(_) => coplanar(as_in_file(hollow), false, limit, &budget.compare_left),
+        };
+        let open = flaw.map(whole);
+        out.push(body(definition, faces, Vec::new(), open, tags, budget)?);
+    }
+    Ok(())
+}
+
+/// The first reason these faces of one shell can't be part of a solid.
+fn worst(faces: &[Bounded], stuck: &HashSet<EntityId>) -> Option<(OpenReason, Point)> {
+    let flaws = faces.iter().filter_map(Bounded::flaw);
+    let flaws = flaws.chain(loops::short_edge(faces, stuck));
+    flaws.min_by_key(|&(reason, _)| reason)
+}
+
+/// The faces running as the file has them, so that front and back are what they were.
+fn as_in_file(mut faces: Vec<Bounded>) -> Vec<Bounded> {
+    for face in faces.iter_mut().filter(|face| face.flipped) {
+        face.flip();
+    }
+    faces
+}
+
+fn body(
+    definition: &Definition,
+    faces: Vec<Bounded>,
+    hollows: Vec<Vec<Bounded>>,
+    open: Option<Open>,
+    tags: &Tags,
+    budget: &mut Budget,
+) -> Result<Body, Error> {
+    let closed = open.is_none();
+    let (layer, hidden) = shown(&faces, tags, budget)?;
+    let looks: Vec<_> = hollows
+        .iter()
+        .map(|hollow| shown(hollow, tags, budget))
+        .collect::<Result<_, _>>()?;
+    // Found on the final faces, while they still know their edges.
+    let cylinders = budget.cylinder_work.as_mut().map_or_else(Vec::new, |work| {
+        cylinders::find(definition, &faces, &hollows, closed, work)
+    });
+    let paint = |faces: Vec<Bounded>, closed| -> Vec<Face> {
+        let faces = faces.into_iter();
+        faces.map(|bounded| bounded.painted(closed)).collect()
+    };
+    Ok(Body {
+        layer,
+        hidden,
+        faces: paint(faces, closed),
+        cavities: hollows
+            .into_iter()
+            .zip(looks)
+            .map(|(hollow, (layer, hidden))| Cavity {
+                faces: paint(hollow, true),
+                layer,
+                hidden,
+            })
+            .collect(),
+        cylinders,
+        closed,
+        open,
+    })
+}
+
+/// The tag all these faces have, and whether they are all hidden.
+fn shown(
+    faces: &[Bounded],
+    tags: &Tags,
+    budget: &mut Budget,
+) -> Result<(Option<String>, bool), Error> {
+    let tag = faces.first().and_then(|bounded| bounded.tag);
+    let shared = faces.iter().all(|bounded| bounded.tag == tag);
+    let layer = budget.keep(tags.name(tag.filter(|_| shared)))?;
+    Ok((layer, faces.iter().all(|bounded| bounded.hidden)))
 }
 
 /// The middle of an edge, found on the first face that walks it.
@@ -810,14 +943,14 @@ pub(crate) fn length(p: Point) -> f64 {
 }
 
 /// Union-find over face indices; each group is named by its lowest index.
-struct Groups(Vec<usize>);
+pub(crate) struct Groups(Vec<usize>);
 
 impl Groups {
-    fn new(count: usize) -> Self {
+    pub(crate) fn new(count: usize) -> Self {
         Groups((0..count).collect())
     }
 
-    fn first(&mut self, mut index: usize) -> usize {
+    pub(crate) fn first(&mut self, mut index: usize) -> usize {
         while let Some(&up) = self.0.get(index) {
             if up == index {
                 break;
@@ -831,7 +964,7 @@ impl Groups {
         index
     }
 
-    fn join(&mut self, a: usize, b: usize) {
+    pub(crate) fn join(&mut self, a: usize, b: usize) {
         let (a, b) = (self.first(a), self.first(b));
         if let Some(slot) = self.0.get_mut(a.max(b)) {
             *slot = a.min(b);
@@ -913,7 +1046,8 @@ pub(crate) mod tests {
         let model = &SkpModel::default();
         let tags = &Tags::new(model);
         let look = Look { model, tags };
-        part(definition, "", &look, &mut Budget::new(&Limits::default()))
+        let budget = &mut Budget::new(&Limits::default());
+        part(definition, "", &look, budget, 1.0)
     }
 
     pub(crate) fn mapped(definition: &Definition) -> Vec<Body> {
@@ -1024,7 +1158,7 @@ pub(crate) mod tests {
         assert_eq!(summary(&bodies), [(6, true), (6, true)]);
         assert_eq!(cavities(&bodies), [1, 0]);
         let inner = Body {
-            faces: bodies[0].cavities[0].clone(),
+            faces: bodies[0].cavities[0].faces.clone(),
             ..bodies[1].clone()
         };
         assert!((volume(&inner) + 8.0).abs() < 1e-6);
@@ -1046,7 +1180,7 @@ pub(crate) mod tests {
         let bodies = mapped(&shape(&points, &faces));
         assert_eq!(summary(&bodies), [(6, true)]);
         assert_eq!(cavities(&bodies), [1]);
-        assert_eq!(bodies[0].cavities[0].len(), 4);
+        assert_eq!(bodies[0].cavities[0].faces.len(), 4);
     }
 
     #[test]
@@ -1185,6 +1319,8 @@ pub(crate) mod tests {
                     hidden: false,
                     front: None,
                     back: None,
+                    flipped: false,
+                    known: OnceCell::new(),
                 }],
                 closed: Ok(Closed {
                     volume: 1.0,
@@ -1197,6 +1333,81 @@ pub(crate) mod tests {
         assert!(holders(&shells, &mut 0).is_ok());
         let mut nearly = MOST_CAVITY_WORK - 500_000;
         assert!(holders(&shells, &mut nearly).is_err());
+    }
+
+    /// A hollow box with one corner raised by 1 mm, the faces of the hollow red in front and blue
+    /// behind.
+    fn bent_hollow(corner: usize) -> Vec<Body> {
+        let mut points = corners([0.0; 3], [10.0; 3]);
+        points.extend(corners([4.0; 3], [6.0; 3]));
+        points[corner][2] += 1.0 / MM_PER_INCH;
+        let mut faces = box_faces(0);
+        faces.extend(box_faces(8).into_iter().map(|mut face| {
+            face[0].reverse();
+            face
+        }));
+        let definition = shape(&points, &faces);
+        let model = &SkpModel::default();
+        let tags = &Tags::new(model);
+        let look = Look { model, tags };
+        let mut faces: Vec<Bounded> = definition
+            .faces
+            .values()
+            .map(|face| Bounded::new(&definition, face, &look).unwrap())
+            .collect();
+        for face in faces.iter_mut().skip(6) {
+            (face.front, face.back) = (Some(RED), Some(BLUE));
+        }
+        let mut budget = Budget::new(&Limits::default());
+        let none = (&HashSet::new(), loops::SHORT);
+        bodies(&definition, faces, none, tags, &mut budget).unwrap()
+    }
+
+    const RED: Paint = [255, 0, 0, 255];
+    const BLUE: Paint = [0, 0, 255, 255];
+
+    fn colored(body: &Body, color: Paint) -> bool {
+        body.faces.iter().all(|face| face.color == Some(color))
+    }
+
+    #[test]
+    fn a_body_remembers_how_each_cavity_shows() {
+        let mut points = corners([0.0; 3], [10.0; 3]);
+        points.extend(corners([4.0; 3], [6.0; 3]));
+        let mut faces = box_faces(0);
+        faces.extend(box_faces(8).into_iter().map(|mut face| {
+            face[0].reverse();
+            face
+        }));
+        let mut definition = shape(&points, &faces);
+        for (id, face) in &mut definition.faces {
+            face.hidden = *id >= 6;
+        }
+        let bodies = mapped(&definition);
+        assert!(!bodies[0].hidden);
+        let cavity = &bodies[0].cavities[0];
+        assert_eq!((&cavity.layer, cavity.hidden), (&None, true));
+    }
+
+    #[test]
+    fn a_sound_cavity_of_a_bent_body_is_a_solid_of_its_own() {
+        let bodies = bent_hollow(7);
+        assert_eq!(summary(&bodies), [(6, false), (6, true)]);
+        assert_eq!(cavities(&bodies), [0, 0]);
+        assert_eq!(bodies[0].open.unwrap().reason, OpenReason::BentFace);
+        // Turned outward, what faces out is the back in the file.
+        assert!((volume(&bodies[1]) - 8.0).abs() < 1e-6);
+        assert!(colored(&bodies[1], BLUE));
+    }
+
+    #[test]
+    fn a_bent_cavity_keeps_its_direction_and_its_front_paint() {
+        let bodies = bent_hollow(15);
+        assert_eq!(summary(&bodies), [(6, false), (6, false)]);
+        assert_eq!(cavities(&bodies), [0, 0]);
+        assert!(bodies.iter().all(|body| body.open.is_some()));
+        assert!(volume(&bodies[1]) < -7.0);
+        assert!(colored(&bodies[1], RED));
     }
 
     #[test]

@@ -25,9 +25,14 @@ tag. The reader counts the faces where it isn't.
 Paint comes as a color with its opacity, on the side of a face that shows, or on a whole placement.
 Textures are left out, and only their base color is kept.
 
+Also left out are imported pictures, edges that no face uses, texts, dimensions, guides, section
+planes, scenes, and components that are placed nowhere. `Document::left_out` counts each kind, and
+textured materials, so that a caller can tell the user. Section planes are counted only in files
+from before SketchUp 2021. A file without any faces that has some of
+these is refused with `Error::NoFaces`, which says what it holds.
+
 Neighboring faces that lie in one plane and look the same come as one face.
-Imported pictures are left out. The plan is in the
-[spec issue](https://github.com/dutchman-cad/skp/issues/1). Help is welcome.
+The plan is in the [spec issue](https://github.com/dutchman-cad/skp/issues/1). Help is welcome.
 
 ## Running the tests
 

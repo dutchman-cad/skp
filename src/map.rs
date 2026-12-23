@@ -46,6 +46,7 @@ pub(crate) fn document(model: &SkpModel, limits: &Limits) -> Result<Document, Er
     }
     place(&look, limits, &mut budget, &mut doc)?;
     doc.unnamed_tags = budget.unnamed_tags;
+    doc.left_out = crate::left_out::count(model);
     Ok(doc)
 }
 

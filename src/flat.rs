@@ -52,6 +52,19 @@ pub(crate) fn flaw(face: &Face) -> Option<(OpenReason, Point)> {
     (!flat).then_some((OpenReason::BentFace, worst))
 }
 
+/// Whether `joined` has no flaw, or one that a face it is made of already had: the same kind at
+/// the same corner, and no worse.
+pub(crate) fn adds_no_flaw<'a>(joined: &Face, mut sources: impl Iterator<Item = &'a Face>) -> bool {
+    let Some((reason, at)) = flaw(joined) else {
+        return true;
+    };
+    let off = measure(joined).0;
+    sources.any(|source| {
+        let same = flaw(source) == Some((reason, at));
+        same && (reason != OpenReason::BentFace || off <= measure(source).0 * (1.0 + 1e-6))
+    })
+}
+
 /// What is wrong with a face of a scaled copy, made from `before`, which had a plane. The corners
 /// are in the order the caller gets, so it is thin only when the caller could make no plane of it.
 /// Scaling takes how far corners are off along with the size, so it is bent only when it is off by
@@ -854,6 +867,31 @@ mod tests {
             triangle == [0, 2, 3]
         };
         assert!(!found.into_iter().any(needle), "a needle");
+    }
+
+    #[test]
+    fn a_join_may_keep_a_bend_but_not_make_one() {
+        let square = |lifted: usize, by: f64, from: f64| {
+            let mut outer = vec![
+                [from, 0.0, 0.0],
+                [from + 10.0, 0.0, 0.0],
+                [from + 10.0, 10.0, 0.0],
+                [from, 10.0, 0.0],
+            ];
+            outer[lifted][2] = by;
+            Face {
+                outer,
+                holes: Vec::new(),
+                color: None,
+            }
+        };
+        let (bent, sound) = (square(2, 0.01, 0.0), square(2, 0.0, 10.0));
+        let sources = || [&bent, &sound].into_iter();
+        assert!(adds_no_flaw(&sound, sources()));
+        assert!(adds_no_flaw(&bent, sources()));
+        // Bent at another corner, and bent further.
+        assert!(!adds_no_flaw(&square(1, 0.01, 0.0), sources()));
+        assert!(!adds_no_flaw(&square(2, 0.02, 0.0), sources()));
     }
 
     #[test]

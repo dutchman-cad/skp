@@ -1,9 +1,10 @@
 //! Placements as a rotation and a move, with any scale or shear applied to the geometry instead.
 
-use std::collections::HashMap;
+use std::cell::Cell;
+use std::collections::{HashMap, HashSet};
 
 use crate::flat::{self, copy_flaw, flaw};
-use crate::loops::{self, SHORT};
+use crate::loops::{self, Check, MOST_COMPARED, SHORT};
 use crate::{
     Body, Cylinder, Document, Error, Face, Instance, Limits, Open, OpenReason, Part, Point,
 };
@@ -33,10 +34,15 @@ impl Document {
             ..Document::default()
         };
         let mut parts: HashMap<(usize, [i64; 9]), usize> = HashMap::new();
-        let mut split_work = 0;
-        // By part, the most faces that one of its scaled copies has newly thin, bent, invalid,
-        // and unchecked, so that a face counts once however many copies there are.
-        let mut newly: HashMap<usize, [usize; 4]> = HashMap::new();
+        let mut work = Work {
+            split: 0,
+            compare: Cell::new(MOST_COMPARED.saturating_sub(self.compared)),
+        };
+        let short = loops::limits(&self.instances, self.parts.len());
+        // By part: how its faces were judged, and which of them copies newly fault, so that a face
+        // counts once however many copies there are.
+        let mut before: HashMap<usize, Vec<Check>> = HashMap::new();
+        let mut found: HashMap<usize, Found> = HashMap::new();
         // What is applied to the geometry of each instance's part, to carry down to its children.
         let mut copied = 0_usize;
         let mut applied: Vec<Linear> = Vec::with_capacity(self.instances.len());
@@ -75,20 +81,25 @@ impl Document {
                         Ok(())
                     };
                     count(bytes(source))?;
-                    let (copy, thin, bent) =
-                        scaled(source, &rest, &mut split_work).ok_or_else(vast)?;
+                    let limit = short.get(instance.part).copied().unwrap_or(SHORT);
+                    // A larger copy elsewhere may have left edges that are short at this size.
+                    // Rounding in a rotation is no scale.
+                    let check = rest != IDENTITY || limit < SHORT * (1.0 - TOLERANCE);
+                    // Kept from reading, and worked out here for a document put together by hand.
+                    let judged = match self.judged.get(instance.part) {
+                        Some(judged) => judged.as_slice(),
+                        None if check => before.entry(instance.part).or_insert_with(|| {
+                            let faces = source.bodies.iter().flat_map(Body::all_faces);
+                            let judged = faces.map(|face| loops::judge(face, limit, &work.compare));
+                            judged.collect()
+                        }),
+                        None => &[],
+                    };
+                    let found = found.entry(instance.part).or_default();
+                    let copy = scaled(source, &rest, check.then_some(judged), found, &mut work)
+                        .ok_or_else(vast)?;
                     // Splitting bent faces makes it larger.
                     count(bytes(&copy).saturating_sub(bytes(source)))?;
-                    if rest != IDENTITY {
-                        let faulty = |part: &Part| loops::count(std::slice::from_ref(part), &[]);
-                        let ((invalid, unchecked), before) = (faulty(&copy), faulty(source));
-                        let invalid = invalid.saturating_sub(before.0);
-                        let unchecked = unchecked.saturating_sub(before.1);
-                        let most = newly.entry(instance.part).or_default();
-                        for (most, new) in most.iter_mut().zip([thin, bent, invalid, unchecked]) {
-                            *most = (*most).max(new);
-                        }
-                    }
                     out.parts.push(copy);
                     parts.insert(key, out.parts.len() - 1);
                     out.parts.len() - 1
@@ -101,14 +112,30 @@ impl Document {
                 ..instance.clone()
             });
         }
-        for [thin, bent, invalid, unchecked] in newly.into_values() {
-            out.thin_faces += thin;
-            out.bent_faces += bent;
-            out.invalid_faces += invalid;
-            out.unchecked_faces += unchecked;
+        for found in found.into_values() {
+            out.thin_faces += found.thin.len();
+            out.bent_faces += found.bent.len();
+            out.invalid_faces += found.invalid.len();
+            out.unchecked_faces += found.unchecked.len();
         }
+        out.compared = MOST_COMPARED - work.compare.get();
         Ok(out)
     }
+}
+
+/// What is left of the limits that all copies of one document share.
+struct Work {
+    split: usize,
+    compare: Cell<usize>,
+}
+
+/// The faces of one part that scaled copies newly fault, by their place among all of its faces.
+#[derive(Default)]
+struct Found {
+    thin: HashSet<usize>,
+    bent: HashSet<usize>,
+    invalid: HashSet<usize>,
+    unchecked: HashSet<usize>,
 }
 
 /// About how much memory a copy of a part takes, with everything it owns.
@@ -122,8 +149,11 @@ fn bytes(part: &Part) -> usize {
         let tag = body.layer.as_ref().map_or(0, String::len);
         let cylinders = body.cylinders.iter().map(Cylinder::bytes);
         // A body that turns open gives each cavity a body and a tag of its own.
-        let own = (size_of::<Body>() + tag).saturating_mul(1 + body.cavities.len());
-        own.saturating_add(faces.sum::<usize>() + cylinders.sum::<usize>())
+        let own = size_of::<Body>().saturating_mul(1 + body.cavities.len());
+        let looks = body.hollow_looks.iter();
+        let tags = looks.map(|(tag, _)| tag.as_ref().map_or(0, String::len));
+        let tags = tag + tags.sum::<usize>();
+        own.saturating_add(tags + faces.sum::<usize>() + cylinders.sum::<usize>())
     });
     let guid = part.guid.as_ref().map_or(0, String::len);
     size_of::<Part>() + part.name.len() + guid + bodies.sum::<usize>()
@@ -164,45 +194,73 @@ fn factor(linear: &Linear) -> Option<(Linear, Linear)> {
     })
 }
 
-/// A part with `rest` applied to its points, and how many of its faces that leaves too thin for
-/// a plane, and how many bent. `rest` never mirrors, so boundaries keep their direction. `None`
-/// when a point ends up too large to be a number.
-fn scaled(part: &Part, rest: &Linear, work: &mut usize) -> Option<(Part, usize, usize)> {
-    let source_bodies = &part.bodies;
-    let mut part = part.clone();
-    let mut counts = (0, 0);
-    if *rest != IDENTITY {
-        // The GUID names the definition's own shape.
-        part.guid = None;
+/// A part with `rest` applied to its points. `rest` never mirrors, so boundaries keep their
+/// direction. With `judged`, how the faces of `part` were judged when read, the copy is checked
+/// again, and `found` gets what is newly wrong. `None` when a point ends up too large to be a
+/// number.
+fn scaled(
+    source: &Part,
+    rest: &Linear,
+    judged: Option<&[Check]>,
+    found: &mut Found,
+    work: &mut Work,
+) -> Option<Part> {
+    let mut part = source.clone();
+    let Some(judged) = judged else {
+        return Some(part);
+    };
+    let moved = *rest != IDENTITY;
+    {
         let mut bodies = Vec::with_capacity(part.bodies.len());
         let copies = std::mem::take(&mut part.bodies);
-        for (mut body, source) in copies.into_iter().zip(source_bodies) {
-            if let Some(open) = &mut body.open {
-                open.at = apply(rest, open.at);
-                if !open.at.iter().all(|value| value.is_finite()) {
-                    return None;
-                }
-            }
-            let cavities = body.cavities.iter_mut().flatten();
-            for Face { outer, holes, .. } in body.faces.iter_mut().chain(cavities) {
-                for point in outer.iter_mut().chain(holes.iter_mut().flatten()) {
-                    *point = apply(rest, *point);
-                    if !point.iter().all(|value| value.is_finite()) {
+        let mut start = 0;
+        for (mut body, source) in copies.into_iter().zip(&source.bodies) {
+            if moved {
+                if let Some(open) = &mut body.open {
+                    open.at = apply(rest, open.at);
+                    if !open.at.iter().all(|value| value.is_finite()) {
                         return None;
                     }
                 }
+                let cavities = body.cavities.iter_mut().flatten();
+                for Face { outer, holes, .. } in body.faces.iter_mut().chain(cavities) {
+                    for point in outer.iter_mut().chain(holes.iter_mut().flatten()) {
+                        *point = apply(rest, *point);
+                        if !point.iter().all(|value| value.is_finite()) {
+                            return None;
+                        }
+                    }
+                }
+                // A cylinder that is no longer round is left to its faces.
+                let cylinders = body.cylinders.iter();
+                body.cylinders = cylinders
+                    .filter_map(|c| c.transformed(|p| apply(rest, p)))
+                    .collect();
             }
-            // A cylinder that is no longer round is left to its faces.
-            let cylinders = body.cylinders.iter();
-            body.cylinders = cylinders
-                .filter_map(|c| c.transformed(|p| apply(rest, p)))
-                .collect();
             let short = loops::rescaled(&mut body);
-            check_planes(body, source, short, work, &mut counts, &mut bodies);
+            // Judged before bent faces are split, while each is still in its place.
+            let mut index = start;
+            for face in body.all_faces() {
+                let was = judged.get(index).copied();
+                match loops::judge(face, SHORT, &work.compare) {
+                    Check::Invalid if was != Some(Check::Invalid) => found.invalid.insert(index),
+                    Check::Unchecked if was != Some(Check::Unchecked) => {
+                        found.unchecked.insert(index)
+                    }
+                    _ => false,
+                };
+                index += 1;
+            }
+            check_planes(body, source, short, (start, &mut *found), work, &mut bodies);
+            start = index;
+        }
+        // The GUID names the definition's own shape.
+        if moved || bodies != source.bodies {
+            part.guid = None;
         }
         part.bodies = bodies;
     }
-    Some((part, counts.0, counts.1))
+    Some(part)
 }
 
 /// One shell of a scaled body, with its bent faces split.
@@ -239,13 +297,14 @@ impl Shell {
 /// Scaling can leave a face of `source` without a plane, as [`copy_flaw`] sees it. A newly bent
 /// one is split as when the file was read, and stays whole where that is not certain. Where a face
 /// then has no plane, or a shell has an edge in `short`, the body is not closed, and each of its
-/// cavities is a body of its own. `counts` has the faces that became too thin, and bent.
+/// cavities is a body of its own. `found` gets the faces that became too thin, and bent, counted
+/// from `first`.
 fn check_planes(
     mut body: Body,
     source: &Body,
     short: Vec<Option<(OpenReason, Point)>>,
-    work: &mut usize,
-    counts: &mut (usize, usize),
+    (first, found): (usize, &mut Found),
+    work: &mut Work,
     out: &mut Vec<Body>,
 ) {
     // A face that had no plane before is left as it was.
@@ -267,6 +326,7 @@ fn check_planes(
         std::iter::once(std::mem::take(&mut body.faces)).chain(std::mem::take(&mut body.cavities));
     let mut changed = changed.into_iter();
     let mut start = 0;
+    let mut place = 0;
     let shells: Vec<Shell> = shells
         .zip(short)
         .map(|(shell, short)| {
@@ -278,22 +338,29 @@ fn check_planes(
             };
             start += shell.len();
             for face in shell {
-                let mut wrong = changed.next().flatten();
+                let wrong = changed.next().flatten();
+                // Where it was among all faces of the part.
+                let index = first + place;
+                place += 1;
                 match wrong {
                     Some((OpenReason::BentFace, _)) => {
-                        counts.1 += 1;
-                        if let Some(triangles) = flat::split_face(&face, &mut joined, work, SHORT) {
+                        found.bent.insert(index);
+                        let split = &mut work.split;
+                        if let Some(triangles) = flat::split_face(&face, &mut joined, split, SHORT)
+                        {
                             made.moved.push(None);
                             made.faces.extend(triangles);
                             continue;
                         }
                     }
-                    Some(_) => counts.0 += 1,
+                    Some(_) => {
+                        found.thin.insert(index);
+                    }
                     None => {}
                 }
-                if let Some(found) = wrong {
-                    if made.worst.is_none_or(|worst| found.0 < worst.0) {
-                        made.worst = Some(found);
+                if let Some(wrong) = wrong {
+                    if made.worst.is_none_or(|worst| wrong.0 < worst.0) {
+                        made.worst = Some(wrong);
                     }
                 }
                 made.moved.push(Some(made.faces.len()));
@@ -318,9 +385,11 @@ fn check_planes(
             body.cylinders = outer.cylinders(&cylinders, 0).collect();
             body.faces = std::mem::take(&mut outer.faces);
         }
-        let (layer, hidden) = (body.layer.clone(), body.hidden);
+        let mut looks = std::mem::take(&mut body.hollow_looks).into_iter();
+        let hidden = body.hidden;
         out.push(body);
         for mut shell in shells {
+            let (layer, hidden) = looks.next().unwrap_or((None, hidden));
             let sound = shell.worst.is_none();
             let mut on: Vec<_> = shell.cylinders(&cylinders, 0).collect();
             if sound {
@@ -339,8 +408,9 @@ fn check_planes(
                 cylinders: on,
                 closed: sound,
                 open: shell.worst.map(whole),
-                layer: layer.clone(),
+                layer,
                 hidden,
+                hollow_looks: Vec::new(),
             });
         }
         return;
@@ -442,6 +512,7 @@ mod tests {
             open: None,
             layer: None,
             hidden: false,
+            hollow_looks: Vec::new(),
         };
         let part = |name: &str| Part {
             name: name.into(),
@@ -460,6 +531,8 @@ mod tests {
             unchecked_faces: 0,
             unit: None,
             version: None,
+            compared: 0,
+            judged: Vec::new(),
         }
     }
 
@@ -630,6 +703,61 @@ mod tests {
     }
 
     #[test]
+    fn faces_that_different_copies_fault_each_count() {
+        let mut doc = document(Vec::new());
+        let body = &mut doc.parts[0].bodies[0];
+        body.faces = vec![body.faces[0].clone(), body.faces[0].clone()];
+        body.cavities = Vec::new();
+        // Slivers that flattening one way, and not the other, leaves without a plane.
+        body.faces[0].outer = vec![[0.0; 3], [100.0, 0.0, 0.0], [50.0, 1e-6, 0.0]];
+        body.faces[1].outer = vec![[0.0; 3], [1e-6, 50.0, 0.0], [0.0, 100.0, 0.0]];
+        let flat_y = [[1.0, 0.0, 0.0], [0.0, 1e-5, 0.0], [0.0, 0.0, 1.0]];
+        let flat_x = [[1e-5, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let twice_flat_y = [[2.0, 0.0, 0.0], [0.0, 1e-5, 0.0], [0.0, 0.0, 1.0]];
+        doc.instances = [flat_y, flat_x, twice_flat_y]
+            .map(|scale| placed(0, None, scale, [0.0; 3]))
+            .to_vec();
+        let rigid = doc.with_rigid_placements(&Limits::default()).unwrap();
+        assert_eq!(rigid.thin_faces, 2);
+    }
+
+    #[test]
+    fn copies_share_one_budget_of_comparisons() {
+        let corners = 3000;
+        let mut doc = document(Vec::new());
+        let body = &mut doc.parts[0].bodies[0];
+        body.cavities = Vec::new();
+        body.faces[0].outer = (0..corners)
+            .map(|i| {
+                let (sin, cos) =
+                    (f64::from(i) * std::f64::consts::TAU / f64::from(corners)).sin_cos();
+                [1000.0 * cos, 1000.0 * sin, 0.0]
+            })
+            .collect();
+        let compared = |doc: &Document, scales: u32| {
+            let mut doc = doc.clone();
+            doc.instances = (0..scales)
+                .map(|i| {
+                    let s = f64::from(i + 2);
+                    let scale = [[s, 0.0, 0.0], [0.0, s, 0.0], [0.0, 0.0, s]];
+                    placed(0, None, scale, [0.0; 3])
+                })
+                .collect();
+            let rigid = doc.with_rigid_placements(&Limits::default()).unwrap();
+            (rigid.compared - doc.compared, rigid.unchecked_faces)
+        };
+        // The source is judged once, however many copies there are.
+        let ((one, _), (two, _), (three, _)) =
+            (compared(&doc, 1), compared(&doc, 2), compared(&doc, 3));
+        assert!(two - one < one && three - two < one);
+        // With little left, no more than that is done, and the face, sound when read, counts as
+        // unchecked.
+        doc.judged = vec![vec![Check::Valid], vec![Check::Valid]];
+        doc.compared = MOST_COMPARED - 1000;
+        assert_eq!(compared(&doc, 50), (1000, 1));
+    }
+
+    #[test]
     fn a_flattened_component_is_refused() {
         let flat = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 0.0]];
         let doc = document(vec![placed(0, None, flat, [0.0; 3])]);
@@ -656,6 +784,7 @@ mod tests {
                 open: None,
                 layer: None,
                 hidden: false,
+                hollow_looks: Vec::new(),
             }],
         });
         let limits = Limits {

@@ -1,9 +1,11 @@
 //! SketchUp's tags, called layers before 2020: their names, and which are switched off.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 
 use openskp::{EntityId, SkpModel};
 
+use crate::loops::MOST_COMPARED;
 use crate::{Error, Limits};
 
 /// What SketchUp calls the tag of everything that has none.
@@ -94,6 +96,8 @@ pub(crate) struct Budget {
     pub(crate) unnamed_tags: usize,
     /// Steps spent to split bent faces.
     pub(crate) split_work: usize,
+    /// Comparisons left to check the loops of faces with.
+    pub(crate) compare_left: Cell<usize>,
     /// Faces too thin for a plane, and faces bent out of theirs. Counted, not limited.
     pub(crate) thin_faces: usize,
     pub(crate) bent_faces: usize,
@@ -108,6 +112,7 @@ impl Budget {
             cylinder_work: None,
             unnamed_tags: 0,
             split_work: 0,
+            compare_left: Cell::new(MOST_COMPARED),
             thin_faces: 0,
             bent_faces: 0,
         }

@@ -61,7 +61,8 @@ a bent face makes no new edge that short. Faces
 are not joined into one whose loops would newly touch. A face whose outer loop touches itself at a corner
 is split there when that is exact. Nothing else is repaired: `Document::invalid_faces` counts the
 faces whose loops cross or touch, or have a hole outside, and `Document::unchecked_faces` those with
-too many corners to check.
+too many corners to check, or wrong in very many places. A document and its scaled copies share one
+bound on the comparing, and faces past it count as unchecked too.
 
 Round shapes come as flat faces. `read_with` with `Options { cylinders: true }` also reports right
 circular cylinders, full and partial, in `Body::cylinders`, with the faces each one stands for and

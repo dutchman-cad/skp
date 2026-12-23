@@ -79,6 +79,8 @@ pub struct Body {
     pub layer: Option<String>,
     /// Every face around the outside is hidden in SketchUp, directly or through its tag.
     pub hidden: bool,
+    /// The tag and the hidden state of each cavity, for a scaled copy that lets it go.
+    pub(crate) hollow_looks: Vec<(Option<String>, bool)>,
 }
 
 impl Body {
@@ -161,6 +163,10 @@ pub struct Document {
     /// The SketchUp version in the file's header, such as `25.0.575`. A file saved for an older
     /// SketchUp has that older version.
     pub version: Option<String>,
+    /// Comparisons spent to check the loops of faces, which scaled copies carry on from.
+    pub(crate) compared: usize,
+    /// What the loops of each face of each part counted as when read.
+    pub(crate) judged: Vec<Vec<loops::Check>>,
 }
 
 /// Why a file was not read.

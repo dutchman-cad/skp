@@ -63,7 +63,9 @@ pub(crate) fn document(
     doc.unnamed_tags = budget.unnamed_tags;
     (doc.thin_faces, doc.bent_faces) = (budget.thin_faces, budget.bent_faces);
     doc.left_out = crate::left_out::count(model);
-    (doc.invalid_faces, doc.unchecked_faces) = loops::count(&doc.parts, &short);
+    let left = &budget.compare_left;
+    (doc.invalid_faces, doc.unchecked_faces, doc.judged) = loops::count(&doc.parts, &short, left);
+    doc.compared = loops::MOST_COMPARED - left.get();
     Ok(doc)
 }
 
@@ -285,7 +287,7 @@ fn part(
         .map(|face| Bounded::new(definition, face, look))
         .collect::<Result<Vec<_>, _>>()?;
     let faces = flat::drop_thin(faces, budget);
-    let (faces, stuck) = loops::clean(faces, limit);
+    let (faces, stuck) = loops::clean(faces, limit, &budget.compare_left);
     let faces = flat::split_bent(faces, limit, budget);
     Ok(Part {
         name: name.to_owned(),
@@ -570,10 +572,10 @@ fn finish(
     let mut all = std::iter::once(&shell.faces).chain(&hollows);
     let flawed = all.any(|faces| worst(faces, stuck).is_some());
     let kept = flawed.then(|| (shell.faces.clone(), hollows.clone()));
-    let faces = coplanar(shell.faces, open.is_none(), limit);
+    let faces = coplanar(shell.faces, open.is_none(), limit, &budget.compare_left);
     let hollows: Vec<_> = hollows
         .into_iter()
-        .map(|hollow| coplanar(hollow, true, limit))
+        .map(|hollow| coplanar(hollow, true, limit, &budget.compare_left))
         .collect();
     // Looked for in the joined faces, as joining can take a thin one or a short edge in.
     let flaws: Vec<_> = std::iter::once(&faces)
@@ -589,16 +591,16 @@ fn finish(
     let flaw = own.or_else(|| flaws.iter().flatten().copied().min_by_key(|flaw| flaw.0));
     let whole = |(reason, at)| Open::whole(reason, at);
     let open = open.or_else(|| flaw.map(whole));
-    let faces = coplanar(as_in_file(faces), false, limit);
+    let faces = coplanar(as_in_file(faces), false, limit, &budget.compare_left);
     out.push(body(definition, faces, Vec::new(), open, tags, budget)?);
     for (mut hollow, flaw) in hollows.into_iter().zip(flaws.into_iter().skip(1)) {
         let faces = match flaw {
             // As a solid of its own, it looks the other way.
             None => {
                 hollow.iter_mut().for_each(Bounded::flip);
-                coplanar(hollow, true, limit)
+                coplanar(hollow, true, limit, &budget.compare_left)
             }
-            Some(_) => coplanar(as_in_file(hollow), false, limit),
+            Some(_) => coplanar(as_in_file(hollow), false, limit, &budget.compare_left),
         };
         let open = flaw.map(whole);
         out.push(body(definition, faces, Vec::new(), open, tags, budget)?);
@@ -630,10 +632,11 @@ fn body(
     budget: &mut Budget,
 ) -> Result<Body, Error> {
     let closed = open.is_none();
-    let tag = faces.first().and_then(|bounded| bounded.tag);
-    let shared = faces.iter().all(|bounded| bounded.tag == tag);
-    let layer = budget.keep(tags.name(tag.filter(|_| shared)))?;
-    let hidden = faces.iter().all(|bounded| bounded.hidden);
+    let (layer, hidden) = shown(&faces, tags, budget)?;
+    let hollow_looks: Vec<_> = hollows
+        .iter()
+        .map(|hollow| shown(hollow, tags, budget))
+        .collect::<Result<_, _>>()?;
     // Found on the final faces, while they still know their edges.
     let cylinders = budget.cylinder_work.as_mut().map_or_else(Vec::new, |work| {
         cylinders::find(definition, &faces, &hollows, closed, work)
@@ -653,7 +656,20 @@ fn body(
         cylinders,
         closed,
         open,
+        hollow_looks,
     })
+}
+
+/// The tag all these faces have, and whether they are all hidden.
+fn shown(
+    faces: &[Bounded],
+    tags: &Tags,
+    budget: &mut Budget,
+) -> Result<(Option<String>, bool), Error> {
+    let tag = faces.first().and_then(|bounded| bounded.tag);
+    let shared = faces.iter().all(|bounded| bounded.tag == tag);
+    let layer = budget.keep(tags.name(tag.filter(|_| shared)))?;
+    Ok((layer, faces.iter().all(|bounded| bounded.hidden)))
 }
 
 /// The middle of an edge, found on the first face that walks it.
@@ -1333,6 +1349,24 @@ pub(crate) mod tests {
 
     fn colored(body: &Body, color: Paint) -> bool {
         body.faces.iter().all(|face| face.color == Some(color))
+    }
+
+    #[test]
+    fn a_body_remembers_how_each_cavity_shows() {
+        let mut points = corners([0.0; 3], [10.0; 3]);
+        points.extend(corners([4.0; 3], [6.0; 3]));
+        let mut faces = box_faces(0);
+        faces.extend(box_faces(8).into_iter().map(|mut face| {
+            face[0].reverse();
+            face
+        }));
+        let mut definition = shape(&points, &faces);
+        for (id, face) in &mut definition.faces {
+            face.hidden = *id >= 6;
+        }
+        let bodies = mapped(&definition);
+        assert!(!bodies[0].hidden);
+        assert_eq!(bodies[0].hollow_looks, [(None, true)]);
     }
 
     #[test]

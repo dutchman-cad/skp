@@ -4,10 +4,12 @@
 //! beside them are worked out by hand from the dimensions here.
 
 mod common;
+#[path = "common/turn.rs"]
+mod turn;
 
 use common::{number, pack, record, shape, Entry, Polygon};
-use std::f64::consts::TAU;
 use std::path::Path;
+use turn::TURN;
 
 type Point = [f64; 3];
 
@@ -122,15 +124,12 @@ fn mirrored_and_scaled() -> Vec<u8> {
 /// A 90 x 50 x 8 mm plate at the model root, with a 24-sided hole of radius 12 mm through it,
 /// centered at 25, 20. Every face has the tag `Cover`, and the top is painted red.
 fn tagged_plate() -> Vec<u8> {
-    const SIDES: usize = 24;
+    const SIDES: usize = TURN.len();
     const TAG: u32 = 7;
     const RED: u32 = 9;
     let mut points = corners([90.0, 50.0, 8.0]);
     for z in [0.0, 8.0] {
-        points.extend((0..24).map(|i| {
-            let (sin, cos) = (TAU * f64::from(i) / 24.0).sin_cos();
-            mm([25.0 + 12.0 * cos, 20.0 + 12.0 * sin, z])
-        }));
+        points.extend(TURN.map(|(sin, cos)| mm([25.0 + 12.0 * cos, 20.0 + 12.0 * sin, z])));
     }
     // The corners of the hole at the bottom and at the top, counterclockwise seen from above.
     let low = |i: usize| 8 + i % SIDES;

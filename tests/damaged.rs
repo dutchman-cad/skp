@@ -12,6 +12,9 @@
 //! - Packed files: a damaged tag turns a record into one that is skipped. So does a length that
 //!   is wrong but still ends on the end of a later record. Records without an ID are skipped too.
 
+mod common;
+
+use common::{doubles, number, record, shape, Polygon, HEADER};
 use dutchman_skp::{read, Document, Error, Limits};
 use openskp::create::{
     create, ComponentDefinitionBuilder, DefinitionOptions, FaceOptions, GroupOptions,
@@ -49,7 +52,8 @@ static ALLOCATOR: Watching = Watching;
 
 const MOST_ALLOCATED: usize = 256 << 20;
 const CASE_TIME: Duration = Duration::from_secs(3);
-const TOTAL_TIME: Duration = Duration::from_secs(20);
+/// Far above what it takes, as a busy machine may be many times slower. `CASE_TIME` finds the hangs.
+const TOTAL_TIME: Duration = Duration::from_secs(120);
 
 fn limits() -> Limits {
     Limits {
@@ -134,64 +138,11 @@ fn old_file(contents: &[fn(&mut SkpBuilder)]) -> Vec<u8> {
 
 // ── packed files ────────────────────────────────────────────────────────
 
-fn record(tag: u16, inside: &[u8]) -> Vec<u8> {
-    let length = (inside.len() as u32).to_le_bytes();
-    [&tag.to_be_bytes()[..], &length, inside].concat()
-}
-
-fn number(tag: u16, value: u32) -> Vec<u8> {
-    record(tag, &value.to_le_bytes())
-}
-
-fn doubles(values: &[f64]) -> Vec<u8> {
-    values
-        .iter()
-        .flat_map(|value| value.to_le_bytes())
-        .collect()
-}
-
 /// The vertices, edges, and faces of the box, with IDs from `first` on.
 fn packed_box(first: u32) -> Vec<u8> {
-    let mut out = Vec::new();
-    for i in 0..8 {
-        let id = number(0xDE05, first + i as u32);
-        let at = record(0xC509, &doubles(&corner(i)));
-        out.extend(record(0xC409, &[id, at].concat()));
-    }
-    let mut edges: Vec<(usize, usize)> = Vec::new();
-    let mut faces = Vec::new();
-    for (index, face) in BOX.iter().enumerate() {
-        let mut uses = Vec::new();
-        for k in 0..4 {
-            let (a, b) = (face[k], face[(k + 1) % 4]);
-            let known = edges.iter().position(|&edge| edge == (b, a));
-            let (edge, backward) = match known {
-                Some(edge) => (edge, 1),
-                None => {
-                    edges.push((a, b));
-                    (edges.len() - 1, 0)
-                }
-            };
-            let used = [
-                number(0xA10F, first + 8 + edge as u32),
-                number(0xA20F, backward),
-            ];
-            uses.extend(record(0xA00F, &used.concat()));
-        }
-        let id = number(0xDE05, first + 20 + index as u32);
-        let loops = record(0xAE0D, &record(0x9411, &uses));
-        faces.extend(record(0xAC0D, &[id, loops].concat()));
-    }
-    for (index, &(a, b)) in edges.iter().enumerate() {
-        let parts = [
-            number(0xDE05, first + 8 + index as u32),
-            number(0xB90B, first + a as u32),
-            number(0xBA0B, first + b as u32),
-        ];
-        out.extend(record(0xB80B, &parts.concat()));
-    }
-    out.extend(faces);
-    out
+    let corners: Vec<_> = (0..8).map(corner).collect();
+    let faces: Vec<_> = BOX.iter().map(|face| Polygon::plain(face)).collect();
+    shape(first, first + 20, &corners, &faces)
 }
 
 /// A box definition placed three times, and another box at the model root.
@@ -234,41 +185,9 @@ fn record_starts(model: &[u8], from: usize, to: usize, out: &mut Vec<usize>) {
     }
 }
 
-/// A SketchUp header and a ZIP container with the model, stored as is, with its checksum.
+/// A packed file with this model.
 fn pack(model: &[u8]) -> Vec<u8> {
-    let name = b"model.dat";
-    let short = |out: &mut Vec<u8>, value: usize| out.extend((value as u16).to_le_bytes());
-    let long = |out: &mut Vec<u8>, value: usize| out.extend((value as u32).to_le_bytes());
-    let mut zip = b"PK\x03\x04".to_vec();
-    zip.extend([0u8; 22]);
-    short(&mut zip, name.len());
-    short(&mut zip, 0);
-    zip.extend(name);
-    zip.extend(model);
-
-    let mut directory = b"PK\x01\x02".to_vec();
-    // Versions, flags, method, time, and date.
-    for value in [20, 20, 0, 0, 0, 0] {
-        short(&mut directory, value);
-    }
-    long(&mut directory, openskp::zip::crc32(model) as usize);
-    long(&mut directory, model.len());
-    long(&mut directory, model.len());
-    short(&mut directory, name.len());
-    // Extra field, comment, disk, attributes, and where the entry is.
-    directory.extend([0u8; 16]);
-    directory.extend(name);
-
-    let at = zip.len();
-    zip.extend(&directory);
-    zip.extend(b"PK\x05\x06");
-    for value in [0, 0, 1, 1] {
-        short(&mut zip, value);
-    }
-    long(&mut zip, directory.len());
-    long(&mut zip, at);
-    short(&mut zip, 0);
-    [&[0xff, 0xfe, 0xff, 0x0e][..], &zip].concat()
+    common::pack(&HEADER, &[(b"model.dat".to_vec(), model.to_vec())])
 }
 
 // ── damage ──────────────────────────────────────────────────────────────

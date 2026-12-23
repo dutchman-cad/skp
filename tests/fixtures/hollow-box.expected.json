@@ -6,5 +6,6 @@
   "closed": [true],
   "cavities": [1],
   "body_bboxes": [[[0, 0, 0], [80, 60, 40]]],
-  "cavity_bboxes": [[[10, 5, 8], [60, 45, 28]]]
+  "cavity_bboxes": [[[10, 5, 8], [60, 45, 28]]],
+  "volume": 152000
 }

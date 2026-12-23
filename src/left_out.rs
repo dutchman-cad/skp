@@ -1,0 +1,221 @@
+//! What a file holds that is not read, counted so that the caller can tell the user.
+
+use std::collections::HashSet;
+use std::fmt;
+
+use openskp::{Definition, EntityId, SkpModel};
+
+/// How much of what a file holds is left out of the [`Document`](crate::Document), by kind.
+///
+/// Each count is of things as the file holds them: something in a component counts once, however
+/// often the component is placed. The model root and the placed components are looked in. What is
+/// in a component placed nowhere is not counted apart from the component. Hidden things count too.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LeftOut {
+    /// Materials with a texture that are painted on a face, on either side, or on a placement.
+    /// Only the base color of such a material is kept.
+    pub textures: usize,
+    /// Imported pictures (SketchUp's Image objects).
+    pub pictures: usize,
+    /// Edges that no face uses. Each straight segment counts, those of arcs and circles too.
+    pub edges: usize,
+    /// Texts and labels, as far as OpenSKP reads them.
+    pub texts: usize,
+    /// Linear dimensions, as far as OpenSKP reads them. It doesn't read those of radius and
+    /// diameter.
+    pub dimensions: usize,
+    /// Guide lines and guide points.
+    pub guides: usize,
+    /// Section planes. They are counted only in files from before SketchUp 2021, as OpenSKP does
+    /// not read them from newer ones.
+    pub section_planes: usize,
+    /// Saved scenes.
+    pub scenes: usize,
+    /// Components, not groups, that are placed neither at the model root nor in anything placed
+    /// there.
+    pub unplaced_components: usize,
+}
+
+pub(crate) fn count(model: &SkpModel) -> LeftOut {
+    let mut out = LeftOut {
+        scenes: model.pages.len(),
+        ..LeftOut::default()
+    };
+    // Materials by their index, as several ids can name one.
+    let mut textured = HashSet::new();
+    let textured_index = |id: EntityId| -> Option<usize> {
+        model.material_by_id(id)?.texture.as_ref()?;
+        model.material_index(id)
+    };
+    // Each definition is looked in once, when it is first found to be placed.
+    let mut placed = HashSet::new();
+    let mut next = vec![model.root()];
+    while let Some(definition) = next.pop() {
+        out.add(definition);
+        let faces = definition.faces.values();
+        let painted = faces.flat_map(|face| [face.material_id, face.back_material_id]);
+        textured.extend(painted.flatten().filter_map(textured_index));
+        for placement in &definition.instances {
+            let Some(id) = placement.ref_idx else {
+                continue;
+            };
+            let Some(held) = model.definitions.get(&id) else {
+                continue;
+            };
+            if held.is_image {
+                out.pictures += 1;
+                continue;
+            }
+            textured.extend(placement.material_id.and_then(textured_index));
+            if placed.insert(id) {
+                next.push(held);
+            }
+        }
+    }
+    out.textures = textured.len();
+    let unplaced = model.definitions.iter().filter(|(id, definition)| {
+        !definition.is_group && !definition.is_image && !placed.contains(*id)
+    });
+    out.unplaced_components = unplaced.count();
+    out
+}
+
+impl LeftOut {
+    /// Adds what one definition holds itself.
+    fn add(&mut self, definition: &Definition) {
+        let loops = definition.faces.values().flat_map(|face| &face.loops);
+        let used: HashSet<EntityId> = loops.flatten().map(|used| used.edge_id).collect();
+        let edges = definition.edges.keys();
+        self.edges += edges.filter(|id| !used.contains(*id)).count();
+        self.texts += definition.texts.len();
+        self.dimensions += definition.dimensions.len();
+        self.guides += definition.construction_lines.len() + definition.construction_points.len();
+        self.section_planes += definition.section_planes.len();
+    }
+}
+
+/// The kinds there are any of, as in "42 edges, 2 texts, and 1 scene".
+impl fmt::Display for LeftOut {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let kinds = [
+            (self.edges, "edge", "edges"),
+            (self.guides, "guide", "guides"),
+            (self.dimensions, "dimension", "dimensions"),
+            (self.texts, "text", "texts"),
+            (self.section_planes, "section plane", "section planes"),
+            (self.pictures, "picture", "pictures"),
+            (self.textures, "texture", "textures"),
+            (self.scenes, "scene", "scenes"),
+            (
+                self.unplaced_components,
+                "component placed nowhere",
+                "components placed nowhere",
+            ),
+        ];
+        let found: Vec<String> = kinds
+            .iter()
+            .filter(|(count, ..)| *count > 0)
+            .map(|&(count, one, many)| format!("{count} {}", if count == 1 { one } else { many }))
+            .collect();
+        match found.as_slice() {
+            [] => f.write_str("nothing"),
+            [only] => f.write_str(only),
+            [first, second] => write!(f, "{first} and {second}"),
+            [rest @ .., last] => write!(f, "{}, and {last}", rest.join(", ")),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn placement(of: EntityId) -> openskp::Instance {
+        openskp::Instance {
+            ref_idx: Some(of),
+            ..Default::default()
+        }
+    }
+
+    /// A definition with a triangle and one more edge, which no face uses.
+    fn triangle(id: EntityId) -> Definition {
+        let mut definition = Definition {
+            id,
+            ..Default::default()
+        };
+        for edge in 1..=4 {
+            let edge = openskp::Edge {
+                id: edge,
+                v1_id: edge,
+                v2_id: edge + 1,
+                ..Default::default()
+            };
+            definition.edges.insert(edge.id, edge);
+        }
+        let used = |edge_id| openskp::CoEdge {
+            edge_id,
+            orientation: 1,
+        };
+        let face = openskp::Face {
+            loops: vec![vec![used(1), used(2), used(3)]],
+            ..Default::default()
+        };
+        definition.faces.insert(1, face);
+        definition
+    }
+
+    #[test]
+    fn a_part_counts_once_however_often_it_is_placed() {
+        let mut model = SkpModel::default();
+        let mut part = triangle(1);
+        part.instances = vec![placement(2)];
+        model.definitions.insert(1, part);
+        let mut picture = triangle(2);
+        picture.is_image = true;
+        model.definitions.insert(2, picture);
+        model.root_mut().instances = vec![placement(1); 3];
+        let expected = LeftOut {
+            edges: 1,
+            pictures: 1,
+            ..LeftOut::default()
+        };
+        assert_eq!(count(&model), expected);
+    }
+
+    #[test]
+    fn components_placed_nowhere_count_and_what_they_hold_does_not() {
+        let mut model = SkpModel::default();
+        let mut unused = triangle(1);
+        unused.instances = vec![placement(2), placement(3)];
+        model.definitions.insert(1, unused);
+        model.definitions.insert(2, triangle(2));
+        let mut group = triangle(3);
+        group.is_group = true;
+        model.definitions.insert(3, group);
+        let expected = LeftOut {
+            unplaced_components: 2,
+            ..LeftOut::default()
+        };
+        assert_eq!(count(&model), expected);
+    }
+
+    #[test]
+    fn scenes_are_counted() {
+        let mut model = SkpModel::default();
+        model.pages = vec![openskp::Page::default(); 2];
+        assert_eq!(count(&model).scenes, 2);
+    }
+
+    #[test]
+    fn the_kinds_are_listed_in_words() {
+        let mut left = LeftOut {
+            edges: 42,
+            ..LeftOut::default()
+        };
+        assert_eq!(left.to_string(), "42 edges");
+        left.scenes = 1;
+        assert_eq!(left.to_string(), "42 edges and 1 scene");
+        left.texts = 2;
+        assert_eq!(left.to_string(), "42 edges, 2 texts, and 1 scene");
+    }
+}

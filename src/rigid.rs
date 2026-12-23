@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use crate::{Body, Document, Error, Face, Instance, Limits, Part, Point};
+use crate::{Body, Cylinder, Document, Error, Face, Instance, Limits, Part, Point};
 
 type Linear = [[f64; 3]; 3];
 
@@ -19,6 +19,9 @@ impl Document {
     pub fn with_rigid_placements(&self, limits: &Limits) -> Result<Document, Error> {
         let mut out = Document {
             unnamed_tags: self.unnamed_tags,
+            left_out: self.left_out,
+            unit: self.unit,
+            version: self.version.clone(),
             ..Document::default()
         };
         let mut parts: HashMap<(usize, [i64; 9]), usize> = HashMap::new();
@@ -56,7 +59,7 @@ impl Document {
                             limit: limits.max_copied_bytes as u64,
                         });
                     }
-                    out.parts.push(scaled(source, &rest));
+                    out.parts.push(scaled(source, &rest).ok_or_else(vast)?);
                     parts.insert(key, out.parts.len() - 1);
                     out.parts.len() - 1
                 }
@@ -81,9 +84,11 @@ fn bytes(part: &Part) -> usize {
             size_of::<Face>() + points.sum::<usize>()
         });
         let tag = body.layer.as_ref().map_or(0, String::len);
-        size_of::<Body>() + tag + faces.sum::<usize>()
+        let cylinders = body.cylinders.iter().map(Cylinder::bytes);
+        size_of::<Body>() + tag + faces.sum::<usize>() + cylinders.sum::<usize>()
     });
-    size_of::<Part>() + part.name.len() + bodies.sum::<usize>()
+    let guid = part.guid.as_ref().map_or(0, String::len);
+    size_of::<Part>() + part.name.len() + guid + bodies.sum::<usize>()
 }
 
 fn broken() -> Error {
@@ -122,19 +127,36 @@ fn factor(linear: &Linear) -> Option<(Linear, Linear)> {
 }
 
 /// A part with `rest` applied to its points. `rest` never mirrors, so boundaries keep their
-/// direction.
-fn scaled(part: &Part, rest: &Linear) -> Part {
+/// direction. `None` when a point ends up too large to be a number.
+fn scaled(part: &Part, rest: &Linear) -> Option<Part> {
     let mut part = part.clone();
     if *rest != IDENTITY {
-        let bodies = part.bodies.iter_mut();
-        let faces = bodies.flat_map(|b| b.faces.iter_mut().chain(b.cavities.iter_mut().flatten()));
-        for Face { outer, holes, .. } in faces {
-            for point in outer.iter_mut().chain(holes.iter_mut().flatten()) {
-                *point = apply(rest, *point);
+        // The GUID names the definition's own shape.
+        part.guid = None;
+        for body in &mut part.bodies {
+            if let Some(open) = &mut body.open {
+                open.at = apply(rest, open.at);
+                if !open.at.iter().all(|value| value.is_finite()) {
+                    return None;
+                }
             }
+            let cavities = body.cavities.iter_mut().flatten();
+            for Face { outer, holes, .. } in body.faces.iter_mut().chain(cavities) {
+                for point in outer.iter_mut().chain(holes.iter_mut().flatten()) {
+                    *point = apply(rest, *point);
+                    if !point.iter().all(|value| value.is_finite()) {
+                        return None;
+                    }
+                }
+            }
+            // A cylinder that is no longer round is left to its faces.
+            let cylinders = body.cylinders.iter();
+            body.cylinders = cylinders
+                .filter_map(|c| c.transformed(|p| apply(rest, p)))
+                .collect();
         }
     }
-    part
+    Some(part)
 }
 
 fn vast() -> Error {
@@ -216,12 +238,15 @@ mod tests {
         let body = Body {
             faces: vec![face.clone()],
             cavities: vec![vec![face]],
+            cylinders: Vec::new(),
             closed: false,
+            open: None,
             layer: None,
             hidden: false,
         };
         let part = |name: &str| Part {
             name: name.into(),
+            guid: None,
             bodies: vec![body.clone()],
         };
         Document {
@@ -229,6 +254,9 @@ mod tests {
             instances,
             root: None,
             unnamed_tags: 0,
+            left_out: Default::default(),
+            unit: None,
+            version: None,
         }
     }
 
@@ -320,6 +348,14 @@ mod tests {
     }
 
     #[test]
+    fn a_scale_that_takes_a_point_past_any_number_is_refused() {
+        let scale = [[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]];
+        let mut doc = document(vec![placed(0, None, scale, [0.0; 3])]);
+        doc.parts[0].bodies[0].faces[0].outer[0] = [f64::MAX / 2.0, 0.0, 0.0];
+        assert!(doc.with_rigid_placements(&Limits::default()).is_err());
+    }
+
+    #[test]
     fn a_flattened_component_is_refused() {
         let flat = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 0.0]];
         let doc = document(vec![placed(0, None, flat, [0.0; 3])]);
@@ -337,10 +373,13 @@ mod tests {
         };
         doc.parts.push(Part {
             name: "Big".into(),
+            guid: None,
             bodies: vec![Body {
                 faces: vec![face],
                 cavities: Vec::new(),
+                cylinders: Vec::new(),
                 closed: false,
+                open: None,
                 layer: None,
                 hidden: false,
             }],

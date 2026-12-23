@@ -408,8 +408,7 @@ fn spend(work: &mut usize, steps: usize) -> Option<()> {
 /// must be inside the outline and not in one another, every triangle must have a plane, their
 /// areas must add up to the face's, and no new edge may join places that an edge already joins.
 /// No corner may be farther than `most_off` from the plane. Nor may a new edge be shorter than
-/// `limit`, or a triangle have a corner that near to its
-/// other side.
+/// `limit`, or a triangle have a corner that near to its other side.
 fn triangles(
     lengths: &[usize],
     corners: &[Point],
@@ -887,7 +886,13 @@ mod tests {
             corners.extend(square.map(|[a, b]| [x + a, y + b, 0.0]));
         }
         let lengths = vec![4; all.len()];
-        let found = triangles(&lengths, &corners, &mut Joined::new(), &mut 0, loops::SHORT);
+        let found = triangles(
+            &lengths,
+            &corners,
+            &mut Joined::new(),
+            &mut 0,
+            (loops::SHORT, MOST_SPLIT_OFF),
+        );
         found.map(|found| found.len())
     }
 
@@ -933,7 +938,14 @@ mod tests {
             [5.0, 5.00005, 0.0],
             [0.0, 10.0, 0.0],
         ];
-        let found = triangles(&[5], &corners, &mut Joined::new(), &mut 0, loops::SHORT).unwrap();
+        let found = triangles(
+            &[5],
+            &corners,
+            &mut Joined::new(),
+            &mut 0,
+            (loops::SHORT, MOST_SPLIT_OFF),
+        )
+        .unwrap();
         assert_eq!(found.len(), 3);
         let needle = |mut triangle: [usize; 3]| {
             triangle.sort_unstable();

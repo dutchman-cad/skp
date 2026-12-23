@@ -3,6 +3,8 @@
 //! `DUTCHMAN_SKP_FILES=<folder> cargo test --test table -- --ignored --nocapture`.
 //! Without the variable it reads the sample files in cargo's checkout of OpenSKP, and the folder
 //! `public-files` here if there is one. Never commit that folder.
+//!
+//! `listed_files` checks the public files of `tests/public-files`; see the README there.
 
 use dutchman_skp::{Document, Limits};
 use std::path::{Path, PathBuf};
@@ -149,4 +151,66 @@ fn row(folder: &Path, path: &Path) -> Row {
         ),
         refused: false,
     }
+}
+
+/// Checks a folder filled by `tests/public-files/fetch.py` against `tests/public-files/files.tsv`.
+#[test]
+#[ignore = "reads files that are not in this repository"]
+fn listed_files() {
+    let Some(folder) = std::env::var_os("DUTCHMAN_SKP_PUBLIC_FILES") else {
+        println!("DUTCHMAN_SKP_PUBLIC_FILES is not set: nothing checked");
+        return;
+    };
+    let limits = Limits::default();
+    let mut wrong = Vec::new();
+    let list = include_str!("public-files/files.tsv");
+    for line in list.lines().skip(1) {
+        let cells: Vec<&str> = line.split('\t').collect();
+        let [name, .., expect, detail, _] = cells[..] else {
+            panic!("short line: {line}");
+        };
+        let bytes = match std::fs::read(Path::new(&folder).join(name)) {
+            Ok(bytes) => bytes,
+            Err(why) => {
+                wrong.push(format!("{name}: {why}"));
+                continue;
+            }
+        };
+        let read = dutchman_skp::read(&bytes, &limits).and_then(|doc| {
+            doc.with_rigid_placements(&limits)?;
+            Ok(doc)
+        });
+        match (expect, read) {
+            ("opens", Ok(doc)) => {
+                let size = measure(&doc).3;
+                if !same_size(size, detail) {
+                    wrong.push(format!("{name}: size {size:?}, listed {detail}"));
+                }
+            }
+            ("refused", Err(why)) => {
+                // The list doesn't repeat the parser's own words.
+                let start = match detail {
+                    "the parser can't read this file yet" => "not a readable SketchUp file",
+                    other => other,
+                };
+                if !why.to_string().starts_with(start) {
+                    wrong.push(format!("{name}: refused with \"{why}\", listed {detail}"));
+                }
+            }
+            ("opens", Err(why)) => wrong.push(format!("{name}: refused: {why}")),
+            ("refused", Ok(_)) => wrong.push(format!("{name}: opens, listed as refused")),
+            _ => panic!("neither opens nor refused: {line}"),
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Whether `size` is the listed one, three numbers with two decimals.
+fn same_size(size: [f64; 3], listed: &str) -> bool {
+    let listed: Vec<f64> = listed.split(" x ").filter_map(|n| n.parse().ok()).collect();
+    listed.len() == 3
+        && listed
+            .iter()
+            .zip(size)
+            .all(|(want, got)| (want - got).abs() <= 0.006 + want.abs() * 1e-9)
 }

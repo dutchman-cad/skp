@@ -12,6 +12,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::Instant;
 
+#[path = "../examples/common/placed.rs"]
+mod placed;
+use placed::{apply, placed, Bounds};
+
 fn samples() -> PathBuf {
     let home = std::env::var_os("CARGO_HOME").map(PathBuf::from);
     let home = home.unwrap_or_else(|| Path::new(&std::env::var_os("HOME").unwrap()).join(".cargo"));
@@ -41,39 +45,18 @@ fn collect(folder: &Path, files: &mut Vec<PathBuf>) {
 
 /// Faces placed, closed and open bodies placed, and the size of the whole model.
 fn measure(doc: &Document) -> (usize, usize, usize, [f64; 3]) {
-    let identity = [
-        1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.,
-    ];
-    let mut world: Vec<[f64; 16]> = Vec::new();
-    for instance in &doc.instances {
-        let above = instance.parent.map_or(identity, |parent| world[parent]);
-        let own = instance.transform;
-        world.push(std::array::from_fn(|i| {
-            (0..4)
-                .map(|k| above[i % 4 + 4 * k] * own[i / 4 * 4 + k])
-                .sum()
-        }));
-    }
-    let root = doc.root.map(|part| (part, identity));
-    let placed = doc.instances.iter().map(|i| i.part).zip(world);
     let (mut faces, mut closed, mut open) = (0, 0, 0);
-    let (mut low, mut high) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-    for (part, m) in root.into_iter().chain(placed) {
+    let mut bounds = Bounds::EMPTY;
+    for (part, matrix) in placed(doc) {
         for body in &doc.parts[part].bodies {
             faces += body.all_faces().count();
             *if body.closed { &mut closed } else { &mut open } += 1;
-            for p in body.all_faces().flat_map(|face| &face.outer) {
-                for axis in 0..3 {
-                    let at =
-                        m[axis] * p[0] + m[axis + 4] * p[1] + m[axis + 8] * p[2] + m[axis + 12];
-                    low[axis] = low[axis].min(at);
-                    high[axis] = high[axis].max(at);
-                }
+            for &point in body.all_faces().flat_map(|face| &face.outer) {
+                bounds.add(apply(&matrix, point));
             }
         }
     }
-    let size = std::array::from_fn(|axis| (high[axis] - low[axis]).max(0.0));
-    (faces, closed, open, size)
+    (faces, closed, open, bounds.size())
 }
 
 #[test]

@@ -321,9 +321,13 @@ pub fn read_with(bytes: &[u8], limits: &Limits, options: &Options) -> Result<Doc
 }
 
 /// Whether the records of a packed file's model fill one another exactly. True for a file that
-/// has no such model. False for a model that OpenSKP refuses to unpack, which isn't unpacked here
+/// has no such model, or that OpenSKP does not read as a packed one. False for a model that OpenSKP refuses to unpack, which isn't unpacked here
 /// either: parsing then ends in OpenSKP's own error.
 fn records_fit(bytes: &[u8]) -> bool {
+    use openskp::internal::{is_legacy, valid_header};
+    if !valid_header(bytes) || is_legacy(bytes) {
+        return true;
+    }
     if packed::refused(bytes) {
         return false;
     }
@@ -458,6 +462,22 @@ mod tests {
         let parsed = openskp::parse_skp(&bytes, &openskp::ParseOptions::default());
         let why = parsed.unwrap_err().to_string();
         assert_eq!(read(&bytes, &unpacked_to(16)), Err(Error::Unreadable(why)));
+    }
+
+    #[test]
+    fn only_a_file_read_as_a_packed_one_has_its_records_checked() {
+        // The record runs past the end.
+        let packed = packed(&[("model.dat", &[0xff; 16], 16)]);
+        assert!(!records_fit(&packed));
+        let version = "{17.0.0}".encode_utf16().flat_map(u16::to_le_bytes);
+        let mut older = vec![0xff, 0xfe, 0xff, 0x0e, 0xff, 0xfe, 0xff, 8];
+        older.extend(version);
+        older.extend(&packed[4..]);
+        assert!(openskp::internal::is_legacy(&older));
+        assert!(records_fit(&older));
+        let mut other = packed;
+        other[0] = 0;
+        assert!(records_fit(&other));
     }
 
     #[test]

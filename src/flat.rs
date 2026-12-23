@@ -742,7 +742,25 @@ mod tests {
         let (body, thin, bent) = counted(&shape(&points, &faces));
         assert_eq!((thin, bent), (0, 1));
         assert!(body.closed && all_flat(&body), "{:?}", body.open);
-        assert!(volume(&body) > 24.0 && volume(&body) < 24.01);
+        // The volume under the top, from the faces it came out as: each is a triangle, or level.
+        let inch = crate::map::MM_PER_INCH;
+        let (mut seen, mut under) = (0.0, 0.0);
+        for face in &body.faces {
+            if face.outer.iter().any(|&[.., z]| z < 2.9 * inch) {
+                continue;
+            }
+            let level = face.outer.iter().all(|&[.., z]| z == 3.0 * inch);
+            assert!(level || (face.outer.len(), face.holes.len()) == (3, 0));
+            let loops = std::iter::once(&face.outer).chain(&face.holes);
+            let area: f64 = loops.map(|points| area_vector(points)[2]).sum();
+            let height: f64 = face.outer.iter().map(|&[.., z]| z).sum();
+            seen += area / inch.powi(2);
+            under += area * height / face.outer.len() as f64 / inch.powi(3);
+        }
+        assert!((seen - 8.0).abs() < 1e-9, "{seen}");
+        assert!((volume(&body) - under).abs() < 1e-9, "{}", volume(&body));
+        // At most a third of the rise over all of it.
+        assert!(under > 24.0 && under <= 24.0 + raised(0.2) * 8.0 / 3.0);
     }
 
     #[test]

@@ -1113,12 +1113,9 @@ mod tests {
         }
     }
 
-    /// A model with the box of `shape` as definition 2, placed at each of `scales` by way of
-    /// another component.
-    fn placed(
-        (points, faces): (Vec<Point>, Vec<Vec<Vec<usize>>>),
-        scales: &[[f64; 2]],
-    ) -> Document {
+    /// A model with `boxed` as definition 2, placed at each of `scales` by way of another
+    /// component.
+    fn placed(mut boxed: openskp::Definition, scales: &[[f64; 2]]) -> Document {
         let mut model = openskp::SkpModel::default();
         let place = |of, s| openskp::Instance {
             ref_idx: Some(of),
@@ -1127,7 +1124,6 @@ mod tests {
             ],
             ..Default::default()
         };
-        let mut boxed = shape(&points, &faces);
         boxed.id = 2;
         model.definitions.insert(2, boxed);
         for (id, &[outer, inner]) in (10..).zip(scales) {
@@ -1147,8 +1143,21 @@ mod tests {
         // 0.00005 mm, which is kept for the copy at ten times the size.
         let apart = 5e-5 / MM_PER_INCH;
         let scales = [[1.0, 1.0], [10.0, 1.0]];
-        for (shape, closed, invalid) in [(doubled(apart), true, 0), (slivered(apart), false, 2)] {
-            let doc = placed(shape, &scales);
+        let made = |(points, faces): (Vec<Point>, Vec<Vec<Vec<usize>>>)| shape(&points, &faces);
+        // Hidden, the sliver is not joined into the face beside it. Otherwise it is, and then every
+        // face can drop a corner.
+        let mut hidden = made(slivered(apart));
+        hidden
+            .faces
+            .get_mut(&6)
+            .into_iter()
+            .for_each(|f| f.hidden = true);
+        for (boxed, closed, invalid) in [
+            (made(doubled(apart)), true, 0),
+            (made(slivered(apart)), true, 0),
+            (hidden, false, 2),
+        ] {
+            let doc = placed(boxed, &scales);
             assert_eq!(doc.invalid_faces, 0);
             let rigid = doc.with_rigid_placements(&Limits::default()).unwrap();
             let boxes: Vec<_> = rigid
@@ -1166,7 +1175,10 @@ mod tests {
     #[test]
     fn the_limit_is_for_the_size_a_part_is_placed_at() {
         // Under the limit as drawn.
-        let placed = |scales| placed(doubled(9e-5 / MM_PER_INCH), &[scales]);
+        let placed = |scales| {
+            let (points, faces) = doubled(9e-5 / MM_PER_INCH);
+            placed(shape(&points, &faces), &[scales])
+        };
         let corners = |doc: &Document| doc.parts[1].bodies[0].faces[1].outer.len();
         for scales in [[1.0, 1.0], [0.001, 1.0], [1000.0, 0.001]] {
             assert_eq!(corners(&placed(scales)), 4, "{scales:?}");

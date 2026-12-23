@@ -6,9 +6,12 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use openskp::{CoEdge, Definition, EntityId, SkpModel};
 
 use crate::cylinders;
+use crate::info;
 use crate::merge::{coplanar, points};
 use crate::tags::{Budget, Tags};
-use crate::{Body, Document, Error, Face, Instance, Limits, Options, Part, Point};
+use crate::{
+    Body, Document, Error, Face, Instance, Limits, Open, OpenReason, Options, Part, Point,
+};
 
 /// SketchUp stores every length in inches, whatever unit the model displays.
 pub(crate) const MM_PER_INCH: f64 = 25.4;
@@ -40,7 +43,11 @@ pub(crate) fn document(
     if unplaced > 0 {
         return Err(Error::Incomplete { unread: unplaced });
     }
-    let mut doc = Document::default();
+    let mut doc = Document {
+        unit: info::unit(model.units.as_deref()),
+        version: info::version(&model.version),
+        ..Document::default()
+    };
     let tags = Tags::new(model);
     let look = Look { model, tags: &tags };
     let mut budget = Budget::new(limits);
@@ -52,6 +59,7 @@ pub(crate) fn document(
     }
     place(&look, limits, &mut budget, &mut doc)?;
     doc.unnamed_tags = budget.unnamed_tags;
+    doc.left_out = crate::left_out::count(model);
     Ok(doc)
 }
 
@@ -264,6 +272,7 @@ fn part(
         .collect::<Result<Vec<_>, _>>()?;
     Ok(Part {
         name: name.to_owned(),
+        guid: info::guid(&definition.guid),
         bodies: bodies(definition, faces, look.tags, budget)?,
     })
 }
@@ -456,9 +465,10 @@ fn bodies(
     for index in 0..faces.len() {
         pieces.entry(groups.first(index)).or_default().push(index);
     }
-    let mut closed: BTreeMap<usize, bool> = pieces.keys().map(|&first| (first, true)).collect();
+    let mut faults: BTreeMap<usize, Option<Open>> =
+        pieces.keys().map(|&first| (first, None)).collect();
     let mut neighbors: Vec<Vec<(usize, bool)>> = vec![Vec::new(); faces.len()];
-    for users in uses.values() {
+    for (&edge, users) in &uses {
         match users.as_slice() {
             // Neighbors that walk their edge the same way face opposite sides of the shell.
             &[(a, one), (b, other)] if a != b => {
@@ -470,8 +480,9 @@ fn bodies(
             }
             users => {
                 let first = users.first().map(|user| groups.first(user.0));
-                if let Some(closed) = first.and_then(|first| closed.get_mut(&first)) {
-                    *closed = false;
+                if let Some(fault) = first.and_then(|first| faults.get_mut(&first)) {
+                    let walks = users.iter().map(|user| user.0);
+                    Open::edge(fault, walks, || middle(&faces, users, edge));
                 }
             }
         }
@@ -479,13 +490,19 @@ fn bodies(
     let mut taken: Vec<Option<Bounded>> = faces.into_iter().map(Some).collect();
     let mut shells = Vec::with_capacity(pieces.len());
     for (first, members) in pieces {
-        let edges_pair_up = closed.get(&first).copied().unwrap_or(false);
-        let turned = edges_pair_up.then(|| turns(first, &neighbors)).flatten();
+        let fault = faults.get(&first).copied().flatten();
         let mut piece: Vec<Bounded> = members
             .iter()
             .filter_map(|&index| taken.get_mut(index).and_then(Option::take))
             .collect();
-        let closed = turned.and_then(|turned| close(&mut piece, &members, &turned));
+        let closed = match fault {
+            Some(open) => Err(open),
+            None => match turns(first, &neighbors) {
+                None => Err(Open::whole(OpenReason::OneSided, corner(&piece))),
+                Some(turned) => close(&mut piece, &members, &turned)
+                    .ok_or_else(|| Open::whole(OpenReason::NoVolume, corner(&piece))),
+            },
+        };
         shells.push(Shell {
             faces: piece,
             closed,
@@ -508,7 +525,8 @@ fn bodies(
         if holder.is_some() {
             continue;
         }
-        let closed = shell.closed.is_some();
+        let open = shell.closed.err();
+        let closed = open.is_none();
         let tag = shell.faces.first().and_then(|bounded| bounded.tag);
         let shared = shell.faces.iter().all(|bounded| bounded.tag == tag);
         let layer = budget.keep(tags.name(tag.filter(|_| shared)))?;
@@ -533,14 +551,32 @@ fn bodies(
                 .collect(),
             cylinders,
             closed,
+            open,
         });
     }
     Ok(out)
 }
 
+/// The middle of an edge, found on the first face that walks it.
+fn middle(faces: &[Bounded], users: &[(usize, bool)], edge: EntityId) -> Point {
+    let face = users.first().and_then(|&(index, _)| faces.get(index));
+    let side = face.and_then(|face| face.edges.iter().find(|side| side.edge == edge));
+    side.map_or([0.0; 3], |side| {
+        let ([a, b, c], [x, y, z]) = (side.from.1, side.to.1);
+        // Halved first, as the sum of two huge numbers is infinite.
+        [a / 2.0 + x / 2.0, b / 2.0 + y / 2.0, c / 2.0 + z / 2.0]
+    })
+}
+
+/// The first corner of a piece.
+fn corner(piece: &[Bounded]) -> Point {
+    let first = piece.first().and_then(|bounded| bounded.face.outer.first());
+    first.copied().unwrap_or_default()
+}
+
 struct Shell {
     faces: Vec<Bounded>,
-    closed: Option<Closed>,
+    closed: Result<Closed, Open>,
 }
 
 struct Closed {
@@ -559,11 +595,11 @@ fn holders(shells: &[Shell], work: &mut usize) -> Result<Vec<Option<usize>>, Err
     let solids: Vec<_> = shells
         .iter()
         .enumerate()
-        .filter_map(|(index, shell)| Some((index, shell, shell.closed.as_ref()?)))
+        .filter_map(|(index, shell)| Some((index, shell, shell.closed.as_ref().ok()?)))
         .filter(|(_, _, closed)| !closed.inward)
         .collect();
     for shell in shells {
-        let inward = shell.closed.as_ref().filter(|closed| closed.inward);
+        let inward = shell.closed.as_ref().ok().filter(|closed| closed.inward);
         let Some(inner) = inward else {
             out.push(None);
             continue;
@@ -808,7 +844,7 @@ fn unreadable(why: &str) -> Error {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn document(model: &SkpModel, limits: &Limits) -> Result<Document, Error> {
@@ -817,7 +853,7 @@ mod tests {
 
     /// A definition with these faces, each a list of loops over the corner numbers. Edges between
     /// the same two corners are shared, as in a SketchUp file.
-    fn shape(corners: &[Point], faces: &[Vec<Vec<usize>>]) -> Definition {
+    pub(crate) fn shape(corners: &[Point], faces: &[Vec<Vec<usize>>]) -> Definition {
         let mut definition = Definition::default();
         for (index, &[x, y, z]) in corners.iter().enumerate() {
             let id = index as EntityId + 1;
@@ -852,7 +888,7 @@ mod tests {
         definition
     }
 
-    fn corners(from: Point, to: Point) -> Vec<Point> {
+    pub(crate) fn corners(from: Point, to: Point) -> Vec<Point> {
         let pick = |i: usize, axis: usize| if (i >> axis) & 1 == 0 { from } else { to }[axis];
         (0..8)
             .map(|i| [pick(i, 0), pick(i, 1), pick(i, 2)])
@@ -860,7 +896,7 @@ mod tests {
     }
 
     /// The faces of a box over corners numbered as [`corners`] does, turned outward.
-    fn box_faces(first: usize) -> Vec<Vec<Vec<usize>>> {
+    pub(crate) fn box_faces(first: usize) -> Vec<Vec<Vec<usize>>> {
         [
             [0, 2, 3, 1],
             [4, 5, 7, 6],
@@ -880,7 +916,7 @@ mod tests {
         part(definition, "", &look, &mut Budget::new(&Limits::default()))
     }
 
-    fn mapped(definition: &Definition) -> Vec<Body> {
+    pub(crate) fn mapped(definition: &Definition) -> Vec<Body> {
         untagged(definition).unwrap().bodies
     }
 
@@ -1150,7 +1186,7 @@ mod tests {
                     front: None,
                     back: None,
                 }],
-                closed: Some(Closed {
+                closed: Ok(Closed {
                     volume: 1.0,
                     inward: index % 2 == 0,
                     low: [f64::from(index); 3],

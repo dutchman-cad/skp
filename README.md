@@ -11,10 +11,12 @@ It builds on the native Rust reader of [OpenSKP](https://github.com/iamahsanmehm
 ## Status
 
 Early. `dutchman_skp::read` returns planar faces with their holes, bodies marked closed or open,
-each component once, and every placement with its transform, in millimeters. A file that is seen to be damaged,
-or could only be read in part, is refused with a clear error. So is a file without any faces, and
-one that is too large, packed or unpacked. Not all damage can be seen: some leaves a file that reads
-as complete with less in it. `tests/damaged.rs` lists the known cases.
+each component once, and every placement with its transform, in millimeters. An open body says why:
+how many edges have one face or three or more, or that it is one-sided or flat, and one place to
+look. A file that is seen to be damaged, or could only be read in part, is refused with a clear
+error. So is a file without any faces, and one that is too large, packed or unpacked. Not all damage
+can be seen: some leaves a file that reads as complete with less in it. `tests/damaged.rs` lists the
+known cases.
 
 Tags (layers) come with their names, and what is hidden, directly or through its tag, is marked. In
 files from before SketchUp 2021 the name of a face's tag is known only when an edge has the same
@@ -22,6 +24,17 @@ tag. The reader counts the faces where it isn't.
 
 Paint comes as a color with its opacity, on the side of a face that shows, or on a whole placement.
 Textures are left out, and only their base color is kept.
+
+Also left out are imported pictures, edges that no face uses, texts, dimensions, guides, section
+planes, scenes, and components that are placed nowhere. `Document::left_out` counts each kind, and
+textured materials, so that a caller can tell the user. Section planes are counted only in files
+from before SketchUp 2021. A file without any faces that has some of these is refused with
+`Error::NoFaces`, which says what it holds.
+
+The model also comes with the SketchUp version in its header, and each part has the GUID of its
+definition. Files since SketchUp 2021 name the unit they show lengths in. Every length we return is
+in millimeters all the same. The descriptions of components are left out, as OpenSKP does not read
+them, and so is the unit of older files.
 
 Neighboring faces that lie in one plane and look the same come as one face.
 Round shapes come as flat faces. `read_with` with `Options { cylinders: true }` also reports right
@@ -38,8 +51,7 @@ are not checked. The facets lie inside the true surface, by at most
 `Cylinder::volume_change` gives the difference in volume. Cones and spheres are not reported.
 SketchUp 3 files have no soft edges to go by, so none are found in them.
 
-Imported pictures are left out. The plan is in the
-[spec issue](https://github.com/dutchman-cad/skp/issues/1). Help is welcome.
+The plan is in the [spec issue](https://github.com/dutchman-cad/skp/issues/1). Help is welcome.
 
 ## Running the tests
 
@@ -48,6 +60,10 @@ cargo test
 cargo clippy --all-targets -- -D warnings
 cargo fmt --check
 ```
+
+`tests/changed_bytes.rs` reads files with bytes changed at random, from a seed, and checks that what
+is read holds together. `CHANGED_BYTES_STEPS=100000 cargo test --release --test changed_bytes` runs
+it longer.
 
 `tests/fixtures.rs` runs every `.skp` in `tests/fixtures/` against its expected file. See
 [tests/fixtures/README.md](tests/fixtures/README.md) for the format and which files may go there.

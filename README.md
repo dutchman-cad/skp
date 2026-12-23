@@ -35,6 +35,10 @@ cargo clippy --all-targets -- -D warnings
 cargo fmt --check
 ```
 
+`tests/changed_bytes.rs` reads files with bytes changed at random, from a seed, and checks that what
+is read holds together. `CHANGED_BYTES_STEPS=100000 cargo test --release --test changed_bytes` runs
+it longer.
+
 `tests/fixtures.rs` runs every `.skp` in `tests/fixtures/` against its expected file. See
 [tests/fixtures/README.md](tests/fixtures/README.md) for the format and which files may go there.
 

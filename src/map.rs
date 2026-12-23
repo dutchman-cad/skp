@@ -56,7 +56,7 @@ pub(crate) fn document(
     budget.cylinder_work = options.cylinders.then_some(0);
     if !model.root().faces.is_empty() {
         doc.root = Some(0);
-        let root = part(model.root(), "Model", &look, &mut budget, loops::SHORT)?;
+        let root = part(model.root(), "Model", &look, &mut budget, 1.0)?;
         doc.parts.push(root);
     }
     let short = place(&look, limits, &mut budget, &mut doc)?;
@@ -160,12 +160,12 @@ fn place(
             &mut stack,
         )?;
     }
-    let short = loops::limits(&doc.instances, first + found.len());
-    for (definition, &limit) in found.into_iter().zip(short.iter().skip(first)) {
-        let made = part(definition, &definition.name, look, budget, limit)?;
+    let scales = loops::scales(&doc.instances, first + found.len());
+    for (definition, &scale) in found.into_iter().zip(scales.iter().skip(first)) {
+        let made = part(definition, &definition.name, look, budget, scale)?;
         doc.parts.push(made);
     }
-    Ok(short)
+    Ok(scales.into_iter().map(loops::short_at).collect())
 }
 
 fn push_children<'a>(
@@ -278,8 +278,11 @@ fn part(
     name: &str,
     look: &Look,
     budget: &mut Budget,
-    limit: f64,
+    scale: f64,
 ) -> Result<Part, Error> {
+    // How far a bent face may be to be split is about the shape as it is placed.
+    let limit = loops::short_at(scale);
+    let most_off = flat::MOST_SPLIT_OFF / scale;
     let faces = definition.faces.values();
     budget.unnamed_tags += faces.clone().filter(|face| look.tags.unnamed(face)).count();
     let faces = faces
@@ -287,7 +290,7 @@ fn part(
         .collect::<Result<Vec<_>, _>>()?;
     let faces = flat::drop_thin(faces, budget);
     let (faces, stuck) = loops::clean(faces, limit, &budget.compare_left);
-    let faces = flat::split_bent(faces, limit, budget);
+    let faces = flat::split_bent(faces, (limit, most_off), budget);
     Ok(Part {
         name: name.to_owned(),
         guid: info::guid(&definition.guid),
@@ -1032,7 +1035,7 @@ pub(crate) mod tests {
         let tags = &Tags::new(model);
         let look = Look { model, tags };
         let budget = &mut Budget::new(&Limits::default());
-        part(definition, "", &look, budget, loops::SHORT)
+        part(definition, "", &look, budget, 1.0)
     }
 
     pub(crate) fn mapped(definition: &Definition) -> Vec<Body> {

@@ -40,10 +40,10 @@ pub(crate) enum Check {
     Unchecked,
 }
 
-/// The limit for each part, in its own millimeters: [`SHORT`] by the largest scale it is placed at,
-/// when that is above one. Parents come before their children.
-pub(crate) fn limits(instances: &[Instance], parts: usize) -> Vec<f64> {
-    let mut largest = vec![1.0_f64; parts];
+/// The largest scale each part is placed at, those of the placements around it included, or 1 for
+/// a part that is placed nowhere. Parents come before their children.
+pub(crate) fn scales(instances: &[Instance], parts: usize) -> Vec<f64> {
+    let mut largest = vec![0.0_f64; parts];
     let mut placed: Vec<[Point; 3]> = Vec::with_capacity(instances.len());
     for instance in instances {
         let [a, b, c, _, d, e, f, _, g, h, i, ..] = instance.transform;
@@ -67,7 +67,19 @@ pub(crate) fn limits(instances: &[Instance], parts: usize) -> Vec<f64> {
             *slot = slot.max(scale);
         }
     }
-    largest.into_iter().map(|scale| SHORT / scale).collect()
+    let placed = |scale: f64| if scale > 0.0 { scale } else { 1.0 };
+    largest.into_iter().map(placed).collect()
+}
+
+/// The limit for short edges of a part placed at no more than `scale`, in its own millimeters:
+/// [`SHORT`] by the scale when that is above one.
+pub(crate) fn short_at(scale: f64) -> f64 {
+    SHORT / scale.max(1.0)
+}
+
+/// [`short_at`] for each part.
+pub(crate) fn limits(instances: &[Instance], parts: usize) -> Vec<f64> {
+    scales(instances, parts).into_iter().map(short_at).collect()
 }
 
 /// Merges the corners of short edges among the faces of one definition, and splits faces whose

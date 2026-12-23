@@ -367,8 +367,12 @@ fn check_planes(
                     Some((OpenReason::BentFace, _)) => {
                         found.bent.insert(index);
                         let split = &mut work.split;
-                        if let Some(triangles) = flat::split_face(&face, &mut joined, split, SHORT)
-                        {
+                        if let Some(triangles) = flat::split_face(
+                            &face,
+                            &mut joined,
+                            split,
+                            (SHORT, flat::MOST_SPLIT_OFF),
+                        ) {
                             made.moved.push(None);
                             made.faces.extend(triangles);
                             continue;

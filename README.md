@@ -38,7 +38,8 @@ them, and so is the unit of older files.
 
 Every face of a closed body has a plane. A face whose corners are spread across its plane by more
 than 0.001 mm, or a millionth of its size if that is more, and at most 0.0254 mm (SketchUp's own
-tolerance), is bent. A bent face spread by no more than 0.254 mm (ten times that tolerance) is split
+tolerance), is bent. A bent face spread by no more than 0.254 mm (ten times that tolerance), at the
+largest size the part is placed at, is split
 into triangles on its own corners, when its loops don't touch or cross, seen along its normal, its
 holes are inside its outline and apart, and no new edge would double one. A face bent further stays
 as it is. A face too thin to have a plane is left out when its outline runs back over itself,

@@ -25,10 +25,10 @@ const OFF_PLANE: f64 = 1e-6;
 /// for one.
 const OFF_PLANE_MM: (f64, f64) = (0.001, 0.0254);
 
-/// The farthest a face may be from flat and still be split, in millimeters: ten times SketchUp's
-/// tolerance. Which diagonals we choose changes the shape, which only hardly matters while the
+/// The farthest a face may be from flat and still be split, in millimeters as the face is placed at
+/// its largest: ten times SketchUp's tolerance. Which diagonals we choose changes the shape, which only hardly matters while the
 /// face is nearly flat.
-const MOST_SPLIT_OFF: f64 = 0.254;
+pub(crate) const MOST_SPLIT_OFF: f64 = 0.254;
 
 /// Corners closer than this, in millimeters, or than this beside the size of the face, are one to
 /// the split.
@@ -155,7 +155,11 @@ pub(crate) fn drop_thin(faces: Vec<Bounded>, budget: &mut Budget) -> Vec<Bounded
 
 /// Counts the bent faces of one part, and splits them into triangles where that is certain. The
 /// others stay.
-pub(crate) fn split_bent(faces: Vec<Bounded>, limit: f64, budget: &mut Budget) -> Vec<Bounded> {
+pub(crate) fn split_bent(
+    faces: Vec<Bounded>,
+    limits: (f64, f64),
+    budget: &mut Budget,
+) -> Vec<Bounded> {
     let bent: Vec<bool> = faces
         .iter()
         .map(|bounded| matches!(flaw(&bounded.face), Some((OpenReason::BentFace, _))))
@@ -174,7 +178,7 @@ pub(crate) fn split_bent(faces: Vec<Bounded>, limit: f64, budget: &mut Budget) -
     for (face, bent) in faces.into_iter().zip(bent) {
         let work = &mut budget.split_work;
         let triangles = bent
-            .then(|| split(&face, &mut joined, &mut next_edge, work, limit))
+            .then(|| split(&face, &mut joined, &mut next_edge, work, limits))
             .flatten();
         match triangles {
             Some(triangles) => out.extend(triangles),
@@ -397,14 +401,15 @@ fn spend(work: &mut usize, steps: usize) -> Option<()> {
 /// face must be nearly flat, its loops must not touch or cross, seen along its normal, its holes
 /// must be inside the outline and not in one another, every triangle must have a plane, their
 /// areas must add up to the face's, and no new edge may join places that an edge already joins.
-/// Nor may a new edge be shorter than `limit`, or a triangle have a corner that near to its
+/// No corner may be farther than `most_off` from the plane. Nor may a new edge be shorter than
+/// `limit`, or a triangle have a corner that near to its
 /// other side.
 fn triangles(
     lengths: &[usize],
     corners: &[Point],
     joined: &mut Joined,
     work: &mut usize,
-    limit: f64,
+    (limit, most_off): (f64, f64),
 ) -> Option<Vec<[usize; 3]>> {
     let count = corners.len();
     if count > MOST_CORNERS {
@@ -421,7 +426,7 @@ fn triangles(
     }
     let normal = normal(outer);
     let (off, _) = spread(normal, corners.iter());
-    let nearly_flat = off <= MOST_SPLIT_OFF;
+    let nearly_flat = off <= most_off;
     if !nearly_flat {
         return None;
     }
@@ -576,7 +581,7 @@ fn split(
     joined: &mut Joined,
     next_edge: &mut EntityId,
     work: &mut usize,
-    limit: f64,
+    (limit, most_off): (f64, f64),
 ) -> Option<Vec<Bounded>> {
     let count = face.edges.len();
     if count > MOST_CORNERS {
@@ -602,7 +607,7 @@ fn split(
         return None;
     }
     let points: Vec<Point> = corners.iter().map(|corner| corner.1).collect();
-    let triangles = triangles(&lengths, &points, joined, work, limit)?;
+    let triangles = triangles(&lengths, &points, joined, work, (limit, most_off))?;
     let mut diagonals: HashMap<(usize, usize), EntityId> = HashMap::new();
     let mut out = Vec::with_capacity(triangles.len());
     for [a, b, c] in triangles {
@@ -640,12 +645,12 @@ pub(crate) fn split_face(
     face: &Face,
     joined: &mut Joined,
     work: &mut usize,
-    limit: f64,
+    (limit, most_off): (f64, f64),
 ) -> Option<Vec<Face>> {
     let loops = || std::iter::once(&face.outer).chain(&face.holes);
     let lengths: Vec<usize> = loops().map(Vec::len).collect();
     let corners: Vec<Point> = loops().flatten().copied().collect();
-    let triangles = triangles(&lengths, &corners, joined, work, limit)?;
+    let triangles = triangles(&lengths, &corners, joined, work, (limit, most_off))?;
     let triangles = triangles.into_iter().map(|triangle| {
         Some(Face {
             outer: triangle
@@ -709,6 +714,50 @@ mod tests {
     /// Millimeters in the inches of a shape.
     fn raised(mm: f64) -> f64 {
         mm / crate::map::MM_PER_INCH
+    }
+
+    /// The body of a unit box with one corner raised, drawn a thousand times too large and placed
+    /// at each of `scales`, as read and after rigid placements.
+    fn oversized(scales: &[f64]) -> (Body, Vec<Body>) {
+        let mut points = corners([0.0; 3], [1000.0; 3]);
+        points[7][2] = 1000.0 + raised(5.0);
+        let mut boxed = shape(&points, &box_faces(0));
+        boxed.id = 2;
+        let mut model = openskp::SkpModel::default();
+        model.definitions.insert(2, boxed);
+        for &s in scales {
+            model.root_mut().instances.push(openskp::Instance {
+                ref_idx: Some(2),
+                matrix: vec![s, 0.0, 0.0, 0.0, s, 0.0, 0.0, 0.0, s, 0.0, 0.0, 0.0, 1.0],
+                ..Default::default()
+            });
+        }
+        let limits = Limits::default();
+        let doc = crate::map::document(&model, &limits, &Default::default()).unwrap();
+        let rigid = doc.with_rigid_placements(&limits).unwrap();
+        let bodies = |doc: &crate::Document| {
+            let parts = doc.parts.iter().filter(|part| !part.bodies.is_empty());
+            parts.map(|part| part.bodies[0].clone()).collect::<Vec<_>>()
+        };
+        (bodies(&doc).remove(0), bodies(&rigid))
+    }
+
+    #[test]
+    fn a_bent_face_is_split_by_how_far_off_it_is_as_placed() {
+        let (body, copies) = oversized(&[0.001]);
+        assert!(body.closed && all_flat(&body), "{:?}", body.open);
+        assert_eq!(body.faces.len(), 7);
+        assert_eq!(copies.len(), 1);
+        assert!(copies[0].closed && all_flat(&copies[0]));
+        // The largest size counts.
+        for scales in [&[1.0][..], &[1.0, 0.001], &[0.001, 1.0]] {
+            let (body, _) = oversized(scales);
+            assert_eq!(
+                body.open.unwrap().reason,
+                OpenReason::BentFace,
+                "{scales:?}"
+            );
+        }
     }
 
     #[test]

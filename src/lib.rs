@@ -150,7 +150,8 @@ pub struct Document {
     pub thin_faces: usize,
     /// Faces with corners spread across their plane by more than 0.001 mm, or a millionth of the
     /// face's size if that is more, and at most 0.0254 mm; counted once per part. One spread by
-    /// no more than 0.254 mm is split into triangles on its own corners. Where it is spread
+    /// no more than 0.254 mm, at the largest size the part is placed at, is split into triangles on
+    /// its own corners. Where it is spread
     /// further, or how to split it is not certain, it stays, and its body is not closed.
     ///
     /// In a scaled copy from [`Document::with_rigid_placements`], a face that had a plane is bent

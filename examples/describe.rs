@@ -5,13 +5,13 @@
 //! that it can be sent in place of a private file. `--names` adds the names. Without `-q`, cargo
 //! also prints the name of the file. A file that is refused gives the error alone, and exit code 1.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::process::ExitCode;
 
-use dutchman_skp::{Document, Limits};
+use dutchman_skp::{Document, Limits, OpenReason};
 
 #[path = "common/placed.rs"]
 mod placed;
@@ -119,11 +119,22 @@ pub fn describe(doc: &Document, names: bool) -> String {
     let closed = bodies().filter(|body| body.closed).count();
     let open = bodies().count() - closed;
     line(format_args!("Bodies: {closed} closed, {open} open"));
+    let mut reasons: BTreeMap<OpenReason, usize> = BTreeMap::new();
+    for open in bodies().filter_map(|body| body.open) {
+        *reasons.entry(open.reason).or_default() += 1;
+    }
+    for (reason, bodies) in reasons {
+        line(format_args!("  Open, {}: {bodies}", why(reason)));
+    }
     line(format_args!("Faces: {}", faces().count()));
     let holes: usize = faces().map(|face| face.holes.len()).sum();
     line(format_args!("Holes in faces: {holes}"));
     let cavities: usize = bodies().map(|body| body.cavities.len()).sum();
     line(format_args!("Cavities: {cavities}"));
+    line(format_args!(
+        "Faces with a fault in the file: {} too thin, {} bent, {} with invalid loops, {} not checked",
+        doc.thin_faces, doc.bent_faces, doc.invalid_faces, doc.unchecked_faces
+    ));
 
     let on_faces = || faces().filter_map(|face| face.color);
     let on_placements = || doc.instances.iter().filter_map(|instance| instance.color);
@@ -183,6 +194,19 @@ pub fn describe(doc: &Document, names: bool) -> String {
         }
     }
     out
+}
+
+fn why(reason: OpenReason) -> &'static str {
+    match reason {
+        OpenReason::ManyFaces => "an edge has three or more faces",
+        OpenReason::OneFace => "an edge has only one face",
+        OpenReason::FaceTwice => "a face walks an edge more than once",
+        OpenReason::OneSided => "the surface has only one side",
+        OpenReason::NoVolume => "the faces enclose nothing",
+        OpenReason::ThinFace => "a face is too thin",
+        OpenReason::BentFace => "a face is bent",
+        OpenReason::ShortEdge => "an edge is too short",
+    }
 }
 
 fn count(number: usize, one: &str, many: &str) -> String {

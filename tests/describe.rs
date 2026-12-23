@@ -38,6 +38,7 @@ fn hidden_and_tagged_boxes_are_counted_and_not_named() {
         "Faces: 24",
         "Holes in faces: 0",
         "Cavities: 0",
+        "Faces with a fault in the file: 0 too thin, 0 bent, 0 with invalid loops, 0 not checked",
         "Colors: 0 (on 0 faces and 0 placements)",
         "Tags on placements and whole bodies: 2",
         "  Tag 1: 1 placement, 1 body",
@@ -67,6 +68,13 @@ fn the_size_follows_nested_turns() {
     has_line(&text, "Bodies: 1 closed, 0 open");
     assert!(!text.contains("Assembly"), "{text}");
     has_line(&run(&[&file, "--names"]).unwrap(), "  Part 1: \"Assembly\"");
+}
+
+#[test]
+fn an_open_body_comes_with_its_reason() {
+    let text = run(&[&fixture("open-box.skp")]).unwrap();
+    has_line(&text, "Bodies: 0 closed, 1 open");
+    has_line(&text, "  Open, an edge has only one face: 1");
 }
 
 #[test]

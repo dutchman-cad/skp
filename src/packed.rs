@@ -32,6 +32,25 @@ pub fn model(bytes: &[u8]) -> Option<Vec<u8>> {
     zip.extract(zip.locate(b"model.dat")?).ok()
 }
 
+/// Whether OpenSKP refuses to unpack the model because of the sizes stated for it: the rule of
+/// `validate_entry_size` in its `internal/core.rs`.
+pub fn refused(bytes: &[u8]) -> bool {
+    const MOST_BYTES: u64 = 16 << 30;
+    const MOST_TIMES_LARGER: u64 = 1000;
+    const RATIO_COUNTS_FROM: u64 = 1 << 20;
+    let Some((start, zip)) = container(bytes) else {
+        return false;
+    };
+    let Some(Ok(entry)) = zip.locate(b"model.dat").map(|index| zip.stat(index)) else {
+        return false;
+    };
+    let packed = entry.comp_size.min((bytes.len() - start) as u64);
+    let size = entry.uncomp_size;
+    let times_larger = size.checked_div(packed);
+    size > MOST_BYTES
+        || size >= RATIO_COUNTS_FROM && times_larger.is_none_or(|times| times > MOST_TIMES_LARGER)
+}
+
 /// The part of a name up to its last slash.
 fn folder(name: &[u8]) -> &[u8] {
     let mut parts = name.rsplitn(2, |&byte| byte == b'/');

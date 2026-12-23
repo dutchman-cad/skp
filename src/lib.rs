@@ -237,9 +237,9 @@ impl std::error::Error for Error {}
 pub struct Limits {
     pub max_bytes: u64,
     /// The most that parsing may unpack: the model and the materials, without pictures and styles,
-    /// which are left out. This limits what is unpacked, not what reading takes in memory. After
-    /// parsing, the model is unpacked once more for a check. Files since SketchUp 2021 are ZIP
-    /// containers, and older files are not packed.
+    /// which are left out. This limits what is unpacked, not what reading takes in memory. The
+    /// model is also unpacked once before parsing, for a check, and that copy is freed first. Files
+    /// since SketchUp 2021 are ZIP containers, and older files are not packed.
     pub max_unpacked_bytes: u64,
     /// Placed components, counting each one inside every copy of what holds it.
     pub max_instances: usize,
@@ -290,9 +290,13 @@ pub fn read_with(bytes: &[u8], limits: &Limits, options: &Options) -> Result<Doc
     let used =
         std::panic::catch_unwind(|| packed::used_entries(bytes, limit)).map_err(stopped)??;
     let bytes = used.as_deref().unwrap_or(bytes);
+    // Checked before parsing, so that this copy of the model is freed before OpenSKP unpacks its
+    // own. The answer is used further down, as the errors on the way there come first.
+    let fit = std::panic::catch_unwind(|| records_fit(bytes)).map_err(stopped);
     let parsed =
         std::panic::catch_unwind(|| openskp::parse_skp(bytes, &openskp::ParseOptions::default()))
             .map_err(stopped)?;
+    drop(used);
     let model = parsed.map_err(|e| Error::Unreadable(e.to_string()))?;
     let document = map::document(&model, limits, options)?;
     drop(model);
@@ -304,7 +308,7 @@ pub fn read_with(bytes: &[u8], limits: &Limits, options: &Options) -> Result<Doc
     }
     // OpenSKP drops a record that runs past the one that holds it, with everything after it
     // there, and says nothing.
-    if !std::panic::catch_unwind(|| records_fit(bytes)).map_err(stopped)? {
+    if !fit? {
         return Err(Error::Unreadable(
             "a record in the model runs past the one that holds it".into(),
         ));
@@ -317,8 +321,16 @@ pub fn read_with(bytes: &[u8], limits: &Limits, options: &Options) -> Result<Doc
 }
 
 /// Whether the records of a packed file's model fill one another exactly. True for a file that
-/// has no such model.
+/// has no such model, or that OpenSKP does not read as a packed one. False for a model that OpenSKP refuses to unpack, which isn't unpacked here
+/// either: parsing then ends in OpenSKP's own error.
 fn records_fit(bytes: &[u8]) -> bool {
+    use openskp::internal::{is_legacy, valid_header};
+    if !valid_header(bytes) || is_legacy(bytes) {
+        return true;
+    }
+    if packed::refused(bytes) {
+        return false;
+    }
     let Some(model) = packed::model(bytes) else {
         return true;
     };
@@ -439,6 +451,47 @@ mod tests {
         // The first record claims more bytes than there are, so OpenSKP reads none.
         let bytes = packed(&[("model.dat", &[0xff; 16], 16)]);
         assert_eq!(read(&bytes, &unpacked_to(16)), Err(Error::Empty));
+    }
+
+    #[test]
+    fn the_errors_of_parsing_come_before_that_of_the_records() {
+        // The record runs past the end, and the header is not that of a SketchUp file.
+        let mut bytes = packed(&[("model.dat", &[0xff; 16], 16)]);
+        assert!(!records_fit(&bytes));
+        bytes[0] = 0;
+        let parsed = openskp::parse_skp(&bytes, &openskp::ParseOptions::default());
+        let why = parsed.unwrap_err().to_string();
+        assert_eq!(read(&bytes, &unpacked_to(16)), Err(Error::Unreadable(why)));
+    }
+
+    #[test]
+    fn only_a_file_read_as_a_packed_one_has_its_records_checked() {
+        // The record runs past the end.
+        let packed = packed(&[("model.dat", &[0xff; 16], 16)]);
+        assert!(!records_fit(&packed));
+        let version = "{17.0.0}".encode_utf16().flat_map(u16::to_le_bytes);
+        let mut older = vec![0xff, 0xfe, 0xff, 0x0e, 0xff, 0xfe, 0xff, 8];
+        older.extend(version);
+        older.extend(&packed[4..]);
+        assert!(openskp::internal::is_legacy(&older));
+        assert!(records_fit(&older));
+        let mut other = packed;
+        other[0] = 0;
+        assert!(records_fit(&other));
+    }
+
+    #[test]
+    fn a_model_that_openskp_does_not_unpack_ends_in_its_error() {
+        let bytes = packed(&[("model.dat", &[0], 2 << 20)]);
+        assert!(packed::refused(&bytes));
+        let parsed = openskp::parse_skp(&bytes, &openskp::ParseOptions::default());
+        let why = parsed.unwrap_err().to_string();
+        assert!(why.contains("ratio"), "{why}");
+        assert_eq!(
+            read(&bytes, &Limits::default()),
+            Err(Error::Unreadable(why))
+        );
+        assert!(!packed::refused(&packed(&[("model.dat", &[0], 1000)])));
     }
 
     #[test]

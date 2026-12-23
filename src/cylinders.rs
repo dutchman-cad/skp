@@ -839,7 +839,7 @@ mod tests {
         let low = shape.ring([0.0; 3], 10.0, n, 0.0);
         let high = shape.ring([0.0, 0.0, 20.0], top, n, 0.0);
         shape.face(&[low.iter().rev().copied().collect()]);
-        shape.face(&[high.clone()]);
+        shape.face(std::slice::from_ref(&high));
         shape.sides(&low, &high);
         if soft {
             shape.soften(&low, &high);
@@ -958,7 +958,7 @@ mod tests {
         };
         let (low, high) = (ring(0.0), ring(8.0));
         shape.face(&[low.iter().rev().copied().collect()]);
-        shape.face(&[high.clone()]);
+        shape.face(std::slice::from_ref(&high));
         shape.sides(&low, &high);
         shape.soften(&low, &high);
         for (ring, z) in [(&low, 0.0), (&high, 8.0)] {
@@ -1152,7 +1152,7 @@ mod tests {
             }
             shape.face(&[reversed(&low), down.clone()]);
             shape.face(&[high.clone(), reversed(&up), reversed(&root)]);
-            shape.face(&[cap.clone()]);
+            shape.face(std::slice::from_ref(&cap));
             shape.body()
         };
         assert!(boss_and_hole(19.97).cylinders.is_empty());

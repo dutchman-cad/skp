@@ -468,7 +468,7 @@ fn bodies(
     let mut faults: BTreeMap<usize, Option<Open>> =
         pieces.keys().map(|&first| (first, None)).collect();
     let mut neighbors: Vec<Vec<(usize, bool)>> = vec![Vec::new(); faces.len()];
-    for (&edge, users) in &uses {
+    for (edge, users) in uses {
         match users.as_slice() {
             // Neighbors that walk their edge the same way face opposite sides of the shell.
             &[(a, one), (b, other)] if a != b => {
@@ -508,6 +508,8 @@ fn bodies(
             closed,
         });
     }
+    // Large for a part with many faces, and not needed while the bodies are made.
+    drop((taken, neighbors));
     let holders = holders(&shells, &mut budget.cavity_work)?;
     let mut cavities: BTreeMap<usize, Vec<Vec<Bounded>>> = BTreeMap::new();
     for (shell, holder) in shells.iter_mut().zip(&holders) {
@@ -539,7 +541,10 @@ fn bodies(
         });
         let paint = |faces: Vec<Bounded>, closed| -> Vec<Face> {
             let faces = faces.into_iter();
-            faces.map(|bounded| bounded.painted(closed)).collect()
+            let mut faces: Vec<Face> = faces.map(|bounded| bounded.painted(closed)).collect();
+            // It can still have the room of the larger faces it was made from, joined ones included.
+            faces.shrink_to_fit();
+            faces
         };
         out.push(Body {
             layer,
@@ -939,6 +944,16 @@ pub(crate) mod tests {
         assert_eq!(summary(&mapped(&shape(&points, &faces))), [(6, true)]);
         faces.pop();
         assert_eq!(summary(&mapped(&shape(&points, &faces))), [(5, false)]);
+    }
+
+    #[test]
+    fn a_body_keeps_no_room_for_the_faces_that_were_joined() {
+        let mut faces = box_faces(0);
+        faces.pop();
+        faces.extend([vec![vec![1, 3, 7]], vec![vec![1, 7, 5]]]);
+        let bodies = mapped(&shape(&corners([0.0; 3], [1.0; 3]), &faces));
+        assert_eq!(summary(&bodies), [(6, true)]);
+        assert_eq!(bodies[0].faces.capacity(), 6);
     }
 
     #[test]

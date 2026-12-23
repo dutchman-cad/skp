@@ -1408,6 +1408,7 @@ pub(crate) mod tests {
         let mut faces: Vec<Bounded> = definition
             .faces
             .values()
+            .enumerate()
             .map(|face| Bounded::new(&definition, face, &look).unwrap())
             .collect();
         for face in faces.iter_mut().skip(6) {
@@ -1478,7 +1479,9 @@ pub(crate) mod tests {
         let tags = &Tags::new(model);
         let look = Look { model, tags };
         let made = definition.faces.values();
-        let made = made.map(|face| Bounded::new(&definition, face, &look).unwrap());
+        let made = made
+            .enumerate()
+            .map(|face| Bounded::new(&definition, face, &look).unwrap());
         let mut made: Vec<_> = made.collect();
         made[1].back = Some(RED);
         made

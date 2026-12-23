@@ -126,11 +126,15 @@ fn factor(linear: &Linear) -> Option<(Linear, Linear)> {
 fn scaled(part: &Part, rest: &Linear) -> Part {
     let mut part = part.clone();
     if *rest != IDENTITY {
-        let bodies = part.bodies.iter_mut();
-        let faces = bodies.flat_map(|b| b.faces.iter_mut().chain(b.cavities.iter_mut().flatten()));
-        for Face { outer, holes, .. } in faces {
-            for point in outer.iter_mut().chain(holes.iter_mut().flatten()) {
-                *point = apply(rest, *point);
+        for body in &mut part.bodies {
+            if let Some(open) = &mut body.open {
+                open.at = apply(rest, open.at);
+            }
+            let cavities = body.cavities.iter_mut().flatten();
+            for Face { outer, holes, .. } in body.faces.iter_mut().chain(cavities) {
+                for point in outer.iter_mut().chain(holes.iter_mut().flatten()) {
+                    *point = apply(rest, *point);
+                }
             }
         }
     }
@@ -217,6 +221,7 @@ mod tests {
             faces: vec![face.clone()],
             cavities: vec![vec![face]],
             closed: false,
+            open: None,
             layer: None,
             hidden: false,
         };
@@ -341,6 +346,7 @@ mod tests {
                 faces: vec![face],
                 cavities: Vec::new(),
                 closed: false,
+                open: None,
                 layer: None,
                 hidden: false,
             }],

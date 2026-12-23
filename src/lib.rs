@@ -21,12 +21,15 @@
 
 mod map;
 mod merge;
+mod open;
 mod packed;
 mod records;
 mod rigid;
 mod tags;
 
 use std::fmt;
+
+pub use open::{Open, OpenReason};
 
 /// A point or vector in millimeters.
 pub type Point = [f64; 3];
@@ -56,6 +59,8 @@ pub struct Body {
     /// holes are never patched to force a solid. The outer loops of a closed body run
     /// counterclockwise seen from outside.
     pub closed: bool,
+    /// Why the body is not closed, and where to look. `None` for a closed body.
+    pub open: Option<Open>,
     /// The SketchUp tag (layer) all faces around the outside have. `None` when they are untagged
     /// or differ.
     pub layer: Option<String>,

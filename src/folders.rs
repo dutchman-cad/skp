@@ -8,7 +8,6 @@
 
 use std::collections::{HashMap, HashSet};
 
-use openskp::internal::text;
 use openskp::SkpModel;
 
 use crate::records::split;
@@ -18,8 +17,8 @@ const TAG_MANAGER: [u16; 3] = [0xF401, 0xF801, 0x983A];
 const TAG_LIST: u16 = 0x993A;
 const FOLDER_TREE: u16 = 0x9B3A;
 
-const TAG: u16 = 0x8C3C;
-const TAG_NAME: u16 = 0x8D3C;
+pub(crate) const TAG: u16 = 0x8C3C;
+pub(crate) const TAG_NAME: u16 = 0x8D3C;
 const IDS: u16 = 0xDC05;
 const ID: u16 = 0xDE05;
 
@@ -105,7 +104,9 @@ fn names(manager: &[u8], tree: &[u8], unknown: &mut bool) -> Option<HashSet<Stri
         };
         let id = first(tag, IDS).and_then(|ids| number(first(ids, ID)?));
         let hidden = id.is_some_and(|id| ids.get(&id) == Some(&true));
-        *names.entry(text(name)).or_insert(true) &= hidden;
+        *names
+            .entry(String::from_utf8_lossy(name).into_owned())
+            .or_insert(true) &= hidden;
     }
     let hidden = names.into_iter().filter(|&(_, hidden)| hidden);
     Some(hidden.map(|(name, _)| name).collect())

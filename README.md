@@ -14,7 +14,9 @@ Early. `dutchman_skp::read` returns planar faces with their holes, bodies marked
 each component once, and every placement with its transform, in millimeters. An open body says why:
 how many edges have one face or three or more, or that it is one-sided or flat, or has a face
 without a plane, and one place to look. A file that is seen to be damaged, or could only be read in part, is refused with a clear
-error. So is a file without any faces, and one that is too large, packed or unpacked. Not all damage
+error. So is a file without any faces, one that is too large, packed or unpacked, and one since
+SketchUp 2021 with more than 20,000 tags or 4 MB of
+their names. Not all damage
 can be seen: some leaves a file that reads as complete with less in it. `tests/damaged.rs` lists the
 known cases.
 
@@ -24,23 +26,21 @@ The folders themselves are not returned. Ones that can't be read hide nothing, a
 `Document::unread_tag_folders` says so. A body or cavity counts as hidden
 only when all its faces are, and has a tag only when they all have the same one. Where they differ,
 hidden faces show and the names of tags are lost. `Document::shown_hidden_faces` and
-`Document::untagged_faces` count those faces, once per part. In
-files from before SketchUp 2021 the name of a face's tag is known only when an edge has the same
-tag. `Document::unnamed_tags` counts the faces where it isn't.
+`Document::untagged_faces` count those faces, once per part.
+`Document::unnamed_tags` counts the faces whose tag the file doesn't list.
 
 Paint comes as a color with its opacity, on the side of a face that shows, or on a whole placement.
 Textures are left out, and only their base color is kept.
 
 Also left out are imported pictures, edges that no face uses, texts, dimensions, guides, section
 planes, scenes, and components that are placed nowhere. `Document::left_out` counts each kind, and
-textured materials, so that a caller can tell the user. Section planes are counted only in files
-from before SketchUp 2021. A file without any faces that has some of these is refused with
-`Error::NoFaces`, which says what it holds.
+textured materials, so that a caller can tell the user. A file without any faces that has some of
+these is refused with `Error::NoFaces`, which says what it holds.
 
 The model also comes with the SketchUp version in its header, and each part has the GUID of its
 definition. Files since SketchUp 2021 name the unit they show lengths in. Every length we return is
-in millimeters all the same. The descriptions of components are left out, as OpenSKP does not read
-them, and so is the unit of older files.
+in millimeters all the same. The descriptions of components are left out, and so is the unit of
+older files.
 
 Every face of a closed body has a plane. A face whose corners are spread across its plane by more
 than 0.001 mm, or a millionth of its size if that is more, and at most 0.0254 mm (SketchUp's own

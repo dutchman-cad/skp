@@ -1896,17 +1896,39 @@ pub(crate) mod tests {
 
     #[test]
     fn faces_in_older_files_get_their_tag_by_number() {
-        let number = |id| {
+        use openskp::create::{create, FaceOptions, GroupOptions, LayerOptions};
+
+        let mut skp = create();
+        let off = LayerOptions {
+            hidden: true,
+            ..Default::default()
+        };
+        let notes = skp.add_layer("Notes", &off).unwrap();
+        let mut group = skp.add_group(&GroupOptions::default()).unwrap();
+        let points = corners([0.0; 3], [1.0; 3]);
+        for face in box_faces(0) {
+            let face: Vec<Point> = face[0].iter().map(|&corner| points[corner]).collect();
+            let options = FaceOptions {
+                layer: Some(notes),
+                ..Default::default()
+            };
+            group.add_face(&face, &options).unwrap();
+        }
+        group.close().unwrap();
+        let doc = crate::read(&skp.to_bytes().unwrap(), &Limits::default()).unwrap();
+        assert_eq!(body(&doc), (Some("Notes"), true));
+        assert_eq!(doc.unnamed_tags, 0);
+    }
+
+    #[test]
+    fn faces_with_a_number_that_no_tag_has_are_counted() {
+        let numbered = |id| {
             tagged(|boxed, _| {
                 boxed.faces.values_mut().for_each(|f| f.layer_id = Some(id));
-                let edge = boxed.edges.values_mut().next().unwrap();
-                (edge.layer, edge.layer_id) = ("Notes".into(), Some(7));
             })
         };
-        assert_eq!(body(&number(7)), (Some("Notes"), true));
-        assert_eq!(body(&number(0)), (None, false));
-        assert_eq!(body(&number(8)), (None, false));
-        assert_eq!([7, 0, 8].map(|id| number(id).unnamed_tags), [0, 0, 6]);
+        assert_eq!(body(&numbered(8)), (None, false));
+        assert_eq!([0, 8].map(|id| numbered(id).unnamed_tags), [0, 6]);
     }
 
     #[test]

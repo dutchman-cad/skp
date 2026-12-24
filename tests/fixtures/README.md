@@ -49,8 +49,8 @@ Files we make ourselves are written by `tests/make_fixtures.rs` with OpenSKP's w
 checks that each saved file is what that code writes. To add or change one, edit that file and run
 `UPDATE_FIXTURES=1 cargo test --test make_fixtures`.
 
-OpenSKP's writer writes the format from before SketchUp 2021 only. The files named `packed-*` are
-in the later one, a ZIP container. `tests/make_packed_fixtures.rs` writes them record by record,
+That writer writes the format from before SketchUp 2021. The files named `packed-*` are in the later
+one, a ZIP container. `tests/make_packed_fixtures.rs` writes them record by record,
 with the writer in `tests/common/`, and checks them the same way. To add or change one, edit that
 file and run `UPDATE_FIXTURES=1 cargo test --test make_packed_fixtures`. What the records mean is
 taken from OpenSKP's reader, so these files show that we read what it reads, not that SketchUp

@@ -5,7 +5,7 @@ This crate depends on the following project. Its notice is reproduced as its lic
 ## OpenSKP
 
 - Source: https://github.com/iamahsanmehmood/openskp, package `packages/rust` (crate `openskp`
-  1.7.0), commit 8a61f6ac55562ca4d5eb3e849aee051a14a4d79b
+  1.11.0), commit 0cfa52d319db9899eb9632371bfea07938b4c9a6
 - License: MIT
 
 ```text
@@ -32,4 +32,29 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-`src/records.rs` also repeats OpenSKP's list of the record tags that hold other records.
+## Earcut, through OpenSKP
+
+- Source: OpenSKP's `packages/rust/src/earcut.rs`, a port of Mapbox's
+  https://github.com/mapbox/earcut
+- License: ISC. The notice is as that file carries it.
+
+```text
+ISC License
+
+Copyright (c) 2026, Mapbox
+
+Permission to use, copy, modify, and/or distribute this software for any purpose
+with or without fee is hereby granted, provided that the above copyright notice
+and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH
+REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND
+FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT,
+INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS
+OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER
+TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
+THIS SOFTWARE.
+```
+
+`src/records.rs` also repeats OpenSKP's list of the record tags that hold other records, and
+`src/header.rs` its rule for telling older files from packed ones.

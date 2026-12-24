@@ -22,9 +22,11 @@
 mod cylinders;
 mod flat;
 mod folders;
+mod header;
 mod info;
 mod left_out;
 mod loops;
+mod many_tags;
 mod map;
 mod merge;
 mod open;
@@ -146,9 +148,10 @@ pub struct Document {
     /// The part whose bodies sit at the model root, outside any instance, if there is loose
     /// geometry there.
     pub root: Option<usize>,
-    /// Faces with a tag that could not be named, counted once per part. Files from before
-    /// SketchUp 2021 give a face only the number of its tag, and the name is known when an edge
-    /// has the same tag. Such a face has no [`Body::layer`], and shows even if its tag is hidden.
+    /// Faces with a tag that the file's list of tags doesn't have, counted once per part. Such a
+    /// face has no [`Body::layer`], and shows. A file from before SketchUp 2021 can give one tag
+    /// several numbers. After 1,000 numbers that are not the first of their tag, or of none, faces
+    /// with any other such number count here too.
     pub unnamed_tags: usize,
     /// Faces that are hidden in the file, as [`Body::hidden`] says, but show here, because
     /// not every face of their shell is hidden: the outside of a body, or one cavity. Counted once
@@ -315,6 +318,11 @@ pub fn read_with(bytes: &[u8], limits: &Limits, options: &Options) -> Result<Doc
     // Checked before parsing, so that this copy of the model is freed before OpenSKP unpacks its
     // own. The answer is used further down, as the errors on the way there come first.
     let checked = std::panic::catch_unwind(|| check_model(bytes)).map_err(stopped);
+    let checked = match checked {
+        Ok(Err(too_many)) => return Err(too_many),
+        Ok(Ok(hidden)) => Ok(hidden),
+        Err(stopped) => Err(stopped),
+    };
     let parsed =
         std::panic::catch_unwind(|| openskp::parse_skp(bytes, &openskp::ParseOptions::default()))
             .map_err(stopped)?;
@@ -349,23 +357,23 @@ pub fn read_with(bytes: &[u8], limits: &Limits, options: &Options) -> Result<Doc
 /// The tags that folders hide in a packed file's model, or `None` if its records don't fill one
 /// another exactly. No tags for a file that has no such model, or that OpenSKP does not read as a
 /// packed one. `None` for a model that OpenSKP refuses to unpack, which isn't unpacked here either:
-/// parsing then ends in OpenSKP's own error.
-fn check_model(bytes: &[u8]) -> Option<folders::Hidden> {
-    use openskp::internal::{is_legacy, valid_header};
-    if !valid_header(bytes) || is_legacy(bytes) {
-        return Some(folders::Hidden::default());
+/// parsing then ends in OpenSKP's own error. An error for a file with too many tags.
+fn check_model(bytes: &[u8]) -> Result<Option<folders::Hidden>, Error> {
+    if !header::is_packed(bytes) {
+        return Ok(Some(folders::Hidden::default()));
     }
     if packed::refused(bytes) {
-        return None;
+        return Ok(None);
     }
     let Some(model) = packed::model(bytes) else {
-        return Some(folders::Hidden::default());
+        return Ok(Some(folders::Hidden::default()));
     };
     // Past 4 GiB the lengths wrap around, which this does not follow.
     if u32::try_from(model.len()).is_err() {
-        return Some(folders::Hidden::default());
+        return Ok(Some(folders::Hidden::default()));
     }
-    records::fit(&model).then(|| folders::read(&model))
+    let fit = many_tags::check(&model)?;
+    Ok(fit.then(|| folders::read(&model)))
 }
 
 #[cfg(test)]
@@ -487,7 +495,7 @@ mod tests {
     fn the_errors_of_parsing_come_before_that_of_the_records() {
         // The record runs past the end, and the header is not that of a SketchUp file.
         let mut bytes = packed(&[("model.dat", &[0xff; 16], 16)]);
-        assert!(check_model(&bytes).is_none());
+        assert!(matches!(check_model(&bytes), Ok(None)));
         bytes[0] = 0;
         let parsed = openskp::parse_skp(&bytes, &openskp::ParseOptions::default());
         let why = parsed.unwrap_err().to_string();
@@ -498,16 +506,16 @@ mod tests {
     fn only_a_file_read_as_a_packed_one_has_its_records_checked() {
         // The record runs past the end.
         let packed = packed(&[("model.dat", &[0xff; 16], 16)]);
-        assert!(check_model(&packed).is_none());
+        assert!(matches!(check_model(&packed), Ok(None)));
         let version = "{17.0.0}".encode_utf16().flat_map(u16::to_le_bytes);
         let mut older = vec![0xff, 0xfe, 0xff, 0x0e, 0xff, 0xfe, 0xff, 8];
         older.extend(version);
         older.extend(&packed[4..]);
-        assert!(openskp::internal::is_legacy(&older));
-        assert!(check_model(&older).is_some());
+        assert!(!header::is_packed(&older));
+        assert!(matches!(check_model(&older), Ok(Some(_))));
         let mut other = packed;
         other[0] = 0;
-        assert!(check_model(&other).is_some());
+        assert!(matches!(check_model(&other), Ok(Some(_))));
     }
 
     #[test]

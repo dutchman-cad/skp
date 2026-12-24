@@ -25,8 +25,8 @@ checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
 name = "openskp"
-version = "1.7.0"
-source = "git+https://github.com/iamahsanmehmood/openskp?rev=8a61f6ac55562ca4d5eb3e849aee051a14a4d79b#8a61f6ac55562ca4d5eb3e849aee051a14a4d79b"
+version = "1.11.0"
+source = "git+https://github.com/iamahsanmehmood/openskp?rev=0cfa52d319db9899eb9632371bfea07938b4c9a6#0cfa52d319db9899eb9632371bfea07938b4c9a6"
 
 [[package]]
 name = "proc-macro2"

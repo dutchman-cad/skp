@@ -86,21 +86,76 @@ fn a_closed_body_shows_the_paint_on_its_outside() {
 
 #[test]
 fn an_open_body_shows_its_front_and_then_its_back() {
+    // One face has no outside. In a box inside out, one looks at the fronts from within, as in a
+    // room.
+    for (faces, inside_out) in [(1, false), (1, true), (3, true), (5, true)] {
+        for (front, back, wanted) in [
+            (true, true, RED),
+            (true, false, RED),
+            (false, true, BLUE),
+            (false, false, None),
+        ] {
+            let doc = read(&Group {
+                faces,
+                inside_out,
+                front,
+                back,
+                whole: false,
+            });
+            assert!(!doc.parts[0].bodies[0].closed);
+            assert_eq!(color(&doc), wanted, "{faces} {inside_out} {front} {back}");
+        }
+    }
+}
+
+#[test]
+fn an_open_body_whose_fronts_look_out_does_not_show_its_backs() {
     for (front, back, wanted) in [
         (true, true, RED),
         (true, false, RED),
-        (false, true, BLUE),
+        (false, true, None),
         (false, false, None),
     ] {
-        let doc = read(&Group {
-            faces: 5,
-            inside_out: false,
-            front,
-            back,
-            whole: false,
-        });
+        // Three sides are the bottom, the top, and one between them.
+        for faces in [3, 4, 5] {
+            let doc = read(&Group {
+                faces,
+                inside_out: false,
+                front,
+                back,
+                whole: false,
+            });
+            assert!(!doc.parts[0].bodies[0].closed);
+            assert_eq!(color(&doc), wanted, "{faces} {front} {back}");
+        }
+    }
+}
+
+/// Whatever rounding makes of the volume between them.
+#[test]
+fn two_faces_on_each_other_show_their_backs() {
+    for turn in 0..40 {
+        let at = |x: i32, y: i32, z: i32| [x, y, z].map(|value| f64::from(value % 23));
+        let mut points = [
+            at(4 + turn, 5 * turn, 9),
+            at(13, 13 + 3 * turn, 3 + turn),
+            at(1 + 7 * turn, 19, 19 + turn),
+        ];
+        let mut skp = create();
+        let blue = skp.add_material("Blue", [10, 20, 200], Some(0.25)).unwrap();
+        let mut out = skp.add_group(&GroupOptions::default()).unwrap();
+        for _ in 0..2 {
+            let options = FaceOptions {
+                back_material: Some(blue),
+                ..Default::default()
+            };
+            out.add_face(&points, &options).unwrap();
+            points.reverse();
+        }
+        out.close().unwrap();
+        let doc = dutchman_skp::read(&skp.to_bytes().unwrap(), &Limits::default()).unwrap();
         assert!(!doc.parts[0].bodies[0].closed);
-        assert_eq!(color(&doc), wanted, "{front} {back}");
+        assert_eq!(color(&doc), BLUE, "{points:?}");
     }
 }
 

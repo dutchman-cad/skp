@@ -32,6 +32,8 @@ hidden faces show and the names of tags are lost. `Document::shown_hidden_faces`
 `Document::unnamed_placement_tags` the placements.
 
 Paint comes as a color with its opacity, on the side of a face that shows, or on a whole placement.
+In an open body, that is the front, or the back when only that is painted and the fronts don't
+clearly look out.
 Textures are left out, and only their base color is kept.
 
 Also left out are imported pictures, edges that no face uses, texts, dimensions, guides, section

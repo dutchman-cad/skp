@@ -1,6 +1,8 @@
 //! What programs and people have attached to components and their placements, as names and values.
 
-use openskp::{ParsedAttrDictionaries, ParsedAttribute};
+use std::collections::HashMap;
+
+use openskp::{AttributeValue, OrderedAttributeDict, ParsedAttrDictionaries, ParsedAttribute};
 
 use crate::map::{millimeters, MM_PER_INCH};
 use crate::tags::Budget;
@@ -30,6 +32,9 @@ pub enum Value {
     /// that, in the unit of that program.
     Length(f64),
     Flag(bool),
+    /// A color as RGBA. Only files from before SketchUp 2021 say that a value is one. In later files
+    /// OpenSKP doesn't read colors, and one comes as [`Value::Nothing`].
+    Color([u8; 4]),
     /// Seconds since the start of 1970, in UTC.
     Time(i64),
     /// A point in millimeters. The file doesn't say what it is measured from.
@@ -39,39 +44,61 @@ pub enum Value {
     List(Vec<Value>),
 }
 
-/// The attributes of a component or a placement, or none if they are not asked for. Each set and
-/// each value counts, those in lists too, before it is copied.
+/// The attributes of a thing, or none if they are not asked for. Each set and each value counts,
+/// those in lists too, before it is copied.
+///
+/// OpenSKP gives a color as a whole number in `sets`. `typed` has the same values with their kinds,
+/// for files from before SketchUp 2021 only, and tells the two apart.
 pub(crate) fn read(
     sets: &ParsedAttrDictionaries,
+    typed: &[OrderedAttributeDict],
     budget: &mut Budget,
 ) -> Result<Vec<AttributeSet>, Error> {
     let mut out = Vec::new();
     if !budget.attributes {
         return Ok(out);
     }
+    // Of several with one name the last counts, here as in `sets`.
+    let typed: HashMap<&str, &OrderedAttributeDict> =
+        typed.iter().map(|set| (set.name.as_str(), set)).collect();
     for (name, values) in sets {
         budget.attribute()?;
+        let entries = typed.get(name.as_str()).map(|set| set.entries.as_slice());
+        let entries = entries.unwrap_or_default().iter();
+        let kinds: HashMap<&str, &AttributeValue> = entries
+            .map(|(name, value)| (name.as_str(), value))
+            .collect();
         let mut set = AttributeSet {
             name: budget.text(name)?,
             values: Vec::new(),
         };
         for (name, value) in values {
             budget.attribute()?;
+            let kind = kinds.get(name.as_str()).copied();
             let name = budget.text(name)?;
-            set.values.push((name, read_value(value, 0, budget)?));
+            set.values.push((name, read_value(value, kind, 0, budget)?));
         }
         out.push(set);
     }
     Ok(out)
 }
 
-/// One value that has been counted, inside this many lists.
-fn read_value(value: &ParsedAttribute, depth: usize, budget: &mut Budget) -> Result<Value, Error> {
+/// One value that has been counted, inside this many lists. `kind` is the same value with its kind,
+/// if that is known.
+fn read_value(
+    value: &ParsedAttribute,
+    kind: Option<&AttributeValue>,
+    depth: usize,
+    budget: &mut Budget,
+) -> Result<Value, Error> {
     let finite = |value: f64| Some(value).filter(|value| value.is_finite());
     let found = match value {
         ParsedAttribute::Null => None,
         ParsedAttribute::String(text) => Some(Value::Text(budget.text(text)?)),
-        ParsedAttribute::Integer(whole) => Some(Value::Whole(*whole)),
+        ParsedAttribute::Integer(whole) => Some(match kind {
+            Some(AttributeValue::Color(color)) => Value::Color(*color),
+            _ => Value::Whole(*whole),
+        }),
         ParsedAttribute::Float(number) => finite(*number).map(Value::Number),
         ParsedAttribute::Length(inches) => finite(*inches * MM_PER_INCH).map(Value::Length),
         ParsedAttribute::Boolean(flag) => Some(Value::Flag(*flag)),
@@ -88,10 +115,14 @@ fn read_value(value: &ParsedAttribute, depth: usize, budget: &mut Budget) -> Res
                     limit: MOST_NESTED as u64,
                 });
             }
+            let kinds: &[AttributeValue] = match kind {
+                Some(AttributeValue::Array(kinds)) => kinds,
+                _ => &[],
+            };
             let mut list = Vec::new();
-            for item in items {
+            for (at, item) in items.iter().enumerate() {
                 budget.attribute()?;
-                list.push(read_value(item, depth + 1, budget)?);
+                list.push(read_value(item, kinds.get(at), depth + 1, budget)?);
             }
             Some(Value::List(list))
         }
@@ -216,6 +247,43 @@ mod tests {
         assert_eq!(rigid.parts.len(), 2);
         assert_eq!(only(&rigid), expected);
         assert_eq!(rigid.parts[1].attributes, rigid.parts[0].attributes);
+    }
+
+    #[test]
+    fn a_color_is_no_whole_number_where_the_file_says_so() {
+        // As OpenSKP packs a color into a number.
+        let packed = || ParsedAttribute::Integer(0xFF03_0201);
+        let color = || AttributeValue::Color([1, 2, 3, 255]);
+        let some = sets(vec![
+            ("a", packed()),
+            ("b", packed()),
+            ("c", ParsedAttribute::Array(vec![packed(), packed()])),
+            ("d", packed()),
+        ]);
+        let entries = [
+            ("a", color()),
+            ("b", AttributeValue::Int32(5)),
+            // One kind too few: the rest stay numbers.
+            ("c", AttributeValue::Array(vec![color()])),
+        ];
+        let entries = entries.map(|(name, value)| (name.to_owned(), value));
+        let typed = [OrderedAttributeDict {
+            name: "Shop".into(),
+            entries: entries.into(),
+        }];
+        let limits = Limits::default();
+        let mut budget = Budget::new(&limits);
+        budget.attributes = true;
+        let found = read(&some, &typed, &mut budget).unwrap().remove(0).values;
+        let (color, whole) = (Value::Color([1, 2, 3, 255]), Value::Whole(0xFF03_0201));
+        let expected = [
+            ("a", color.clone()),
+            ("b", whole.clone()),
+            ("c", Value::List(vec![color, whole.clone()])),
+            ("d", whole),
+        ]
+        .map(|(name, value)| (name.to_owned(), value));
+        assert_eq!(found, expected);
     }
 
     #[test]

@@ -363,7 +363,7 @@ fn count_value(value: &Value, number: &mut usize, bytes: &mut usize) -> bool {
         Value::Number(value) | Value::Length(value) => value.is_finite(),
         Value::Point(values) | Value::Vector(values) => values.iter().all(|v| v.is_finite()),
         Value::List(items) => items.iter().all(|item| count_value(item, number, bytes)),
-        Value::Nothing | Value::Whole(_) | Value::Flag(_) | Value::Time(_) => true,
+        Value::Nothing | Value::Whole(_) | Value::Flag(_) | Value::Color(_) | Value::Time(_) => true,
     }
 }
 

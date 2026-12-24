@@ -175,7 +175,11 @@ fn place(
             hidden: next.placement.hidden || tags.hidden(tag),
             color: paint.map(|paint| paint.color),
             material: paint.map(|paint| paint.material),
-            attributes: attributes::read(&next.placement.attribute_dictionaries, budget)?,
+            attributes: attributes::read(
+                &next.placement.attribute_dictionaries,
+                &next.placement.typed_attribute_dictionaries,
+                budget,
+            )?,
         });
         push_children(
             model,
@@ -190,7 +194,11 @@ fn place(
     let scales = loops::scales(&doc.instances, first + found.len());
     for (definition, &scale) in found.into_iter().zip(scales.iter().skip(first)) {
         let mut made = part(definition, &definition.name, look, budget, scale)?;
-        made.attributes = attributes::read(&definition.parsed_dictionaries, budget)?;
+        made.attributes = attributes::read(
+            &definition.parsed_dictionaries,
+            &definition.typed_attribute_dictionaries,
+            budget,
+        )?;
         doc.parts.push(made);
     }
     Ok(scales.into_iter().map(loops::short_at).collect())

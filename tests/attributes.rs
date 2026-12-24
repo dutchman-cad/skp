@@ -34,6 +34,7 @@ fn components_and_placements_have_their_own_attributes() {
         attributes: [
             ("owner".to_owned(), AttributeValue::String("Us".into())),
             ("cut".to_owned(), AttributeValue::Bool(true)),
+            ("stain".to_owned(), AttributeValue::Color([1, 2, 3, 255])),
         ]
         .into(),
         attribute_dict_name: "Order".into(),
@@ -63,7 +64,11 @@ fn components_and_placements_have_their_own_attributes() {
     assert!(doc.parts[0].attributes.contains(&on_part));
     let on_placement = set(
         "Order",
-        vec![("cut", Value::Flag(true)), ("owner", Value::Text("Us".into()))],
+        vec![
+            ("cut", Value::Flag(true)),
+            ("owner", Value::Text("Us".into())),
+            ("stain", Value::Color([1, 2, 3, 255])),
+        ],
     );
     let has = doc.instances.iter();
     let has = has.map(|placed| placed.attributes.contains(&on_placement));

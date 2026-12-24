@@ -6,7 +6,6 @@
 
 use std::collections::{HashMap, HashSet};
 
-use openskp::internal::text;
 use openskp::model::Page;
 
 use crate::folders::{
@@ -135,7 +134,7 @@ impl Tree {
             };
             if let (Some(name), Some(id)) = (first(tag, TAG_NAME), own_id(tag)) {
                 by_id.insert(id, names.len());
-                names.push(text(name));
+                names.push(String::from_utf8_lossy(name).into_owned());
             }
         }
         let mut folders = Vec::new();

@@ -11,8 +11,8 @@ The bounds on work are in [limits.md](limits.md).
 
 ## Is a face flat?
 
-These are in `flat.rs`. The size of a face is the greatest distance from its first corner to another,
-its holes included. How far off it is, is the distance between the two planes, across its normal,
+These are in `flat.rs`. The size of a face is the greatest distance from its first corner to
+another, its holes included. How far off it is, is the distance between the two planes, across its normal,
 that hold all its corners between them.
 
 | Constant | Value | What it decides | Why this size |

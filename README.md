@@ -93,6 +93,7 @@ SketchUp 3 files have no soft edges to go by, so none are found in them.
 - [Why a body is open](docs/why-open.md), and how to repair it
 - [Limits](docs/limits.md), and how to choose them for a server
 - [Tolerances](docs/tolerances.md), with the reason for each and the shapes it affects
+- [Checking the reader](docs/checking.md): the test files, and how to compare two versions
 
 The plan is in the [spec issue](https://github.com/dutchman-cad/skp/issues/1). Help is welcome.
 

@@ -35,6 +35,7 @@ fn hidden_and_tagged_boxes_are_counted_and_not_named() {
         "Placements: 4",
         "Nesting depth: 1",
         "Bodies: 4 closed, 0 open",
+        "Closed bodies made of outlines pushed one way: 4 in one level, 0 in two or more",
         "Faces: 24",
         "Holes in faces: 0",
         "Cavities: 0",

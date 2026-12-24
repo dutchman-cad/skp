@@ -34,6 +34,8 @@ use crate::Point;
 /// - Where the sweep is not a full turn, between the first points of two neighboring rims, and
 ///   between the last points, comes the arc of the profile.
 ///
+/// A hard line along a rim parts one ball into two surfaces of one set.
+///
 /// All of these faces lie in the plane of the arc they get, so they stay flat, and a closed body
 /// stays watertight.
 ///
@@ -1755,10 +1757,8 @@ mod tests {
                 let (sin, cos) = degrees.to_radians().sin_cos();
                 // Exactly on the axis at a pole.
                 let x = out + radius * cos;
-                [
-                    if x.abs() < 1e-9 { 0.0 } else { x },
-                    up + radius * sin,
-                ]
+                let x = if x.abs() < 1e-9 { 0.0 } else { x };
+                [x, up + radius * sin]
             })
             .collect()
     }
@@ -2091,7 +2091,7 @@ mod tests {
     #[test]
     fn hard_edges_and_coarse_steps_stay_flat() {
         let mut hard = ball(10.0);
-        let (low, high) = (hard.rims[4][2], hard.rims[4][3]);
+        let (low, high) = (hard.rims[4][2], hard.rims[5][2]);
         hard.shape.edge(low, high).soft = false;
         assert!(hard.body().turned.is_empty());
         let around = Way {
@@ -2102,6 +2102,21 @@ mod tests {
         assert!(lathe(&points, around).body().turned.is_empty());
         let points = arc([0.0; 2], 10.0, -90.0, 90.0, 5);
         assert!(lathe(&points, USUAL).body().turned.is_empty());
+    }
+
+    #[test]
+    fn a_hard_rim_parts_a_ball_into_two_that_go_together() {
+        let mut made = ball(10.0);
+        let (low, high) = (made.rims[6][2], made.rims[6][3]);
+        made.shape.edge(low, high).soft = false;
+        let body = made.body();
+        let [one, two] = body.turned.as_slice() else {
+            panic!("{:?}", body.turned);
+        };
+        sound(&body, one);
+        sound(&body, two);
+        assert_eq!((one.set, one.faces.len()), (two.set, two.faces.len()));
+        assert!(close(one.profile_sweep, PI / 2.0));
     }
 
     #[test]
@@ -2116,8 +2131,8 @@ mod tests {
             for (i, &corner) in rim.iter().enumerate() {
                 let id = corner as EntityId + 1;
                 let vertex = made.shape.definition.vertices.get_mut(&id).unwrap();
-                let up = (level + i) % 2 == 0;
-                vertex.z += if up { 2e-4 } else { -2e-4 } / MM_PER_INCH;
+                let off = if (level + i) % 2 == 0 { 2e-4 } else { -2e-4 };
+                vertex.z += off / MM_PER_INCH;
             }
         }
         let body = made.body();

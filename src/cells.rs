@@ -32,8 +32,8 @@ const MOST_WORK: usize = 200_000_000;
 pub struct Cells {
     /// Bodies with walls inside that came as several closed bodies, one for each room.
     pub divided_bodies: usize,
-    /// Bodies that came as several, as solids in them touch along edges only. One with walls inside,
-    /// too, is also in [`Cells::divided_bodies`].
+    /// Bodies that came as several, as solids in them touch along edges only. One with walls
+    /// inside, too, is also in [`Cells::divided_bodies`].
     pub touching_bodies: usize,
     /// Faces between two rooms, which the bodies on both sides have a copy of. Each copy counts in
     /// [`Document::invalid_faces`](crate::Document::invalid_faces) and
@@ -43,8 +43,8 @@ pub struct Cells {
     /// inside a cavity. They are surface bodies now, beside the closed body around them.
     pub loose_faces: usize,
     /// Faces that lay exactly on another one, over the same edges, and were left out, as the body
-    /// closes with one of them. The one that stays is one that shows, if any does, and then one with
-    /// paint. The tag and paint of the others are lost.
+    /// closes with one of them. The one that stays is one that shows, if any does, and then one
+    /// with paint. The tag and paint of the others are lost.
     pub doubled_faces: usize,
 }
 

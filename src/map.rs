@@ -601,9 +601,9 @@ fn bodies(
     Ok(out)
 }
 
-/// How often the holders of split shells are looked for. Rooms that turn out to be a cavity are made
-/// into one, which has to be a cavity too, and a body that stays whole can no longer be around
-/// others.
+/// How often the holders of split shells are looked for. Past it, all bodies stay whole. Rooms that
+/// turn out to be a cavity are made into one, which has to be a cavity too, and a body that stays
+/// whole can no longer be around others.
 const MOST_ROUNDS: usize = 8;
 
 /// The shells with those that split in place of what they were made from, and the holder of each as
@@ -837,10 +837,7 @@ pub(crate) struct Closed {
 /// For each shell that is a cavity, the body it is in: the smallest one around it. In the file a
 /// cavity's faces look into it, away from the material. A shell that looks outward is a separate
 /// body, wherever it is. `work` counts over the whole file.
-fn holders<S: Borrow<Shell>>(
-    shells: &[S],
-    work: &mut usize,
-) -> Result<Vec<Option<usize>>, Error> {
+fn holders<S: Borrow<Shell>>(shells: &[S], work: &mut usize) -> Result<Vec<Option<usize>>, Error> {
     let mut out = Vec::with_capacity(shells.len());
     let shells = shells.iter().map(<S as Borrow<Shell>>::borrow);
     let solids: Vec<_> = shells

@@ -7,8 +7,8 @@ use std::collections::BTreeMap;
 
 use dutchman_skp::{read, Body, Document, Error, Face, Limits, Point, Unit};
 
-type Matrix = [f64; 16];
-type Color = [u8; 4];
+pub type Matrix = [f64; 16];
+pub type Color = [u8; 4];
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);
@@ -26,11 +26,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 /// What a placement hands down to its part and to everything nested in it.
 #[derive(Clone, Copy)]
-struct Place {
+pub struct Place {
     /// From the part's own coordinates to those of the model.
-    matrix: Matrix,
-    hidden: bool,
-    color: Option<Color>,
+    pub matrix: Matrix,
+    pub hidden: bool,
+    pub color: Option<Color>,
 }
 
 const MODEL_ROOT: Place = Place {
@@ -42,7 +42,7 @@ const MODEL_ROOT: Place = Place {
 };
 
 /// The place of each instance, in their order. A parent always comes before what is nested in it.
-fn places(doc: &Document) -> Vec<Place> {
+pub fn places(doc: &Document) -> Vec<Place> {
     let mut places: Vec<Place> = Vec::with_capacity(doc.instances.len());
     for instance in &doc.instances {
         let above = instance.parent.map_or(MODEL_ROOT, |parent| places[parent]);
@@ -64,7 +64,7 @@ fn multiply(a: &Matrix, b: &Matrix) -> Matrix {
     })
 }
 
-fn apply(m: &Matrix, [x, y, z]: Point) -> Point {
+pub fn apply(m: &Matrix, [x, y, z]: Point) -> Point {
     std::array::from_fn(|axis| {
         let turned = m[axis] * x + m[axis + 4] * y + m[axis + 8] * z;
         turned + m[axis + 12]
@@ -72,20 +72,20 @@ fn apply(m: &Matrix, [x, y, z]: Point) -> Point {
 }
 
 /// Whether a placement mirrors its part, which turns every loop the other way around.
-fn mirrors(m: &Matrix) -> bool {
+pub fn mirrors(m: &Matrix) -> bool {
     let [a, b, c, _, d, e, f, _, g, h, i, ..] = *m;
     dot(cross([a, b, c], [d, e, f]), [g, h, i]) < 0.0
 }
 
 // ── triangles ───────────────────────────────────────────────────────────
 
-struct Triangle {
-    corners: [Point; 3],
-    color: Option<Color>,
+pub struct Triangle {
+    pub corners: [Point; 3],
+    pub color: Option<Color>,
 }
 
 /// The triangles of one part that show, and how many of its faces could not be cut into any.
-fn part_triangles(bodies: &[Body]) -> (Vec<Triangle>, usize) {
+pub fn part_triangles(bodies: &[Body]) -> (Vec<Triangle>, usize) {
     let (mut triangles, mut failed) = (Vec::new(), 0);
     for body in bodies {
         let hollows = body.cavities.iter().map(|c| (c.hidden, &c.faces));
@@ -150,7 +150,7 @@ struct Corner {
 /// Cuts a face into triangles on its own corners, all running the way the face does. `None` when
 /// that fails, as it can for a face that crosses or touches itself. Slow for faces with thousands
 /// of corners: a program that needs speed takes a triangulation library here.
-fn triangulate(face: &Face) -> Option<Vec<[Point; 3]>> {
+pub fn triangulate(face: &Face) -> Option<Vec<[Point; 3]>> {
     if face.outer.len() < 3 {
         return None;
     }
@@ -279,7 +279,7 @@ fn print_solids(doc: &Document, limits: &Limits) -> Result<(), Error> {
 
 /// The volume of a closed body. Its faces look outward and those of its cavities into the hollows,
 /// so the hollows are taken off.
-fn body_volume(body: &Body) -> f64 {
+pub fn body_volume(body: &Body) -> f64 {
     let Some(&base) = body.faces.first().and_then(|face| face.outer.first()) else {
         return 0.0;
     };
@@ -292,7 +292,7 @@ fn body_volume(body: &Body) -> f64 {
 }
 
 /// A length in the unit the file shows lengths in, or in millimeters when it doesn't say.
-fn shown(mm: f64, unit: Option<Unit>) -> (f64, &'static str) {
+pub fn shown(mm: f64, unit: Option<Unit>) -> (f64, &'static str) {
     match unit {
         Some(Unit::Inch) => (mm / 25.4, "in"),
         Some(Unit::Foot) => (mm / 304.8, "ft"),

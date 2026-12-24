@@ -781,7 +781,12 @@ fn flip(random: &mut Random, shells: &mut [Shell]) {
         match random.below(4) {
             0 => {
                 let one = random.below(shell.faces.len());
-                shell.faces[one].flipped = true;
+                let sides: usize = shell.faces.iter().map(|face| face.sides().len()).sum();
+                // The reader still finds the outside of a large open shell with so few edges
+                // turned, and `Shell::fronts_look_out` doesn't.
+                if shell.closed || shell.faces[one].sides().len() * 33 > sides {
+                    shell.faces[one].flipped = true;
+                }
             }
             1 if alone => shell.faces.iter_mut().for_each(|face| face.flipped = true),
             2 if alone => {

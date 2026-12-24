@@ -46,7 +46,7 @@ const MOST_WORK: usize = 200_000_000;
 /// in the arc, and nothing else is needed. When only one is, leave the facets of the other as they
 /// are, straight sides included, and close the gap at the rim with flat faces in its plane: one for
 /// each straight side, between it and its arc. A caller that doesn't do this must leave faceted
-/// what has a shared rim.
+/// what has a shared rim. A rim is shared only where it is a hard edge, as said at [`Cone`].
 ///
 /// Each cylinder can be used or left on its own, whatever is done with the others and the cones.
 /// That is why a tube with a wall thinner than the gap between its outer facets and the true surface
@@ -742,8 +742,18 @@ struct Round {
     faces: Vec<usize>,
     rims: [Vec<Point>; 2],
     arcs: [Option<EntityId>; 2],
-    /// The straight sides along the rims: at which end, the edge, and the faces of the facet.
-    chords: Vec<(usize, EntityId, [usize; 2])>,
+    chords: Vec<Chord>,
+}
+
+/// A straight side along a rim.
+struct Chord {
+    /// Which of the two ends it is at.
+    end: usize,
+    edge: EntityId,
+    /// The faces of its facet, twice the same where there is one.
+    own: [usize; 2],
+    /// Soft or smooth, so the file has the surface go on over it.
+    soft: bool,
 }
 
 impl Round {
@@ -906,7 +916,12 @@ fn round(
         faces.extend(facet.faces());
         let own = [facet.face, facet.second.unwrap_or(facet.face)];
         for (end, chord) in facet.chords.iter().enumerate() {
-            chords.extend(chord.map(|chord| (end, chord.edge, own)));
+            chords.extend(chord.map(|side| Chord {
+                end,
+                edge: side.edge,
+                own,
+                soft: soft(definition, side),
+            }));
         }
     }
     let mut radii = radii;
@@ -918,7 +933,9 @@ fn round(
         radii.reverse();
         rims.reverse();
         arcs.reverse();
-        chords.iter_mut().for_each(|chord| chord.0 = 1 - chord.0);
+        chords
+            .iter_mut()
+            .for_each(|chord| chord.end = 1 - chord.end);
     }
     let ([low, high], [center, other], [radius, _]) = (&rims, centers, radii);
     let (center, rim) = if radius > 0.0 {
@@ -945,7 +962,9 @@ fn round(
 /// Whether each rim is shared with a slanted neighbor, or nothing when something else is there that
 /// a true surface could not end at. All that is on the straight sides of a rim must be flat in the
 /// plane of that end, or else all of it must be the facets of one other cylinder or cone, on the
-/// same arc and beyond that plane. One of the two must be a cone.
+/// same arc and beyond that plane. One of the two must be a cone, and the rim must be a hard edge:
+/// where it is soft or smooth the file has one surface go on over it, as on a ball or a rounded rim
+/// made of rings, and two cones with a crease between them are not that surface.
 fn ends(
     index: usize,
     rounds: &[Round],
@@ -959,7 +978,13 @@ fn ends(
     let mut checked = HashSet::new();
     // By end, once known: the neighbor there, or nothing for flat faces.
     let mut beside: [Option<Option<usize>>; 2] = [None; 2];
-    for &(end, edge, own) in &round.chords {
+    for &Chord {
+        end,
+        edge,
+        own,
+        soft,
+    } in &round.chords
+    {
         let users = uses.get(&edge)?;
         if users.len() > 2 || (closed && users.len() != 2) {
             return None;
@@ -976,7 +1001,7 @@ fn ends(
             let off = |&point: &Point| dot(minus(point, center), round.axis).abs() > OFF_END;
             let found = if face.loops().flatten().any(off) {
                 let next = *on.get(&other)?;
-                if !meets(round, end, rounds.get(next)?) {
+                if soft || !meets(round, end, rounds.get(next)?) {
                     return None;
                 }
                 Some(next)

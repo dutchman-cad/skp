@@ -91,11 +91,13 @@ under the same conditions. A cone may share a rim with a cylinder or another con
 does with its hole, and `shared` marks such rims on both. When the true surfaces on both sides are
 used, they meet in the arc. When only one is, the caller must close the gap at the rim with flat faces
 in its plane, between each straight side and its arc, as the slanted facets beside it can't take the
-arc. A caller that doesn't do that must leave faceted what has a shared rim. A cylinder without a
-shared rim is never left out for the sake of a cone: where the two could cross, only the cone stays
-faceted. Cones are held against other round surfaces by a coarser test than two cylinders, so some
-that are close but apart stay faceted too. Spheres are not reported. SketchUp 3 files have no soft
-edges to go by, so neither cylinders nor cones are found in them.
+arc. A caller that doesn't do that must leave faceted what has a shared rim. Only a hard edge is such
+a rim. Where it is soft or smooth, one surface goes on over it, as on a ball or a rounded rim made of
+rings, and both sides stay faceted. A cylinder without a shared rim is never left out for the sake of
+a cone: where the two could cross, only the cone stays faceted. Cones are held against other round
+surfaces by a coarser test than two cylinders, so some that are close but apart stay faceted too.
+Spheres are not reported. SketchUp 3 files have no soft edges to go by, so neither cylinders nor
+cones are found in them.
 
 The plan is in the [spec issue](https://github.com/dutchman-cad/skp/issues/1). Help is welcome.
 
@@ -106,10 +108,10 @@ cargo run -q --release --example describe -- file.skp
 ```
 
 This prints what the reader found: the overall size, and counts of parts, placements, bodies, faces,
-cylinders, cones, colors, tags, and hidden things. It leaves out the names of parts, placements, and tags, so you can
-put the text in a bug report in place of a private file. `--names` adds them. Without `-q`, cargo
-prints the name of the file too. If a line still names it, as after a crash, take it out. Never
-attach a private file or one from 3D Warehouse.
+cylinders, cones, colors, tags, and hidden things. It leaves out the names of parts, placements, and
+tags, so you can put the text in a bug report in place of a private file. `--names` adds them.
+Without `-q`, cargo prints the name of the file too. If a line still names it, as after a crash, take
+it out. Never attach a private file or one from 3D Warehouse.
 
 ## Running the tests
 

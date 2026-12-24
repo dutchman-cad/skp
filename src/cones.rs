@@ -36,6 +36,9 @@ pub(crate) const LEAST_HEIGHT: f64 = 1e-3;
 /// plane: one for each straight side, between it and its arc. A caller that doesn't do this must
 /// leave faceted what has a shared rim.
 ///
+/// A rim is shared only where it is a hard edge. A soft or smooth one says that one surface goes on
+/// over it, as on a ball or a rounded rim made of rings. Those stay faceted.
+///
 /// Each cone can be used or left on its own, whatever is done with the others and the cylinders. So
 /// one that could cut through another round surface of the body, or through its facets, is not
 /// reported.
@@ -856,6 +859,118 @@ mod tests {
     }
 
     #[test]
+    fn a_rod_with_a_point_is_a_cylinder_and_a_cone_with_its_tip() {
+        // The bottom of a drilled hole is this from the inside.
+        let body = turned(&[[10.0, 0.0], [10.0, 20.0], [0.0, 26.0]], 24).body();
+        assert!(body.closed);
+        assert_eq!(counts(&body), (1, 1));
+        let (rod, point) = (&body.cylinders[0], &body.cones[0]);
+        assert_in_order(point);
+        for end in 0..2 {
+            assert_eq!(rod.shared[end], close(rod.centers[end][2], 20.0));
+            assert_eq!(point.shared[end], close(point.centers[end][2], 20.0));
+        }
+        assert!(close(point.volume_change(), gain(24, [10.0, 0.0], 6.0)));
+    }
+
+    #[test]
+    fn a_ball_of_rings_is_no_stack_of_cones() {
+        let levels: Vec<[f64; 2]> = (0..=6)
+            .map(|i| {
+                let (sin, cos) = (PI / 6.0 * f64::from(i)).sin_cos();
+                [if i % 6 == 0 { 0.0 } else { 10.0 * sin }, -10.0 * cos]
+            })
+            .collect();
+        let hard = turned(&levels, 24).body();
+        assert!(hard.closed);
+        assert_eq!(counts(&hard), (0, 6));
+        for smooth in [false, true] {
+            let mut ball = turned(&levels, 24);
+            for edge in ball.definition.edges.values_mut() {
+                (edge.soft, edge.smooth) = (!smooth, smooth);
+            }
+            let body = ball.body();
+            assert!(body.closed);
+            assert_eq!(counts(&body), (0, 0));
+        }
+    }
+
+    #[test]
+    fn a_countersink_needs_a_hard_rim_and_a_round_hole_beside_it() {
+        // The corners of the hole are 8 to 31 at the bottom, and 32 to 55 where it widens.
+        let mut soft = countersunk();
+        soft.edge(35, 36).soft = true;
+        let mut hard_side = countersunk();
+        hard_side.edge(11, 35).soft = false;
+        // One surface goes on over a soft rim. And beside flat sides, the other has nothing round to
+        // meet at the rim.
+        for shape in [soft, hard_side] {
+            let body = shape.body();
+            assert!(body.closed);
+            assert_eq!(counts(&body), (0, 0));
+        }
+        // At the bottom, where the face beside it is flat, a soft rim changes nothing.
+        let mut bottom = countersunk();
+        bottom.edge(11, 12).soft = true;
+        assert_eq!(counts(&bottom.body()), (1, 1));
+    }
+
+    #[test]
+    fn a_hollow_cone_faces_its_axis_in_every_placement() {
+        let mut shape = turned(&[[10.0, 0.0], [4.0, 20.0]], 24);
+        // Every face of the bar looks into it, and a box is around it.
+        for face in shape.definition.faces.values_mut() {
+            for around in &mut face.loops {
+                around.reverse();
+                around.iter_mut().for_each(|used| used.orientation *= -1);
+            }
+        }
+        let mut outline = |z| {
+            [[-20.0, -20.0], [20.0, -20.0], [20.0, 20.0], [-20.0, 20.0]]
+                .map(|[x, y]| shape.corner([x, y, z]))
+                .to_vec()
+        };
+        let (low, high) = (outline(-5.0), outline(30.0));
+        shape.sides(&low, &high);
+        shape.face(&[reversed(&low)]);
+        shape.face(&[high]);
+        let mut doc = shape.read(true);
+        doc.root = None;
+        for [x, y] in [[1.0, 1.0], [-1.0, 1.0], [2.0, 2.0]] {
+            let mut transform = [0.0; 16];
+            (transform[0], transform[5], transform[10], transform[15]) = (x, y, y, 1.0);
+            doc.instances.push(Instance {
+                part: 0,
+                parent: None,
+                name: None,
+                transform,
+                layer: None,
+                hidden: false,
+                color: None,
+            });
+        }
+        let rigid = doc.with_rigid_placements(&Limits::default()).unwrap();
+        for (instance, scale) in rigid.instances.iter().zip([1.0_f64, 1.0, 2.0]) {
+            let body = &rigid.parts[instance.part].bodies[0];
+            assert!(body.closed);
+            assert_eq!((body.faces.len(), body.cavities.len()), (6, 1));
+            assert_eq!(counts(body), (0, 1));
+            let cone = &body.cones[0];
+            assert_in_order(cone);
+            assert!(!cone.outward);
+            let loss = gain(24, [10.0, 4.0], 20.0) * scale.powi(3);
+            assert!((cone.volume_change() + loss).abs() < 1e-6 * loss);
+            // The faces are those of the cavity, which come after the six of the box.
+            let all: Vec<_> = body.all_faces().collect();
+            for (step, &face) in cone.faces.iter().enumerate() {
+                assert!(face >= 6);
+                let outer = &all[face].outer;
+                assert!(cone.rims.iter().all(|rim| outer.contains(&rim[step])));
+            }
+        }
+    }
+
+    #[test]
     fn half_a_countersink_at_an_edge_is_half_a_cone() {
         let mut shape = Shape::default();
         let mut half = |radius: f64, z: f64| {
@@ -1185,6 +1300,22 @@ mod tests {
         // Past the tip there is nothing to cross.
         let pointed = upright([0.0; 3], [10.0, 0.0], 0.0, TAU);
         assert!(pointed.clear_of(&[([0.0, 0.0, 10.5], [1.0, 1.0, 12.0])], &mut 0));
+    }
+
+    #[test]
+    fn a_cone_stays_when_the_cylinder_at_its_rim_is_left_out() {
+        // A hole that widens at z = 0, and another across it, well below that.
+        let mut hole = surface([0.0, 0.0, -10.0], [0.0, 0.0, 1.0], 5.0, 0.0, TAU);
+        let mut sink = upright([0.0; 3], [5.0, 8.0], 0.0, TAU);
+        (hole.shared, sink.shared) = ([false, true], [true, false]);
+        let across = surface([-5.0, 0.0, -5.0], [1.0, 0.0, 0.0], 1.0, 0.0, TAU);
+        let find = |settled: &[Cylinder]| {
+            let (joined, cones) = (vec![hole.clone()], vec![sink.clone()]);
+            sound(settled, joined, cones, &[], &mut 0)
+        };
+        assert_eq!(find(&[]), (vec![hole.clone()], vec![sink.clone()]));
+        // The caller still learns that slanted facets are beside the rim.
+        assert_eq!(find(&[across]), (Vec::new(), vec![sink.clone()]));
     }
 
     #[test]

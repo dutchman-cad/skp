@@ -42,9 +42,9 @@ show that we read what OpenSKP reads, and not that SketchUp writes it so. The fi
    the arithmetic there.
 
 An expected file needs `parts`, `instances`, `faces`, `bbox`, and `closed`. The README there
-explains the other fields, which are checked only when they are given. One it does not explain is `volume`:
-the volume of every placed closed body together, in cubic millimeters, with cavities and holes taken
-off. It is checked to a millionth. A field with a wrong name fails the test.
+explains the other fields, which are checked only when they are given. One it does not explain is
+`volume`: the volume of every placed closed body together, in cubic millimeters, with cavities and
+holes taken off. It is checked to a millionth. A field with a wrong name fails the test.
 
 A shape that needs no file is easier to test in the module it is about: see `shape`, `corners`, and
 `box_faces` in the tests of `src/map.rs`. A damaged file belongs in `tests/damaged.rs`, which makes
@@ -59,9 +59,10 @@ reads wrongly, find what it is about it, and make a small file with the same thi
 cargo run -q --release --example describe -- file.skp    # counts and sizes, no names
 cargo run -q --release --example why_open -- file.skp    # why each open body is open
 cargo run -q --release --example using -- file.skp       # triangles, colors, and solids
+cargo run -q --release --example options -- file.skp     # true shapes, outlines, lines, and scenes
 ```
 
-`why_open` prints the names of files and parts. The other two do not, unless you give `describe` the
+`why_open` prints the names of files and parts. The others do not, unless you give `describe` the
 `--names` flag.
 
 ## Compare two versions
@@ -123,6 +124,9 @@ Some code repeats what OpenSKP does, and has to be held against the new version 
 
 - `src/header.rs`: which files are read as older ones.
 - `src/records.rs`: which records hold other records.
+- `src/face_count.rs`: what the record of a face starts with in older files.
+- `src/dimensions.rs`: which of two fields has the frame of a dimension, in each format.
+- `src/notes.rs`: how a text that is fixed to the screen is told from one that is not.
 - `src/scene_folders.rs`: how scenes are found, and in which order.
 - `src/packed.rs`: how a material's picture is looked for, which entries are read, and which sizes
   are refused.
@@ -140,3 +144,22 @@ CHANGED_BYTES_STEPS=100000 cargo test --release --test changed_bytes      # long
 CHANGED_BYTES_SEED=2 cargo test --release --test changed_bytes            # other changes
 CHANGED_BYTES_ONLY=name:step cargo test --release --test changed_bytes    # one case
 ```
+
+Two more tests make their files at random. `tests/random_models.rs` makes models, writes them in
+both formats, reads them, and compares the result with what went in. `tests/random_damage.rs`
+damages such files, and checks that reading ends in time, within bounds of memory, and without a
+panic. A usual run takes seconds. These run longer, and a failure names its seed:
+
+```sh
+RANDOM_MODELS_SECONDS=60 cargo test --release --test random_models -- --ignored --nocapture
+RANDOM_DAMAGE_SECONDS=60 cargo test --release --test random_damage -- --ignored --nocapture
+RANDOM_MODELS_SEED=2 RANDOM_MODELS_SECONDS=0 \
+    cargo test --release --test random_models -- --ignored --nocapture    # one model
+```
+
+## Keep this guide true
+
+`tests/guide.rs` compares these pages with the code. It fails when a page shows code that its
+example doesn't have, names a constant that is gone, or leaves out a constant, a limit, an option, a
+reason, or a count. It can't tell whether a sentence is right. So whoever changes a number or a rule
+in `src/` looks for it here, too.

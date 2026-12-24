@@ -9,7 +9,8 @@ close it. It has to be repaired in the model, by whoever can say what was meant.
 - `reason`: the first that holds, in the order of this page.
 - `many_faces`, `one_face`, `face_twice`: how many edges have each of the first three faults. All
   three are counted, whichever is the reason.
-- `at`: one place to look, in millimeters in the part's own coordinates. Divide by 25.4 for inches.
+- `at`: one place to look, in millimeters in the part's own coordinates. For the first three it is
+  the middle of an edge with that fault. Divide by 25.4 for inches.
   In the model it is moved by the placement of the part, and by those around it.
 
 To see the reasons of a whole file:
@@ -41,8 +42,8 @@ file again: only the first reason is named, and another can be behind it.
 edge. From outside, such a shape can look sound.
 
 **Repair:** decide which two faces belong to the solid at that edge. Delete the wall or the fin. If
-the parts on both sides are meant to be solids of their own, put each in its own group, with
-its own copy of the wall. `Options { cells: true, ..Default::default() }` does that for you where it is
+the parts on both sides are meant to be solids of their own, put each in its own group, with its own
+copy of the wall. `Options { cells: true, ..Default::default() }` does that for you where it is
 certain which rooms there are. `at` is the middle of such an edge.
 
 ## `OneFace`: an edge has only one face
@@ -111,8 +112,8 @@ the file is read. `at` is only a corner of the body.
 
 **What it looks like:** a single sheet made of two or more faces that lie on one another.
 
-**Repair:** give it a thickness, or delete one of the layers if a surface was meant. `at` is a corner
-of the body.
+**Repair:** give it a thickness, or delete one of the layers if a surface was meant. `at` is a
+corner of the body.
 
 ## `ThinFace`: a face is too thin to have a plane
 
@@ -175,6 +176,8 @@ draw the corners farther apart, if the edge is meant to be there. `at` is the mi
 `Document::with_rigid_placements` applies the scale of a placement to the points, and checks the
 faces of such a copy again. A body can be closed in the document as read and open in a copy, with
 `ThinFace`, `BentFace`, or `ShortEdge` as the reason. `at` is then in the coordinates of the copy.
+A cavity that becomes a closed body of its own there has no paint on its faces, as the side that was
+painted is inside it by then.
 
 ## Cavities
 

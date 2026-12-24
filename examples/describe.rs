@@ -1,10 +1,11 @@
 //! Says what the reader found in a `.skp` file. Run it with
-//! `cargo run -q --release --example describe -- [--names] [--sew] <file.skp>`.
+//! `cargo run -q --release --example describe -- [--names] [--sew] [--cells] <file.skp>`.
 //!
 //! By default the text has counts and sizes only, and no names of parts, placements, tags, or
 //! scenes, so that it can be sent in place of a private file. `--names` adds the names. `--sew`
-//! joins pieces stored in separate groups first. Without `-q`, cargo also prints the name of the
-//! file. A file that is refused gives the error alone, and exit code 1.
+//! joins pieces stored in separate groups first. `--cells` divides bodies with walls inside into
+//! closed ones. Without `-q`, cargo also prints the name of the file. A file that is refused gives
+//! the error alone, and exit code 1.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsString;
@@ -12,13 +13,13 @@ use std::fmt::Write as _;
 use std::io::Write as _;
 use std::process::ExitCode;
 
-use dutchman_skp::{Document, Limits, OpenReason, Options, Projection};
+use dutchman_skp::{Cells, Document, Limits, OpenReason, Options, Projection};
 
 #[path = "common/placed.rs"]
 mod placed;
 use placed::{apply, placed, Bounds};
 
-const USAGE: &str = "usage: describe [--names] [--sew] <file.skp>";
+const USAGE: &str = "usage: describe [--names] [--sew] [--cells] <file.skp>";
 
 fn main() -> ExitCode {
     // The message of a panic can quote the file, so it is not shown.
@@ -42,13 +43,19 @@ pub fn run(args: &[OsString]) -> Result<String, (u8, String)> {
     let (flags, files): (Vec<_>, Vec<_>) = args
         .iter()
         .partition(|arg| arg.to_string_lossy().starts_with('-'));
-    let known = |flag: &&OsString| *flag == "--names" || *flag == "--sew";
+    let known = |flag: &&OsString| {
+        ["--names", "--sew", "--cells"]
+            .iter()
+            .any(|name| *flag == name)
+    };
     let ([file], true) = (&files[..], flags.iter().all(known)) else {
         return Err((2, USAGE.into()));
     };
-    let names = flags.iter().any(|flag| *flag == "--names");
+    let asked = |name: &str| flags.iter().any(|flag| *flag == name);
+    let names = asked("--names");
     let options = Options {
-        sew: flags.iter().any(|flag| *flag == "--sew"),
+        sew: asked("--sew"),
+        cells: asked("--cells"),
         cylinders: true,
         wires: true,
         slabs: true,
@@ -149,6 +156,17 @@ pub fn describe(doc: &Document, names: bool) -> String {
             "Joined: {} into {}",
             count(doc.sewn.pieces, "placement", "placements"),
             count(doc.sewn.bodies, "body", "bodies"),
+        ));
+    }
+    if doc.cells != Cells::default() {
+        let cells = &doc.cells;
+        line(format_args!(
+            "Bodies divided: {} by walls inside, {} with solids that touch along edges only",
+            cells.divided_bodies, cells.touching_bodies
+        ));
+        line(format_args!(
+            "  Their faces: {} between two rooms, {} of loose walls, {} drawn twice",
+            cells.shared_faces, cells.loose_faces, cells.doubled_faces
         ));
     }
     line(format_args!("Faces: {}", faces().count()));

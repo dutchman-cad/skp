@@ -33,7 +33,7 @@ pub(crate) fn count<'a>(
 }
 
 /// How many faces of the file these are. One that was split is there for each of its pieces.
-fn different(mut sources: Vec<usize>) -> usize {
+pub(crate) fn different(mut sources: Vec<usize>) -> usize {
     sources.sort_unstable();
     sources.dedup();
     sources.len()

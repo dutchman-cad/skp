@@ -43,6 +43,7 @@ impl Document {
             unread_tag_folders: self.unread_tag_folders,
             older_faces: self.older_faces,
             sewn: self.sewn,
+            cells: self.cells,
             left_out: self.left_out,
             thin_faces: self.thin_faces,
             bent_faces: self.bent_faces,

@@ -1,7 +1,8 @@
 //! Checks the text of `examples/describe.rs` on two of our own files and a document made here.
 
 use dutchman_skp::{
-    Body, Cone, Document, Instance, OlderFaces, Part, Projection, Scene, Sewn, View, Wire, WireArc,
+    Body, Cells, Cone, Document, Instance, OlderFaces, Part, Projection, Scene, Sewn, View, Wire,
+    WireArc,
 };
 use std::ffi::OsString;
 use std::path::Path;
@@ -249,6 +250,28 @@ fn what_was_joined_is_told_only_when_something_was() {
     let file = fixture("open-box.skp");
     assert_eq!(run(&["--sew", &file]).unwrap(), run(&[&file]).unwrap());
     assert!(!run(&[&file]).unwrap().contains("Joined"));
+}
+
+#[test]
+fn what_was_done_to_bodies_with_walls_inside_is_counted() {
+    let mut doc = Document::default();
+    assert!(!describe::describe(&doc, false).contains("Bodies divided"));
+    doc.cells = Cells {
+        divided_bodies: 1,
+        touching_bodies: 2,
+        shared_faces: 3,
+        loose_faces: 4,
+        doubled_faces: 5,
+    };
+    let text = describe::describe(&doc, false);
+    for line in [
+        "Bodies divided: 1 by walls inside, 2 with solids that touch along edges only",
+        "  Their faces: 3 between two rooms, 4 of loose walls, 5 drawn twice",
+    ] {
+        has_line(&text, line);
+    }
+    let file = fixture("open-box.skp");
+    assert_eq!(run(&["--cells", &file]), run(&[&file]));
 }
 
 #[test]

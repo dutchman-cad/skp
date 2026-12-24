@@ -79,9 +79,10 @@ same way. A wall that ends inside a room, with a free edge, divides nothing: the
 it, and the wall is a surface body of its own. Of faces drawn twice over the same edges one stays,
 when the body closes with it, and the tag and paint of the other are lost. `Document::cells` counts
 all of these. The body stays as it is when two faces around an edge are less than 0.0001 radians
-apart, or so close that their order is not certain, when a solid would touch itself along an edge, when
-the outside has a gap or a fin, and when a face around a room is too thin or bent. A cavity with
-several rooms stays an open body, too. Walls that cross without an edge there are not looked for.
+apart, or so close that their order is not certain, when a solid would touch itself along an edge,
+when the outside has a gap or a fin, and when a face around a room is too thin or bent. A cavity
+with several rooms stays an open body, too. Walls that cross without an edge there are not looked
+for.
 
 Round shapes come as flat faces. `read_with` with
 `Options { cylinders: true, ..Options::default() }` also reports right

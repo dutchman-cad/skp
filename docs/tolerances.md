@@ -1,8 +1,8 @@
 # Tolerances
 
 Every number in `src/` that says how near is near enough, with the reason the code gives for it. No
-corner is ever moved to meet one, except that `Options::sew` gives two matched corners one place. Corners can only be merged, and faces only be joined, split, or
-left out.
+corner is ever moved to meet one, except that `Options::sew` gives two matched corners one place.
+Corners can only be merged, and faces only be joined, split, or left out.
 
 "Beside" means divided by. Where the last column says so, the code gives no reason for the exact
 size.
@@ -12,8 +12,8 @@ The bounds on work are in [limits.md](limits.md).
 ## Is a face flat?
 
 These are in `flat.rs`. The size of a face is the greatest distance from its first corner to
-another, its holes included. How far off it is, is the distance between the two planes, across its normal,
-that hold all its corners between them.
+another, its holes included. How far off it is, is the distance between the two planes, across its
+normal, that hold all its corners between them.
 
 | Constant | Value | What it decides | Why this size |
 |---|---|---|---|
@@ -101,7 +101,8 @@ size, which moves a corner 1 m away by up to about 0.001 mm.
 ## Is it round?
 
 These are in `cylinders.rs`. Cylinders, cones, and parts of balls and rings are held to them, and so
-are the arcs of wires (`Options::wires`) and of slab outlines (`Options::slabs`). In doubt, a surface stays faceted, and nothing is lost.
+are the arcs of wires (`Options::wires`) and of slab outlines (`Options::slabs`). In doubt, a surface
+stays faceted, and nothing is lost.
 
 | Constant | Value | What it decides | Why this size |
 |---|---|---|---|
@@ -112,6 +113,7 @@ are the arcs of wires (`Options::wires`) and of slab outlines (`Options::slabs`)
 | `LEAST_TURN` | 0.001 radians | The least one facet may turn | Flatter ones are joined into one face elsewhere |
 | `OFF_END` | 0.0001 mm | How far a face at the end may be from the plane of its arc | No reason given |
 | `LEAST_HEIGHT` in `cones.rs` | 0.001 of the larger radius | The least height of a cone | The corners of a flatter one are too near one plane to say which way its sides lean |
+| in `apart` in `turned.rs` | 0.0001 of the smaller radius, or a quarter of the gaps to the facets if that is more | Two round surfaces that can't be told apart in pieces of this size count as touching | No reason given |
 
 The gap between the facets and the true surface follows from the number of sides: at most 3.4% of
 the radius with 12 sides, and 0.86% with 24.
@@ -128,6 +130,7 @@ These are in `slabs.rs`, and count only with `Options::slabs`. In doubt, a body 
 | `STRAIGHT` | 0.00001 mm | A corner this near to the line between its neighbors is left out of an outline | No reason given |
 | `AT_HEIGHT` | 0.000001 mm | A corner this near to the height of its outline stays as the file has it | No reason given |
 | `OFF` | 0.0001 mm on average, and 0.0001 of the whole | How far the levels may be from the faces of the body | No reason given |
+| in `axes` | 0.01, the sine of the angle | The largest face this near to a direction gives the exact one. Every face is then checked against it | The largest face gives the steadiest direction |
 | `SNAP` | 1e-9 radians | An axis of the part this near is taken as the direction | No reason given |
 
 ## Do two pieces belong together?
@@ -139,6 +142,7 @@ These count only with `Options::sew`, in `sew.rs`, and `Options::cells`, in `cel
 | half of `SHORT` | 0.00005 mm in the model | Corners of two pieces this near are one | So that no two corners that are kept apart are both that near to a third |
 | `FAR` | 2e13 times that, usually a thousand kilometers | Pieces with a corner farther out are left alone | Up to there, rounding is far below the tolerance |
 | `NEAR` in `cells.rs` | 0.0001 radians | Faces that turn less than this around an edge have no certain order, and the body stays whole | Faces that near to one plane are joined into one elsewhere |
+| `ROUNDING` in `flat.rs` | 1e-14 of the distance from the origin | How far rounding may have moved a corner. Around an edge, faces must be apart by that much more | No reason given |
 | `SAME_AREA` | 1e-6 of the area | Whether two faces on the same edges lie on each other | No reason given |
 
 ## Which way does an open body look?
@@ -160,6 +164,16 @@ These are in `scenes.rs`. Past either, a scene has no view.
 | `NEAR` | 1e-12 of the larger coordinate | How near the eye may be to the target | Nearer, the direction between them is only rounding |
 | `ALONG` | 1e-6, the sine of the angle | How far the up direction must be from the line of sight | No reason given |
 
+## Is it a face?
+
+These are in `face_count.rs`, which counts the faces of a file from before SketchUp 2021 apart from the
+reading. They change nothing but `OlderFaces::in_file`.
+
+| Constant | Value | What it decides | Why this size |
+|---|---|---|---|
+| `OFF_UNIT` | 1e-6 | How far the square of the length of a normal may be from 1 | No reason given |
+| `FARTHEST` | 1e9 inches | How far the plane of a face may be from the origin | No reason given |
+
 ## Only for speed
 
 `small.rs` tells at once that most faces with three or four corners are sound. In any doubt it
@@ -176,8 +190,8 @@ leaves the face to the full check, so its numbers change no result.
 ## Exact by design
 
 Some things have no tolerance. Faces are neighbors only when they use the same edge of the file, and
-not when two edges lie in one place, unless `Options::sew` asks for that. An outline runs back over itself only where its corners are in
-exactly one place. In a scaled copy, corners in exactly one place are one.
+not when two edges lie in one place, unless `Options::sew` asks for that. An outline runs back over
+itself only where its corners are in exactly one place. In a scaled copy, corners in exactly one place are one.
 
 One more number is a conversion: SketchUp's inches become millimeters times 25.4 (`MM_PER_INCH` in
 `map.rs`).

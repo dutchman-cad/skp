@@ -30,6 +30,7 @@ mod many_tags;
 mod map;
 mod materials;
 mod merge;
+mod notes;
 mod open;
 mod packed;
 mod partly;
@@ -44,6 +45,7 @@ pub use cylinders::Cylinder;
 pub use info::Unit;
 pub use left_out::LeftOut;
 pub use materials::Material;
+pub use notes::{Label, Note};
 pub use open::{Open, OpenReason};
 
 /// A point or vector in millimeters.
@@ -126,6 +128,8 @@ pub struct Part {
     /// The description typed for the component in SketchUp, if there is one.
     pub description: Option<String>,
     pub bodies: Vec<Body>,
+    /// The texts and labels drawn in it.
+    pub notes: Vec<Note>,
 }
 
 /// A placement of a [`Part`]. `parent` is the instance it is nested in (`None` at the model
@@ -154,8 +158,8 @@ pub struct Instance {
 pub struct Document {
     pub parts: Vec<Part>,
     pub instances: Vec<Instance>,
-    /// The part whose bodies sit at the model root, outside any instance, if there is loose
-    /// geometry there.
+    /// The part with what sits at the model root, outside any instance, if there are faces or
+    /// anything else there that a part can hold.
     pub root: Option<usize>,
     /// Every material the file lists, in its order, used or not. Those that SketchUp keeps for the
     /// colors of tags are not among them.
@@ -238,7 +242,8 @@ pub enum Error {
     /// The file has no body and nothing that is counted as left out: it is empty, or is damaged
     /// in a way that hides its contents.
     Empty,
-    /// The file has no body, but it holds things that are left out, such as drawn lines.
+    /// The file has no body, but it holds other things, such as drawn lines. All of them are
+    /// counted, those too that would come with a body.
     NoFaces(LeftOut),
 }
 
@@ -285,8 +290,8 @@ pub struct Limits {
     pub max_unpacked_bytes: u64,
     /// Placed components, counting each one inside every copy of what holds it.
     pub max_instances: usize,
-    /// Bytes of names and descriptions, those of tags and materials included, over all placed
-    /// components.
+    /// Bytes of names, descriptions, and texts, those of tags and materials included, over all
+    /// placed components.
     pub max_name_bytes: usize,
     /// Memory for the copies [`Document::with_rigid_placements`] makes of parts at other scales.
     pub max_copied_bytes: usize,
@@ -354,7 +359,8 @@ pub fn read_with(bytes: &[u8], limits: &Limits, options: &Options) -> Result<Doc
     // OpenSKP can read a damaged file as a model with nothing in it, and says nothing that tells
     // it apart from an empty one.
     let empty = document.parts.iter().all(|part| part.bodies.is_empty());
-    if empty && document.left_out == LeftOut::default() {
+    let held = document.left_out.and_returned(&document.parts);
+    if empty && held == LeftOut::default() {
         return Err(Error::Empty);
     }
     // OpenSKP drops a record that runs past the one that holds it, with everything after it
@@ -367,7 +373,7 @@ pub fn read_with(bytes: &[u8], limits: &Limits, options: &Options) -> Result<Doc
     document.unread_tag_folders = hidden.unread;
     // After the check above, so that a damaged file is not described by what is left of it.
     if empty {
-        return Err(Error::NoFaces(document.left_out));
+        return Err(Error::NoFaces(held));
     }
     Ok(document)
 }

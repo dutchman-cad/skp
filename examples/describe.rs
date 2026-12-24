@@ -95,7 +95,7 @@ pub fn describe(doc: &Document, names: bool) -> String {
         }
     ));
     line(format_args!(
-        "Bodies and what is in them count once per part, however often it is placed."
+        "What is in a part counts once, however often the part is placed."
     ));
 
     let version = doc.version.as_deref().unwrap_or("not known");
@@ -161,6 +161,13 @@ pub fn describe(doc: &Document, names: bool) -> String {
         "Materials: {}, {} of them with a picture",
         doc.materials.len(),
         pictures.count()
+    ));
+
+    let notes = || doc.parts.iter().flat_map(|part| &part.notes);
+    line(format_args!(
+        "Texts: {}, {} of them hidden",
+        notes().count(),
+        notes().filter(|note| note.hidden).count()
     ));
 
     let tags = tags(doc);

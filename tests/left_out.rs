@@ -4,7 +4,7 @@
 mod common;
 
 use common::{doubles, number, pack, record, shape, Polygon, HEADER};
-use dutchman_skp::{read, Document, Error, LeftOut, Limits};
+use dutchman_skp::{read, Document, Error, Label, LeftOut, Limits};
 use openskp::create::{
     create, DefinitionOptions, FaceOptions, GuideOptions, InstanceOptions, PolylineOptions,
     SkpBuilder, TextOptions, TextureMaterialOptions,
@@ -66,13 +66,53 @@ fn each_kind_in_a_part_placed_three_times_counts_once() {
     let expected = LeftOut {
         textures: 1,
         edges: 2,
-        texts: 1,
         dimensions: 1,
         guides: 2,
         section_planes: 1,
         ..LeftOut::default()
     };
     assert_eq!(document.left_out, expected);
+    assert_eq!(document.parts[0].notes[0].text, "note");
+}
+
+#[test]
+fn a_file_with_only_a_text_says_so() {
+    let mut skp = create();
+    skp.add_text("note", [0.0; 3], [1.0, 1.0, 1.0]).unwrap();
+    let expected = LeftOut {
+        texts: 1,
+        ..LeftOut::default()
+    };
+    assert_eq!(document(skp), Err(Error::NoFaces(expected)));
+}
+
+#[test]
+fn texts_of_packed_files_are_returned_when_their_point_is_found() {
+    let text = |words: &[u8], about: &[u8]| {
+        let fields = [
+            record(0xF155, words),
+            record(0xF455, &record(0x0852, about)),
+            record(0xF555, &doubles(&[0.0, 0.0, 2.0])),
+        ];
+        record(0xF055, &fields.concat())
+    };
+    let free = [number(0x0952, 1), record(0x0A52, &doubles(&[1.0; 3]))].concat();
+    // A corner, without saying which.
+    let lost = number(0x0952, 2);
+    let document = packed(&[text(b"Here", &free), text(b"Nowhere", &lost)].concat()).unwrap();
+    let expected = LeftOut {
+        texts: 1,
+        ..LeftOut::default()
+    };
+    assert_eq!(document.left_out, expected);
+    let [note] = document.parts[0].notes.as_slice() else {
+        panic!("{:?}", document.parts[0].notes);
+    };
+    assert_eq!((note.text.as_str(), note.at), ("Here", Some([25.4; 3])));
+    let Some(Label::At([x, y, z])) = note.label else {
+        panic!("{:?}", note.label);
+    };
+    assert!(x == 25.4 && y == 25.4 && (z - 76.2).abs() < 1e-9);
 }
 
 #[test]

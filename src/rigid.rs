@@ -6,10 +6,11 @@ use std::collections::{HashMap, HashSet};
 use crate::flat::{self, copy_flaw, flaw};
 use crate::loops::{self, Check, MOST_COMPARED, SHORT};
 use crate::{
-    Body, Cavity, Cylinder, Document, Error, Face, Instance, Limits, Open, OpenReason, Part, Point,
+    Body, Cavity, Cylinder, Document, Error, Face, Instance, Limits, Note, Open, OpenReason, Part,
+    Point,
 };
 
-type Linear = [[f64; 3]; 3];
+pub(crate) type Linear = [[f64; 3]; 3];
 
 const IDENTITY: Linear = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
 
@@ -219,7 +220,8 @@ fn bytes(part: &Part) -> usize {
     });
     let texts = [&part.guid, &part.description].into_iter().flatten();
     let texts = part.name.len() + texts.map(String::len).sum::<usize>();
-    size_of::<Part>() + texts + bodies.sum::<usize>()
+    let notes = part.notes.iter().map(Note::bytes).sum::<usize>();
+    size_of::<Part>() + texts + notes + bodies.sum::<usize>()
 }
 
 fn broken() -> Error {
@@ -273,6 +275,11 @@ fn scaled(
         return Some(part);
     };
     let moved = *rest != IDENTITY;
+    if moved {
+        for note in &mut part.notes {
+            note.rescale(rest)?;
+        }
+    }
     {
         let mut bodies = Vec::with_capacity(part.bodies.len());
         let copies = std::mem::take(&mut part.bodies);
@@ -559,7 +566,7 @@ fn multiply(a: &Linear, b: &Linear) -> Linear {
     columns(&columns(b).map(|column| apply(a, column)))
 }
 
-fn apply(m: &Linear, p: Point) -> Point {
+pub(crate) fn apply(m: &Linear, p: Point) -> Point {
     m.map(|row| dot(row, p))
 }
 

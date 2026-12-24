@@ -12,6 +12,7 @@ use crate::info;
 use crate::loops;
 use crate::materials;
 use crate::merge::{coplanar, find_joins, points};
+use crate::notes;
 use crate::partly;
 use crate::tags::{Budget, Tags};
 use crate::{
@@ -60,7 +61,7 @@ pub(crate) fn document(
     doc.name = budget.stated(&model.name)?;
     doc.description = budget.stated(&model.description)?;
     doc.materials = materials::read(model, &mut budget)?;
-    if !model.root().faces.is_empty() {
+    if holds_any(model.root()) {
         doc.root = Some(0);
         let root = part(model.root(), "Model", &look, &mut budget, 1.0)?;
         doc.parts.push(root);
@@ -91,6 +92,11 @@ fn unplaced_groups(model: &SkpModel) -> usize {
         .values()
         .filter(|group| group.is_group && !group.is_image && !placed.contains(&group.id))
         .count()
+}
+
+/// Whether a part made of the definition would have anything in it.
+fn holds_any(definition: &Definition) -> bool {
+    !definition.faces.is_empty() || definition.texts.iter().any(|text| notes::place(text).is_some())
 }
 
 /// One placement still to visit.
@@ -313,6 +319,7 @@ fn part(
         guid: info::guid(&definition.guid),
         description: budget.stated(&definition.description)?,
         bodies: bodies(definition, faces, (&stuck, limit), look.tags, budget)?,
+        notes: notes::read(definition, look.tags, budget)?,
     })
 }
 
@@ -963,6 +970,12 @@ fn close(
         low,
         high,
     })
+}
+
+/// A point of the file in millimeters, or `None` for one that is not finite.
+pub(crate) fn millimeters(inches: Point) -> Option<Point> {
+    let point = inches.map(|value| value * MM_PER_INCH);
+    point.iter().all(|value| value.is_finite()).then_some(point)
 }
 
 /// The area of a loop along the normal it winds counterclockwise about.

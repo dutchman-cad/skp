@@ -33,10 +33,14 @@ Paint comes as a color with its opacity, on the side of a face that shows, or on
 `Document::materials` lists every material with its name, color, opacity, and whether it has a
 picture, and faces and placements say which one they have. The pictures themselves are left out.
 
-Also left out are imported pictures, edges that no face uses, texts, dimensions, guides, section
-planes, scenes, and components that are placed nowhere. `Document::left_out` counts each kind, and
-textured materials, so that a caller can tell the user. A file without any faces that has some of
-these is refused with `Error::NoFaces`, which says what it holds.
+Texts and labels are in `Part::notes`, with their words, the point they are about, and where the
+words are. Which corner or face that point is on is left out.
+
+Also left out are imported pictures, edges that no face uses, dimensions, guides, section planes,
+scenes, components that are placed nowhere, and texts about a point that can't be found.
+`Document::left_out` counts each kind, and textured materials, so that a caller can tell the user. A
+file without any faces that has some of all this is refused with `Error::NoFaces`, which says what it
+holds.
 
 The model also comes with its name, its description, and the SketchUp version in its header, and each
 part has the GUID and the description of its definition. We don't find who made the model. Files

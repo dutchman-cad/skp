@@ -109,9 +109,11 @@ fn a_face_written_inside_the_text_label_on_it_is_read() {
 
     let document = document(&bytes);
     assert_eq!(loose_faces(&document), 1);
-    let expected = LeftOut {
-        texts: 1,
-        ..LeftOut::default()
-    };
-    assert_eq!(document.left_out, expected);
+    assert_eq!(document.left_out, LeftOut::default());
+    // The middle of the face, which is ten inches wide.
+    let note = &document.parts[document.root.unwrap()].notes[0];
+    assert_eq!(note.text, "Anchored");
+    let middle = note.at.unwrap();
+    let off = middle.iter().zip([127.0, 127.0, 0.0]);
+    assert!(off.into_iter().all(|(a, b)| (a - b).abs() < 1e-6));
 }

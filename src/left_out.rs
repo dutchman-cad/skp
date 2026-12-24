@@ -5,6 +5,9 @@ use std::fmt;
 
 use openskp::{Definition, EntityId, SkpModel};
 
+use crate::notes;
+use crate::Part;
+
 /// How much of what a file holds is left out of the [`Document`](crate::Document), by kind.
 ///
 /// Each count is of things as the file holds them: something in a component counts once, however
@@ -19,7 +22,8 @@ pub struct LeftOut {
     pub pictures: usize,
     /// Edges that no face uses. Each straight segment counts, those of arcs and circles too.
     pub edges: usize,
-    /// Texts and labels, as far as OpenSKP reads them.
+    /// Texts and labels, as far as OpenSKP reads them, about a point that can't be found. The
+    /// others are in [`Part::notes`](crate::Part::notes).
     pub texts: usize,
     /// Linear dimensions, as far as OpenSKP reads them, with those whose ends it can't find. It
     /// doesn't read those of radius and diameter.
@@ -80,13 +84,22 @@ pub(crate) fn count(model: &SkpModel) -> LeftOut {
 }
 
 impl LeftOut {
+    /// These, and what parts return of the same kinds.
+    pub(crate) fn and_returned(mut self, parts: &[Part]) -> LeftOut {
+        for part in parts {
+            self.texts += part.notes.len();
+        }
+        self
+    }
+
     /// Adds what one definition holds itself.
     fn add(&mut self, definition: &Definition) {
         let loops = definition.faces.values().flat_map(|face| &face.loops);
         let used: HashSet<EntityId> = loops.flatten().map(|used| used.edge_id).collect();
         let edges = definition.edges.keys();
         self.edges += edges.filter(|id| !used.contains(*id)).count();
-        self.texts += definition.texts.len();
+        let texts = definition.texts.iter();
+        self.texts += texts.filter(|text| notes::place(text).is_none()).count();
         // One with an end that can't be found is in the list only in files from before SketchUp
         // 2021, but is counted apart in all.
         let dimensions = &definition.dimensions;

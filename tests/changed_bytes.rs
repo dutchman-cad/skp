@@ -16,8 +16,8 @@ mod common;
 
 use common::{number, pack, record, shape, Entry, Polygon, HEADER};
 use dutchman_skp::{
-    read, read_with, AttributeSet, Document, Face, GuideShape, Label, Limits, Offset, Options, Point,
-    Value,
+    read, read_with, AttributeSet, DimensionText, Document, Face, GuideShape, Label, Limits, Offset,
+    Options, Point, Value,
 };
 use openskp::zip::ZipArchive;
 use std::collections::HashMap;
@@ -438,6 +438,7 @@ fn check(document: &Document, limits: &Limits) -> Result<(), String> {
                 Some(Label::View(at) | Label::Screen(at)) => at.iter().all(|v| v.is_finite()),
             };
             ensure(sound, "a text that is at no place")?;
+            ensure(known(note.material), "a text with a material that is not there")?;
         }
         for dimension in &part.dimensions {
             let sound = finite(&dimension.ends)
@@ -449,6 +450,10 @@ fn check(document: &Document, limits: &Limits) -> Result<(), String> {
                     Some(Offset::Distance(distance)) => distance.is_finite(),
                 };
             ensure(sound, "a dimension with a number that is not finite")?;
+            ensure(
+                known(dimension.material),
+                "a dimension with a material that is not there",
+            )?;
         }
         for guide in &part.guides {
             let sound = match guide.shape {
@@ -527,7 +532,10 @@ fn check_both(document: &Document) -> Result<(), String> {
     });
     let texts = document.parts.iter().flat_map(|part| {
         let notes = part.notes.iter().map(|note| &note.text);
-        let dimensions = part.dimensions.iter().filter_map(|found| found.text.as_ref());
+        let dimensions = part.dimensions.iter().filter_map(|found| match &found.text {
+            DimensionText::Typed(typed) => Some(typed),
+            DimensionText::Length | DimensionText::Unknown => None,
+        });
         notes.chain(dimensions).chain(&part.description)
     });
     let materials = document.materials.iter().map(|material| &material.name);

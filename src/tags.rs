@@ -103,6 +103,22 @@ impl Tags {
         tag.and_then(|tag| self.tags.get(tag))
             .is_some_and(|tag| tag.hidden)
     }
+
+    /// The tag to show for a text, dimension, guide, or section plane that has this one, and whether
+    /// it is hidden, by itself or through that tag. One with a tag that the model doesn't have is
+    /// counted.
+    pub(crate) fn drawn(
+        &self,
+        tag: &str,
+        hidden: bool,
+        budget: &mut Budget,
+    ) -> Result<(Option<String>, bool), Error> {
+        let found = self.named(tag);
+        if found.is_none() && !tag.is_empty() {
+            budget.unnamed_drawn_tags += 1;
+        }
+        Ok((budget.keep(self.name(found))?, hidden || self.hidden(found)))
+    }
 }
 
 /// What a file has used up of the limits that count over the whole of it.
@@ -121,6 +137,8 @@ pub(crate) struct Budget {
     pub(crate) cylinder_work: Option<usize>,
     /// Faces with a tag that the model doesn't have. Counted, not limited.
     pub(crate) unnamed_tags: usize,
+    /// The same for texts, dimensions, guides, and section planes.
+    pub(crate) unnamed_drawn_tags: usize,
     /// Faces hidden in a shell that shows, and faces with a tag in a shell without one. Counted, not
     /// limited.
     pub(crate) shown_hidden_faces: usize,
@@ -149,6 +167,7 @@ impl Budget {
             cavity_work: 0,
             cylinder_work: None,
             unnamed_tags: 0,
+            unnamed_drawn_tags: 0,
             shown_hidden_faces: 0,
             untagged_faces: 0,
             split_work: 0,

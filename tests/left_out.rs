@@ -4,7 +4,9 @@
 mod common;
 
 use common::{doubles, number, pack, record, shape, Polygon, HEADER};
-use dutchman_skp::{read, Document, Error, GuideShape, Label, LeftOut, Limits};
+use dutchman_skp::{
+    read, DimensionText, Document, Error, GuideShape, Label, LeftOut, Limits,
+};
 use openskp::create::{
     create, DefinitionOptions, DimensionOptions, FaceOptions, GuideOptions, InstanceOptions,
     PolylineOptions, SkpBuilder, TextOptions, TextureMaterialOptions,
@@ -76,7 +78,8 @@ fn each_kind_in_a_part_placed_three_times_counts_once() {
     };
     assert_eq!(dimension.ends, [[0.0; 3], [254.0, 0.0, 0.0]]);
     assert!((dimension.length - 254.0).abs() < 1e-9);
-    assert_eq!((&dimension.text, dimension.hidden), (&None, false));
+    assert_eq!(dimension.text, DimensionText::Length);
+    assert!(!dimension.hidden);
     let [point, line] = part.guides.as_slice() else {
         panic!("{:?}", part.guides);
     };
@@ -109,7 +112,8 @@ fn a_dimension_keeps_the_text_typed_for_it() {
         .unwrap();
     let document = document(skp).unwrap();
     let found = &document.parts[document.root.unwrap()].dimensions[0];
-    assert_eq!(found.text.as_deref(), Some("about a foot"));
+    let typed = DimensionText::Typed("about a foot".into());
+    assert_eq!(found.text, typed);
     assert!(found.hidden && (found.length - 254.0).abs() < 1e-9);
 }
 
@@ -226,4 +230,5 @@ fn dimensions_of_packed_files_count_when_an_end_is_not_found() {
         panic!("{:?}", document.parts[0].dimensions);
     };
     assert_eq!((found.ends, found.length), ([[25.4; 3]; 2], 0.0));
+    assert_eq!(found.text, DimensionText::Unknown);
 }

@@ -1,7 +1,7 @@
 //! Checks the text of `examples/describe.rs` on two of our own files and a document made here.
 
 use dutchman_skp::{
-    AttributeSet, Dimension, Document, Instance, Material, Note, Part, SectionPlane, Value,
+    AttributeSet, Dimension, DimensionText, Document, Instance, Material, Note, Part, SectionPlane, Value,
 };
 use std::ffi::OsString;
 use std::path::Path;
@@ -46,7 +46,7 @@ fn hidden_and_tagged_boxes_are_counted_and_not_named() {
         "Colors: 0 (on 0 faces and 0 placements)",
         "Materials: 0, 0 of them with a picture",
         "Texts: 0, 0 of them hidden",
-        "Dimensions: 0, 0 of them hidden, 0 with a typed text",
+        "Dimensions: 0, 0 of them hidden, 0 with a typed text, 0 with one that is not read",
         "Guides: 0, 0 of them points, 0 hidden",
         "Section planes: 0, 0 known to be active, 0 hidden",
         "Attributes: ",
@@ -54,6 +54,7 @@ fn hidden_and_tagged_boxes_are_counted_and_not_named() {
         "  Tag 1: 1 placement, 1 body",
         "  Tag 2: 0 placements, 1 body",
         "Faces with an unnamed tag: 0",
+        "Texts, dimensions, guides, and section planes with an unnamed tag: 0",
         "Faces with a tag that is lost, as others of the same body or cavity differ: 0",
         "Hidden: 2 placements, 1 body",
         "Hidden faces that show, as others of the same body or cavity do: 0",
@@ -129,7 +130,7 @@ fn a_name_can_not_add_a_line_or_a_control_character() {
                 ..Note::default()
             }],
             dimensions: vec![Dimension {
-                text: Some(name.into()),
+                text: DimensionText::Typed(name.into()),
                 ..Dimension::default()
             }],
             section_planes: vec![SectionPlane {
@@ -167,7 +168,7 @@ fn a_name_can_not_add_a_line_or_a_control_character() {
     has_line(&counts, "Texts: 1, 1 of them hidden");
     has_line(
         &counts,
-        "Dimensions: 1, 0 of them hidden, 1 with a typed text",
+        "Dimensions: 1, 0 of them hidden, 1 with a typed text, 0 with one that is not read",
     );
     has_line(&counts, "Section planes: 1, 1 known to be active, 0 hidden");
     let attributes = "Attributes: 3 on parts and 1 on placements, in 2 sets and 1 set";

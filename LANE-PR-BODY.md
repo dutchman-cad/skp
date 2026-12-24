@@ -13,6 +13,7 @@ What a program that reads `.skp` files gets now:
 
 - `Face`, `Part`, `Instance`, `Document`, `Limits`, and `Options` have new public fields. Code that lists every field must add them, or end with `..Default::default()`. `Instance` has no default.
 - `Document::left_out` counts only the texts, dimensions, guides, and section planes that we can't return.
+- `Document::unnamed_drawn_tags` is new. It counts texts, dimensions, guides, and section planes whose tag the file doesn't list.
 - `Document::root` is now also set when the model root holds one of these and no faces.
 - Neighboring faces in one plane that have two materials of the same color stay apart.
 - `Limits::max_name_bytes` now covers texts, descriptions, and material names too. `Limits::max_attributes` is new.
@@ -22,6 +23,8 @@ What a program that reads `.skp` files gets now:
 - We don't find the author of a model.
 - Which section plane is active is not known for files from before SketchUp 2021.
 - Dimensions of radius and diameter are not read or counted.
+- OpenSKP doesn't read a text typed on a dimension in files since SketchUp 2021. Such a dimension says `DimensionText::Unknown`.
+- A placement with a tag that the file doesn't list comes without one, and is not counted.
 - An attribute that is empty, of a kind we can't read, or with a number that is not finite comes as `Value::Nothing`.
 - The attributes of the model, faces, materials, and tags are not returned.
 

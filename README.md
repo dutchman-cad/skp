@@ -27,7 +27,8 @@ The folders themselves are not returned. Ones that can't be read hide nothing, a
 only when all its faces are, and has a tag only when they all have the same one. Where they differ,
 hidden faces show and the names of tags are lost. `Document::shown_hidden_faces` and
 `Document::untagged_faces` count those faces, once per part.
-`Document::unnamed_tags` counts the faces whose tag the file doesn't list.
+`Document::unnamed_tags` counts the faces whose tag the file doesn't list, and
+`Document::unnamed_drawn_tags` the texts, dimensions, guides, and section planes.
 
 Paint comes as a color with its opacity, on the side of a face that shows, or on a whole placement.
 `Document::materials` lists every material with its name, color, opacity, and whether it has a
@@ -38,7 +39,9 @@ words are. Which corner or face that point is on is left out.
 
 Linear dimensions are in `Part::dimensions`, with both ends, how far the line is from them, and the
 text someone typed in place of the length, if they did. The length is computed from the ends, as the
-file doesn't state it. OpenSKP doesn't read dimensions of radius and diameter.
+file doesn't state it. OpenSKP doesn't read typed texts in files since SketchUp 2021, so
+`DimensionText::Unknown` stands there, and it doesn't read dimensions of radius and diameter. Texts
+and dimensions have their paint like faces do.
 
 Guides are in `Part::guides`, as points and as lines with or without ends, and section planes are in
 `Part::section_planes`, with a point, a normal, and a name. Which plane is active is known only for

@@ -73,6 +73,7 @@ pub(crate) fn document(
     }
     let short = place(&look, limits, &mut budget, &mut doc)?;
     doc.unnamed_tags = budget.unnamed_tags;
+    doc.unnamed_drawn_tags = budget.unnamed_drawn_tags;
     (doc.shown_hidden_faces, doc.untagged_faces) =
         (budget.shown_hidden_faces, budget.untagged_faces);
     (doc.thin_faces, doc.bent_faces) = (budget.thin_faces, budget.bent_faces);
@@ -290,12 +291,12 @@ fn transform(matrix: &[f64]) -> Result<[f64; 16], Error> {
     }
 }
 
-/// What faces and placements look up in the model by number: their tag and their paint.
-struct Look<'a> {
+/// What everything in a part looks up in the model: its tag and its paint.
+pub(crate) struct Look<'a> {
     model: &'a SkpModel,
-    tags: &'a Tags,
+    pub(crate) tags: &'a Tags,
     /// The file is from before SketchUp 2021.
-    older: bool,
+    pub(crate) older: bool,
 }
 
 impl<'a> Look<'a> {
@@ -307,7 +308,7 @@ impl<'a> Look<'a> {
         }
     }
 
-    fn paint(&self, material: Option<EntityId>) -> Option<Paint> {
+    pub(crate) fn paint(&self, material: Option<EntityId>) -> Option<Paint> {
         let index = self.model.material_index(material?)?;
         let color = materials::color(self.model.materials.get(index)?);
         Some(Paint {
@@ -348,10 +349,10 @@ fn part(
         guid: info::guid(&definition.guid),
         description: budget.stated(&definition.description)?,
         bodies: bodies(definition, faces, (&stuck, limit), look.tags, budget)?,
-        notes: notes::read(definition, look.tags, budget)?,
-        dimensions: dimensions::read(definition, look.older, look.tags, budget)?,
-        guides: guides::read_guides(definition, look.tags, budget)?,
-        section_planes: guides::read_planes(definition, look.older, look.tags, budget)?,
+        notes: notes::read(definition, look, budget)?,
+        dimensions: dimensions::read(definition, look, budget)?,
+        guides: guides::read_guides(definition, look, budget)?,
+        section_planes: guides::read_planes(definition, look, budget)?,
         // Those of a component are added where it is placed.
         attributes: Vec::new(),
     })

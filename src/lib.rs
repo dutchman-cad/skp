@@ -46,7 +46,7 @@ use std::fmt;
 
 pub use attributes::{AttributeSet, Value};
 pub use cylinders::Cylinder;
-pub use dimensions::{Dimension, Offset};
+pub use dimensions::{Dimension, DimensionText, Offset};
 pub use guides::{Guide, GuideShape, SectionPlane};
 pub use info::Unit;
 pub use left_out::LeftOut;
@@ -186,6 +186,10 @@ pub struct Document {
     /// several numbers. After 1,000 numbers that are not the first of their tag, or of none, faces
     /// with any other such number count here too.
     pub unnamed_tags: usize,
+    /// Texts, dimensions, guides, and section planes with a tag that the file's list of tags doesn't
+    /// have, counted once per part. Such a one comes without a tag, and shows unless it is hidden
+    /// itself.
+    pub unnamed_drawn_tags: usize,
     /// Faces that are hidden in the file, as [`Body::hidden`] says, but show here, because
     /// not every face of their shell is hidden: the outside of a body, or one cavity. Counted once
     /// per part, as the file has them, before any are joined or split. Not counted are a face too

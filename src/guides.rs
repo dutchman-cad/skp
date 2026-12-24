@@ -2,9 +2,9 @@
 
 use openskp::{ConstructionLine, Definition, EntityId};
 
-use crate::map::millimeters;
+use crate::map::{millimeters, Look};
 use crate::rigid::{apply, direction, normal, unit_of, Linear};
-use crate::tags::{Budget, Tags};
+use crate::tags::Budget;
 use crate::{Error, Point};
 
 /// A guide in a [`Part`](crate::Part), in the part's own millimeters.
@@ -79,7 +79,7 @@ pub(crate) fn plane(plane: &openskp::SectionPlane) -> Option<(Point, Point)> {
 
 pub(crate) fn read_guides(
     definition: &Definition,
-    tags: &Tags,
+    look: &Look,
     budget: &mut Budget,
 ) -> Result<Vec<Guide>, Error> {
     let points = definition.construction_points.iter().map(|point| {
@@ -93,11 +93,11 @@ pub(crate) fn read_guides(
         let Some(shape) = shape else {
             continue;
         };
-        let tag = tags.named(layer);
+        let (layer, hidden) = look.tags.drawn(layer, hidden, budget)?;
         out.push(Guide {
             shape,
-            layer: budget.keep(tags.name(tag))?,
-            hidden: hidden || tags.hidden(tag),
+            layer,
+            hidden,
         });
     }
     Ok(out)
@@ -105,25 +105,24 @@ pub(crate) fn read_guides(
 
 pub(crate) fn read_planes(
     definition: &Definition,
-    older: bool,
-    tags: &Tags,
+    look: &Look,
     budget: &mut Budget,
 ) -> Result<Vec<SectionPlane>, Error> {
-    let active = active(definition, older);
+    let active = active(definition, look.older);
     let mut out = Vec::new();
     for section in &definition.section_planes {
         let Some((point, normal)) = plane(section) else {
             continue;
         };
-        let tag = tags.named(&section.layer);
+        let (layer, hidden) = look.tags.drawn(&section.layer, section.hidden, budget)?;
         out.push(SectionPlane {
             point,
             normal,
             name: budget.stated(&section.name)?,
             symbol: budget.stated(&section.label)?,
             active: active.map(|active| active.is_some() && section.id == active),
-            layer: budget.keep(tags.name(tag))?,
-            hidden: section.hidden || tags.hidden(tag),
+            layer,
+            hidden,
         });
     }
     Ok(out)

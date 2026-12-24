@@ -37,6 +37,7 @@ impl Document {
     fn rigid(&self, limits: &Limits, compare: usize) -> Result<(Document, usize), Error> {
         let mut out = Document {
             unnamed_tags: self.unnamed_tags,
+            unnamed_drawn_tags: self.unnamed_drawn_tags,
             shown_hidden_faces: self.shown_hidden_faces,
             untagged_faces: self.untagged_faces,
             unread_tag_folders: self.unread_tag_folders,

@@ -12,7 +12,7 @@ use std::fmt::Write as _;
 use std::io::Write as _;
 use std::process::ExitCode;
 
-use dutchman_skp::{Document, GuideShape, Limits, OpenReason, Options};
+use dutchman_skp::{DimensionText, Document, GuideShape, Limits, OpenReason, Options};
 
 #[path = "common/placed.rs"]
 mod placed;
@@ -175,11 +175,14 @@ pub fn describe(doc: &Document, names: bool) -> String {
     ));
 
     let dimensions = || doc.parts.iter().flat_map(|part| &part.dimensions);
+    let typed = dimensions().filter(|found| matches!(found.text, DimensionText::Typed(_)));
+    let unknown = dimensions().filter(|found| found.text == DimensionText::Unknown);
     line(format_args!(
-        "Dimensions: {}, {} of them hidden, {} with a typed text",
+        "Dimensions: {}, {} of them hidden, {} with a typed text, {} with one that is not read",
         dimensions().count(),
         dimensions().filter(|dimension| dimension.hidden).count(),
-        dimensions().filter(|dimension| dimension.text.is_some()).count()
+        typed.count(),
+        unknown.count()
     ));
 
     let guides = || doc.parts.iter().flat_map(|part| &part.guides);
@@ -231,6 +234,10 @@ pub fn describe(doc: &Document, names: bool) -> String {
     line(format_args!(
         "Faces with an unnamed tag: {}",
         doc.unnamed_tags
+    ));
+    line(format_args!(
+        "Texts, dimensions, guides, and section planes with an unnamed tag: {}",
+        doc.unnamed_drawn_tags
     ));
     line(format_args!(
         "Faces with a tag that is lost, as others of the same body or cavity differ: {}",

@@ -2,9 +2,9 @@
 
 use openskp::Definition;
 
-use crate::map::{cross, dot, millimeters, minus, MM_PER_INCH};
+use crate::map::{cross, dot, millimeters, minus, Look, MM_PER_INCH};
 use crate::rigid::{apply, direction, unit_of, Linear};
-use crate::tags::{Budget, Tags};
+use crate::tags::Budget;
 use crate::{Error, Point};
 
 /// A linear dimension in a [`Part`](crate::Part), in the part's own millimeters.
@@ -22,13 +22,29 @@ pub struct Dimension {
     /// [`Document::with_rigid_placements`](crate::Document::with_rigid_placements) stretched more
     /// in one direction than in another, if the file gives only a distance.
     pub offset: Option<Offset>,
-    /// What someone typed to show in place of the length, if they did. It need not agree with
-    /// [`Dimension::length`].
-    pub text: Option<String>,
+    /// What it shows.
+    pub text: DimensionText,
+    /// The paint on it, as RGBA. `None` for one without, which SketchUp shows in its usual color.
+    pub color: Option<[u8; 4]>,
+    /// The material that color is of, as its place in
+    /// [`Document::materials`](crate::Document::materials).
+    pub material: Option<usize>,
     /// The SketchUp tag (layer) of this dimension, if any.
     pub layer: Option<String>,
     /// Hidden in SketchUp, directly, through its tag, or through a folder its tag is in.
     pub hidden: bool,
+}
+
+/// What a [`Dimension`] shows.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub enum DimensionText {
+    /// The measured length.
+    #[default]
+    Length,
+    /// What someone typed in its place. It need not agree with [`Dimension::length`].
+    Typed(String),
+    /// OpenSKP doesn't read whether something was typed in files since SketchUp 2021.
+    Unknown,
 }
 
 /// How far the line of a [`Dimension`] is from its ends, in millimeters.
@@ -97,24 +113,31 @@ fn length([a, b]: [Point; 2], along: Option<Point>) -> Option<f64> {
 
 pub(crate) fn read(
     definition: &Definition,
-    older: bool,
-    tags: &Tags,
+    look: &Look,
     budget: &mut Budget,
 ) -> Result<Vec<Dimension>, Error> {
     let mut out = Vec::new();
     for dimension in &definition.dimensions {
-        let Some(place) = place(dimension, older) else {
+        let Some(place) = place(dimension, look.older) else {
             continue;
         };
-        let tag = tags.named(&dimension.layer);
+        let text = match budget.stated(&dimension.text)? {
+            Some(typed) => DimensionText::Typed(typed),
+            None if look.older => DimensionText::Length,
+            None => DimensionText::Unknown,
+        };
+        let (layer, hidden) = look.tags.drawn(&dimension.layer, dimension.hidden, budget)?;
+        let paint = look.paint(dimension.material_id);
         out.push(Dimension {
             ends: place.ends,
             along: place.along,
             length: place.length,
             offset: place.offset,
-            text: budget.stated(&dimension.text)?,
-            layer: budget.keep(tags.name(tag))?,
-            hidden: dimension.hidden || tags.hidden(tag),
+            text,
+            color: paint.map(|paint| paint.color),
+            material: paint.map(|paint| paint.material),
+            layer,
+            hidden,
         });
     }
     Ok(out)
@@ -147,8 +170,11 @@ impl Dimension {
 
     /// About how much memory it takes.
     pub(crate) fn bytes(&self) -> usize {
-        let texts = [&self.text, &self.layer].into_iter().flatten();
-        size_of::<Dimension>() + texts.map(String::len).sum::<usize>()
+        let typed = match &self.text {
+            DimensionText::Typed(typed) => typed.len(),
+            DimensionText::Length | DimensionText::Unknown => 0,
+        };
+        size_of::<Dimension>() + typed + self.layer.as_ref().map_or(0, String::len)
     }
 }
 
@@ -177,7 +203,16 @@ mod tests {
     }
 
     fn document(dimensions: Vec<openskp::Dimension>, matrix: [f64; 9]) -> Document {
+        versioned("{25.0.575}", dimensions, matrix)
+    }
+
+    fn versioned(
+        version: &str,
+        dimensions: Vec<openskp::Dimension>,
+        matrix: [f64; 9],
+    ) -> Document {
         let mut model = SkpModel::default();
+        model.version = version.into();
         let definition = Definition {
             id: 1,
             dimensions,
@@ -254,6 +289,23 @@ mod tests {
         assert_eq!(place(&dimension, false).unwrap().offset, None);
         dimension.offset_vector = Some([0.0, f64::NAN, 0.0]);
         assert_eq!(place(&dimension, false).unwrap().offset, None);
+    }
+
+    #[test]
+    fn no_typed_text_is_certain_only_in_older_files() {
+        let typed = openskp::Dimension {
+            text: "about a foot".into(),
+            ..slanted(0)
+        };
+        for (version, bare) in [
+            ("{17.0.1}", DimensionText::Length),
+            ("{25.0.575}", DimensionText::Unknown),
+        ] {
+            let doc = versioned(version, vec![slanted(0), typed.clone()], AS_IT_IS);
+            let texts: Vec<_> = doc.parts[0].dimensions.iter().map(|d| &d.text).collect();
+            let words = DimensionText::Typed("about a foot".into());
+            assert_eq!(texts, [&bare, &words], "{version}");
+        }
     }
 
     #[test]

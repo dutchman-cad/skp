@@ -2,9 +2,9 @@
 
 use openskp::{Definition, TextEntity};
 
-use crate::map::millimeters;
+use crate::map::{millimeters, Look};
 use crate::rigid::{apply, Linear};
-use crate::tags::{Budget, Tags};
+use crate::tags::Budget;
 use crate::{Error, Point};
 
 /// A text or label in a [`Part`](crate::Part), in the part's own millimeters.
@@ -19,6 +19,12 @@ pub struct Note {
     pub label: Option<Label>,
     /// Whether a line is drawn from the words to [`Note::at`].
     pub leader: bool,
+    /// The paint on the words and the line, as RGBA. `None` for one without, which SketchUp shows
+    /// in its usual color.
+    pub color: Option<[u8; 4]>,
+    /// The material that color is of, as its place in
+    /// [`Document::materials`](crate::Document::materials).
+    pub material: Option<usize>,
     /// The SketchUp tag (layer) of this text, if any.
     pub layer: Option<String>,
     /// Hidden in SketchUp, directly, through its tag, or through a folder its tag is in.
@@ -44,14 +50,16 @@ type Place = (Option<Point>, Option<Label>);
 ///
 /// A text without a leader line can be either kind. In OpenSKP's sample files of both formats, one
 /// that is fixed to the screen has a place there and no point, or zeros for it, and one that isn't
-/// has zeros for its place on the screen.
+/// has zeros for its place on the screen. One with zeros there and no point at all can be either: in
+/// the corner of the screen, or about a point that was not found.
 pub(crate) fn place(text: &TextEntity) -> Option<Place> {
     if text.leader_type == 0 {
         let nowhere = |point: Option<Point>| point.is_none_or(|point| point == [0.0; 3]);
         let bare = nowhere(text.point) && nowhere(text.leader);
         let on = text.screen_position;
         if let Some(on) = on.filter(|&on| on != [0.0; 2] || bare) {
-            let sound = on.iter().all(|value| value.is_finite());
+            let lost = on == [0.0; 2] && text.point.is_none();
+            let sound = !lost && on.iter().all(|value| value.is_finite());
             return sound.then_some((None, Some(Label::Screen(on))));
         }
     }
@@ -72,7 +80,7 @@ pub(crate) fn place(text: &TextEntity) -> Option<Place> {
 
 pub(crate) fn read(
     definition: &Definition,
-    tags: &Tags,
+    look: &Look,
     budget: &mut Budget,
 ) -> Result<Vec<Note>, Error> {
     let mut out = Vec::new();
@@ -80,14 +88,17 @@ pub(crate) fn read(
         let Some((at, label)) = place(text) else {
             continue;
         };
-        let tag = tags.named(&text.layer);
+        let (layer, hidden) = look.tags.drawn(&text.layer, text.hidden, budget)?;
+        let paint = look.paint(text.material_id);
         out.push(Note {
             text: budget.text(&text.text)?,
             at,
             label,
             leader: at.is_some() && text.display_leader && text.leader_type != 0,
-            layer: budget.keep(tags.name(tag))?,
-            hidden: text.hidden || tags.hidden(tag),
+            color: paint.map(|paint| paint.color),
+            material: paint.map(|paint| paint.material),
+            layer,
+            hidden,
         });
     }
     Ok(out)
@@ -195,9 +206,33 @@ mod tests {
         assert_eq!(without_line(zero, zero, [0.25, 0.75]), on(0.25, 0.75));
         assert_eq!(without_line(zero, zero, [0.0; 2]), on(0.0, 0.0));
         assert_eq!(without_line(None, zero, [f64::NAN, 0.0]), None);
+        // In the corner of the screen, or about something that was not found.
+        assert_eq!(without_line(None, zero, [0.0; 2]), None);
         let near = Some([1.0; 3]);
         let found = without_line(near, near, [0.0; 2]);
         assert_eq!(found, Some((Some([25.4; 3]), None)));
+    }
+
+    #[test]
+    fn a_tag_or_a_paint_that_leads_nowhere_is_none() {
+        let odd = TextEntity {
+            layer: "99".into(),
+            material_id: Some(7),
+            ..label()
+        };
+        let hidden = TextEntity {
+            hidden: true,
+            ..odd.clone()
+        };
+        let doc = placed(vec![label(), odd, hidden], &[1.0; 3], &Limits::default()).unwrap();
+        // Once per part, however often it is placed.
+        assert_eq!((doc.unnamed_drawn_tags, doc.unnamed_tags), (2, 0));
+        let notes = &doc.parts[0].notes;
+        assert!(notes.iter().all(|note| note.layer.is_none()));
+        assert!(notes.iter().all(|note| (note.color, note.material) == (None, None)));
+        assert_eq!([0, 1, 2].map(|at| notes[at].hidden), [false, false, true]);
+        let rigid = doc.with_rigid_placements(&Limits::default()).unwrap();
+        assert_eq!(rigid.unnamed_drawn_tags, 2);
     }
 
     #[test]

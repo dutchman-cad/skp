@@ -38,6 +38,8 @@ mod packed;
 mod partly;
 mod records;
 mod rigid;
+mod scene_folders;
+mod scenes;
 mod small;
 mod strips;
 mod tags;
@@ -50,6 +52,7 @@ pub use cylinders::Cylinder;
 pub use info::Unit;
 pub use left_out::LeftOut;
 pub use open::{Open, OpenReason};
+pub use scenes::{Projection, Scene, View};
 pub use wires::{Wire, WireArc};
 
 /// A point or vector in millimeters.
@@ -238,6 +241,12 @@ pub struct Document {
     /// The SketchUp version in the file's header, such as `25.0.575`. A file saved for an older
     /// SketchUp has that older version.
     pub version: Option<String>,
+    /// The scenes saved in the file, in its order. Past 10,000 of them, [`LeftOut::scenes`] counts
+    /// the rest.
+    pub scenes: Vec<Scene>,
+    /// The view the file was saved with, whichever scene was selected. `None` when the file has
+    /// none, or one that is no view, as [`Scene::view`] says.
+    pub view: Option<View>,
 }
 
 /// Why a file was not read.
@@ -307,7 +316,7 @@ pub struct Limits {
     pub max_unpacked_bytes: u64,
     /// Placed components, counting each one inside every copy of what holds it.
     pub max_instances: usize,
-    /// Bytes of names over all placed components.
+    /// Bytes of names over all placed components, and those of the scenes and the tags they hide.
     pub max_name_bytes: usize,
     /// Memory for the copies [`Document::with_rigid_placements`] makes of parts at other scales.
     pub max_copied_bytes: usize,
@@ -372,8 +381,10 @@ pub fn read_with(bytes: &[u8], limits: &Limits, options: &Options) -> Result<Doc
             .map_err(stopped)?;
     drop(used);
     let mut model = parsed.map_err(|e| Error::Unreadable(e.to_string()))?;
-    if let Ok(Some(hidden)) = &checked {
+    let mut unread = Vec::new();
+    if let Ok(Some((hidden, by_scene))) = &checked {
         folders::hide(&mut model, hidden);
+        unread = by_scene.hide(&mut model.pages, limits.max_name_bytes);
     }
     let older_faces = in_file.map(|in_file| OlderFaces {
         read: std::iter::once(model.root())
@@ -385,6 +396,9 @@ pub fn read_with(bytes: &[u8], limits: &Limits, options: &Options) -> Result<Doc
     let mut document = map::document(&model, limits, options)?;
     drop(model);
     document.older_faces = older_faces;
+    for (scene, unread) in document.scenes.iter_mut().zip(unread) {
+        scene.unread_tag_folders = unread;
+    }
     // OpenSKP can read a damaged file as a model with nothing in it, and says nothing that tells
     // it apart from an empty one.
     let no_body = document.parts.iter().all(|part| part.bodies.is_empty());
@@ -394,12 +408,12 @@ pub fn read_with(bytes: &[u8], limits: &Limits, options: &Options) -> Result<Doc
         });
     }
     let empty = no_body && document.parts.iter().all(|part| part.wires.is_empty());
-    if empty && document.left_out == LeftOut::default() {
+    if empty && document.left_out == LeftOut::default() && document.scenes.is_empty() {
         return Err(Error::Empty);
     }
     // OpenSKP drops a record that runs past the one that holds it, with everything after it
     // there, and says nothing.
-    let Some(hidden) = checked? else {
+    let Some((hidden, _)) = checked? else {
         return Err(Error::Unreadable(
             "a record in the model runs past the one that holds it".into(),
         ));
@@ -407,24 +421,30 @@ pub fn read_with(bytes: &[u8], limits: &Limits, options: &Options) -> Result<Doc
     document.unread_tag_folders = hidden.unread;
     // After the check above, so that a damaged file is not described by what is left of it.
     if empty {
-        return Err(Error::NoFaces(document.left_out));
+        let mut left_out = document.left_out;
+        left_out.scenes += document.scenes.len();
+        return Err(Error::NoFaces(left_out));
     }
     Ok(document)
 }
 
-/// The tags that folders hide in a packed file's model, or `None` if its records don't fill one
-/// another exactly. No tags for a file that has no such model, or that OpenSKP does not read as a
-/// packed one. `None` for a model that OpenSKP refuses to unpack, which isn't unpacked here either:
-/// parsing then ends in OpenSKP's own error. An error for a file with too many tags.
-fn check_model(bytes: &[u8]) -> Result<Option<folders::Hidden>, Error> {
+/// What tag folders hide: in the model as it is, and in each scene.
+type Folders = (folders::Hidden, scene_folders::ByScene);
+
+/// The tags that folders hide in a packed file's model, as it is and in each scene, or `None` if
+/// its records don't fill one another exactly. No tags for a file that has no such model, or that
+/// OpenSKP does not read as a packed one. `None` for a model that OpenSKP refuses to unpack, which
+/// isn't unpacked here either: parsing then ends in OpenSKP's own error. An error for a file with
+/// too many tags.
+fn check_model(bytes: &[u8]) -> Result<Option<Folders>, Error> {
     if !header::is_packed(bytes) {
-        return Ok(Some(folders::Hidden::default()));
+        return Ok(Some(Folders::default()));
     }
     if packed::refused(bytes) {
         return Ok(None);
     }
     let Some(model) = packed::model(bytes) else {
-        return Ok(Some(folders::Hidden::default()));
+        return Ok(Some(Folders::default()));
     };
     // Past 4 GiB the lengths wrap around, which this does not follow.
     if u32::try_from(model.len()).is_err() {
@@ -434,7 +454,7 @@ fn check_model(bytes: &[u8]) -> Result<Option<folders::Hidden>, Error> {
         });
     }
     let fit = many_tags::check(&model)?;
-    Ok(fit.then(|| folders::read(&model)))
+    Ok(fit.then(|| (folders::read(&model), scene_folders::read(&model))))
 }
 
 #[cfg(test)]

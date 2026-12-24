@@ -12,6 +12,7 @@ use crate::info;
 use crate::loops;
 use crate::merge::{coplanar, find_joins, points};
 use crate::partly;
+use crate::scenes::{self, Hidden};
 use crate::tags::{Budget, Tags};
 use crate::wires;
 use crate::{
@@ -51,6 +52,7 @@ pub(crate) fn document(
     let mut doc = Document {
         unit: info::unit(model.units.as_deref()),
         version: info::version(&model.version),
+        view: model.camera.as_ref().and_then(scenes::view),
         ..Document::default()
     };
     let tags = Tags::new(model);
@@ -66,7 +68,10 @@ pub(crate) fn document(
             doc.parts.push(root);
         }
     }
-    let short = place(&look, limits, &mut budget, &mut doc)?;
+    let mut hidden = Hidden::new(model);
+    let short = place(&look, limits, &mut budget, &mut hidden, &mut doc)?;
+    let (scenes, scenes_past) = scenes::read(model, &hidden, &mut budget)?;
+    doc.scenes = scenes;
     doc.unnamed_tags = budget.unnamed_tags;
     doc.unnamed_placement_tags = budget.unnamed_placement_tags;
     doc.unnamed_wires = budget.unnamed_wires;
@@ -76,6 +81,7 @@ pub(crate) fn document(
     doc.left_out = crate::left_out::count(model);
     // Both look at the root and at each placed definition once.
     doc.left_out.edges = doc.left_out.edges.saturating_sub(budget.wire_edges);
+    doc.left_out.scenes = scenes_past;
     let left = &budget.compare_left;
     (doc.invalid_faces, doc.unchecked_faces) =
         loops::count(&doc.parts, &short, &budget.sound, left);
@@ -107,11 +113,12 @@ struct Pending<'a> {
 
 /// Walks the placements from the model root, parents before children and in file order, adding a
 /// part for each definition that is placed, in the order they are first placed. Returns the limit
-/// for short edges of each part.
-fn place(
-    look: &Look,
+/// for short edges of each part. `hidden` is told which instances the placements became.
+fn place<'a>(
+    look: &Look<'a>,
     limits: &Limits,
     budget: &mut Budget,
+    hidden: &mut Hidden<'a>,
     doc: &mut Document,
 ) -> Result<Vec<f64>, Error> {
     let Look { model, tags } = *look;
@@ -158,6 +165,7 @@ fn place(
             budget.unnamed_placement_tags += 1;
         }
         let placed = doc.instances.len();
+        hidden.placed(next.placement, placed);
         doc.instances.push(Instance {
             part: index,
             parent: next.parent,

@@ -1,9 +1,10 @@
 //! Says what the reader found in a `.skp` file. Run it with
 //! `cargo run -q --release --example describe -- [--names] <file.skp>`.
 //!
-//! By default the text has counts and sizes only, and no names of parts, placements, or tags, so
-//! that it can be sent in place of a private file. `--names` adds the names. Without `-q`, cargo
-//! also prints the name of the file. A file that is refused gives the error alone, and exit code 1.
+//! By default the text has counts and sizes only, and no names of parts, placements, tags, or
+//! scenes, so that it can be sent in place of a private file. `--names` adds the names. Without
+//! `-q`, cargo also prints the name of the file. A file that is refused gives the error alone, and
+//! exit code 1.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsString;
@@ -11,7 +12,7 @@ use std::fmt::Write as _;
 use std::io::Write as _;
 use std::process::ExitCode;
 
-use dutchman_skp::{Document, Limits, OpenReason, Options};
+use dutchman_skp::{Document, Limits, OpenReason, Options, Projection};
 
 #[path = "common/placed.rs"]
 mod placed;
@@ -95,7 +96,7 @@ pub fn describe(doc: &Document, names: bool) -> String {
         if names {
             "What dutchman-skp read. This text has names from the file in it."
         } else {
-            "What dutchman-skp read. Names of parts, placements, and tags are left out; --names adds them."
+            "What dutchman-skp read. Names of parts, placements, tags, and scenes are left out; --names adds them."
         }
     ));
     line(format_args!(
@@ -237,6 +238,35 @@ pub fn describe(doc: &Document, names: bool) -> String {
             faces.read, faces.in_file
         ));
     }
+    let views = doc.scenes.iter().filter(|scene| scene.view.is_some());
+    line(format_args!(
+        "Scenes: {}, {} with a view",
+        doc.scenes.len(),
+        views.count()
+    ));
+    let tags = doc.scenes.iter().flat_map(|scene| &scene.hidden_tags);
+    let placements = doc.scenes.iter().flat_map(|scene| &scene.hidden_instances);
+    let others: usize = doc.scenes.iter().map(|scene| scene.hidden_elsewhere).sum();
+    line(format_args!(
+        "Hidden by scenes, added up over them: {}, {}, {}",
+        count(tags.map(Vec::len).sum(), "tag", "tags"),
+        count(placements.map(Vec::len).sum(), "placement", "placements"),
+        count(others, "other thing", "other things"),
+    ));
+    if doc.scenes.iter().any(|scene| scene.unread_tag_folders) {
+        line(format_args!(
+            "Tag folders of scenes that could not be read: tags a scene hides may be missing"
+        ));
+    }
+    let view = doc.view.map(|view| view.projection);
+    line(format_args!(
+        "View the file was saved with: {}",
+        match view {
+            Some(Projection::Perspective { .. }) => "perspective",
+            Some(Projection::Parallel { .. }) => "parallel",
+            None => "none",
+        }
+    ));
     line(format_args!("In the file but not read: {}", doc.left_out));
 
     if names {
@@ -252,6 +282,12 @@ pub fn describe(doc: &Document, names: bool) -> String {
                     "  Placement {number}, of part {part}: {name:?}"
                 ));
             }
+        }
+        line(format_args!("Names of scenes, and of the tags each hides:"));
+        for (number, scene) in (1..).zip(&doc.scenes) {
+            let (name, tags) = (&scene.name, scene.hidden_tags.as_deref());
+            let tags = tags.unwrap_or_default();
+            line(format_args!("  Scene {number}: {name:?}, {tags:?}"));
         }
     }
     out

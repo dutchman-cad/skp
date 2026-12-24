@@ -106,6 +106,63 @@ pub fn placement(id: u32, definition: u32, matrix: &[f64; 13]) -> Vec<u8> {
     record(0x6419, &parts.concat())
 }
 
+/// The ID of an entity in a list of IDs: its length, and that many bytes of it.
+pub fn listed(ids: &[u32]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for id in ids {
+        out.push(4);
+        out.extend(id.to_le_bytes());
+    }
+    out
+}
+
+/// A camera, in inches. It is parallel with a height, and otherwise in perspective.
+pub fn camera(eye: [f64; 3], target: [f64; 3], up: [f64; 3], height: Option<f64>) -> Vec<u8> {
+    let parts = [
+        record(0xBD34, &doubles(&eye)),
+        record(0xBE34, &doubles(&target)),
+        record(0xBF34, &doubles(&up)),
+        record(0xC234, &[u8::from(height.is_none())]),
+        record(0xC334, &doubles(&[height.unwrap_or(10.0)])),
+        record(0xC434, &doubles(&[50.0])),
+    ];
+    record(0xBC34, &parts.concat())
+}
+
+/// A saved scene.
+pub struct Saved<'a> {
+    pub id: u32,
+    pub name: &'a str,
+    /// What the scene saves, as bits.
+    pub flags: u32,
+    pub camera: Vec<u8>,
+    pub hidden: &'a [u32],
+    pub hidden_tags: &'a [u32],
+    pub hidden_folders: &'a [u32],
+}
+
+/// The scenes of a model, with the ID of the selected one.
+pub fn scenes(selected: u32, scenes: &[Saved]) -> Vec<u8> {
+    let mut list = Vec::new();
+    for scene in scenes {
+        let head = [
+            record(0xDC05, &number(0xDE05, scene.id)),
+            record(0x556F, scene.name.as_bytes()),
+        ];
+        let parts = [
+            number(0x4971, scene.flags),
+            record(0x546F, &head.concat()),
+            record(0x4A71, &scene.camera),
+            record(0x4B71, &listed(scene.hidden)),
+            record(0x5071, &listed(scene.hidden_tags)),
+            record(0x5971, &listed(scene.hidden_folders)),
+        ];
+        list.extend(record(0x4871, &parts.concat()));
+    }
+    let all = [record(0x616D, &list), number(0x626D, selected)];
+    record(0x0702, &record(0x606D, &all.concat()))
+}
+
 /// `before`, then a ZIP container with the entries stored as they are, with their checksums.
 pub fn pack(before: &[u8], entries: &[Entry]) -> Vec<u8> {
     let (mut zip, mut directory) = (Vec::new(), Vec::new());

@@ -173,7 +173,7 @@ impl Budget {
         self.used = self.used.saturating_add(name.len());
         if self.used > self.limit {
             return Err(Error::TooComplex {
-                what: "bytes of component and tag names",
+                what: "bytes of component, tag, and scene names",
                 limit: self.limit as u64,
             });
         }

@@ -13,26 +13,26 @@ use openskp::SkpModel;
 use crate::records::split;
 
 /// The records on the way to the list of tags and to the folders.
-const TAG_MANAGER: [u16; 3] = [0xF401, 0xF801, 0x983A];
-const TAG_LIST: u16 = 0x993A;
-const FOLDER_TREE: u16 = 0x9B3A;
+pub(crate) const TAG_MANAGER: [u16; 3] = [0xF401, 0xF801, 0x983A];
+pub(crate) const TAG_LIST: u16 = 0x993A;
+pub(crate) const FOLDER_TREE: u16 = 0x9B3A;
 
 pub(crate) const TAG: u16 = 0x8C3C;
 pub(crate) const TAG_NAME: u16 = 0x8D3C;
-const IDS: u16 = 0xDC05;
-const ID: u16 = 0xDE05;
+pub(crate) const IDS: u16 = 0xDC05;
+pub(crate) const ID: u16 = 0xDE05;
 
-const FOLDER: u16 = 0x803E;
+pub(crate) const FOLDER: u16 = 0x803E;
 const FOLDER_HIDDEN: u16 = 0x823E;
-const FOLDERS_INSIDE: u16 = 0x833E;
-const TAGS_INSIDE: u16 = 0x843E;
+pub(crate) const FOLDERS_INSIDE: u16 = 0x833E;
+pub(crate) const TAGS_INSIDE: u16 = 0x843E;
 
 /// How deep folders may nest, and how many folders and tags in them there may be.
-const DEEPEST: usize = 100;
-const MOST: usize = 1_000_000;
+pub(crate) const DEEPEST: usize = 100;
+pub(crate) const MOST: usize = 1_000_000;
 
 /// The records in some bytes, one after another. `None` once, at the end, where one doesn't fit.
-struct Records<'a>(&'a [u8]);
+pub(crate) struct Records<'a>(pub(crate) &'a [u8]);
 
 impl<'a> Iterator for Records<'a> {
     type Item = Option<(u16, &'a [u8])>;
@@ -48,12 +48,12 @@ impl<'a> Iterator for Records<'a> {
 }
 
 /// What the first record with this tag holds.
-fn first(bytes: &[u8], wanted: u16) -> Option<&[u8]> {
+pub(crate) fn first(bytes: &[u8], wanted: u16) -> Option<&[u8]> {
     let mut records = Records(bytes).flatten();
     records.find(|&(tag, _)| tag == wanted).map(|found| found.1)
 }
 
-fn number(bytes: &[u8]) -> Option<u64> {
+pub(crate) fn number(bytes: &[u8]) -> Option<u64> {
     if bytes.is_empty() || bytes.len() > 8 {
         return None;
     }

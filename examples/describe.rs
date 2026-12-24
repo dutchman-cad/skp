@@ -185,6 +185,11 @@ pub fn describe(doc: &Document, names: bool) -> String {
         "Hidden faces that show, as others of the same body or cavity do: {}",
         doc.shown_hidden_faces
     ));
+    if doc.unread_tag_folders {
+        line(format_args!(
+            "Tag folders that could not be read: what a hidden one hides may show"
+        ));
+    }
     line(format_args!("In the file but not read: {}", doc.left_out));
 
     if names {

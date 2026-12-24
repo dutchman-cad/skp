@@ -84,12 +84,14 @@ fn faces_that_lose_their_tag_or_show_are_counted() {
     let doc = Document {
         shown_hidden_faces: 2,
         untagged_faces: 3,
+        unread_tag_folders: true,
         ..Document::default()
     };
     let text = describe::describe(&doc, false);
     for line in [
         "Faces with a tag that is lost, as others of the same body or cavity differ: 3",
         "Hidden faces that show, as others of the same body or cavity do: 2",
+        "Tag folders that could not be read: what a hidden one hides may show",
     ] {
         has_line(&text, line);
     }

@@ -1,6 +1,6 @@
 //! Checks the text of `examples/describe.rs` on two of our own files and a document made here.
 
-use dutchman_skp::{Document, Instance, OlderFaces, Part};
+use dutchman_skp::{Document, Instance, OlderFaces, Part, Wire, WireArc};
 use std::ffi::OsString;
 use std::path::Path;
 
@@ -40,7 +40,7 @@ fn hidden_and_tagged_boxes_are_counted_and_not_named() {
         "Cavities: 0",
         "Faces with a fault in the file: 0 too thin, 0 bent, 0 with invalid loops, 0 not checked",
         "Colors: 0 (on 0 faces and 0 placements)",
-        "Tags on placements and whole bodies: 2",
+        "Tags on placements, whole bodies, and wires: 2",
         "  Tag 1: 1 placement, 1 body",
         "  Tag 2: 0 placements, 1 body",
         "Faces with an unnamed tag: 0",
@@ -104,6 +104,60 @@ fn faces_that_lose_their_tag_or_show_are_counted() {
 }
 
 #[test]
+fn wires_are_counted_and_sized() {
+    let wire = |points: &[[f64; 3]], closed| Wire {
+        points: points.to_vec(),
+        closed,
+        ..Wire::default()
+    };
+    let corner = [[0.0; 3], [10.0, 0.0, 0.0], [10.0, 20.0, 0.0]];
+    let mut round = wire(&corner, true);
+    round.arcs = [std::f64::consts::TAU, 1.0]
+        .map(|sweep| WireArc {
+            center: [0.0; 3],
+            radius: 1.0,
+            axis: [0.0, 0.0, 1.0],
+            start: [1.0, 0.0, 0.0],
+            sweep,
+            segments: 0..3,
+        })
+        .to_vec();
+    let mut tagged = wire(&corner[..2], false);
+    tagged.layer = Some("Engrave".into());
+    tagged.hidden = true;
+    let doc = Document {
+        parts: vec![Part {
+            name: "Outline".into(),
+            guid: None,
+            bodies: Vec::new(),
+            wires: vec![round, tagged],
+        }],
+        root: Some(0),
+        unnamed_wires: 1,
+        ..Document::default()
+    };
+    let text = describe::describe(&doc, false);
+    for line in [
+        "Overall size: 10.00 x 20.00 x 0.00 mm",
+        "Bodies: 0 closed, 0 open",
+        "Wires, of edges that no face uses: 1 closed, 1 open",
+        "Arcs in wires: 1 full circle, and 1 other",
+        "Tags on placements, whole bodies, and wires: 1",
+        "  Tag 1: 0 placements, 0 bodies, 1 wire",
+        "Wires with an unnamed tag: 1",
+        "Hidden: 0 placements, 0 bodies, 1 wire",
+    ] {
+        has_line(&text, line);
+    }
+    assert!(!text.contains("Engrave"), "{text}");
+    let named = describe::describe(&doc, true);
+    has_line(
+        &named,
+        "  Tag 1, \"Engrave\": 0 placements, 0 bodies, 1 wire",
+    );
+}
+
+#[test]
 fn a_name_can_not_add_a_line_or_a_control_character() {
     let name = "Secret\nFaces: 9\u{1b}[2J\u{202e}";
     let mut transform = [0.0; 16];
@@ -115,6 +169,7 @@ fn a_name_can_not_add_a_line_or_a_control_character() {
             name: name.into(),
             guid: None,
             bodies: Vec::new(),
+            wires: Vec::new(),
         }],
         instances: vec![Instance {
             part: 0,

@@ -115,6 +115,12 @@ pub(crate) struct Budget {
     pub(crate) cavity_work: usize,
     /// Steps spent to check cylinders, when they are asked for.
     pub(crate) cylinder_work: Option<usize>,
+    /// Whether wires are asked for.
+    pub(crate) wires: bool,
+    /// Edges that are in a wire, and wires with a tag that the model doesn't have. Counted, not
+    /// limited.
+    pub(crate) wire_edges: usize,
+    pub(crate) unnamed_wires: usize,
     /// Faces with a tag that the model doesn't have. Counted, not limited.
     pub(crate) unnamed_tags: usize,
     /// Placements with such a tag. Counted, not limited.
@@ -143,6 +149,9 @@ impl Budget {
             limit: limits.max_name_bytes,
             cavity_work: 0,
             cylinder_work: None,
+            wires: false,
+            wire_edges: 0,
+            unnamed_wires: 0,
             unnamed_tags: 0,
             unnamed_placement_tags: 0,
             shown_hidden_faces: 0,

@@ -10,19 +10,19 @@ use crate::map::{area_vector, cross, dot, length, minus, Bounded, Side, MM_PER_I
 use crate::Point;
 
 /// How far a corner may be from its arc, beside the radius.
-const NEAR: f64 = 1e-6;
+pub(crate) const NEAR: f64 = 1e-6;
 
 /// How far angles may be off, in radians.
-const ANGLE: f64 = 1e-6;
+pub(crate) const ANGLE: f64 = 1e-6;
 
 /// How near the end of a sweep a crossing counts as at the end, in radians.
 const AT_END: f64 = 1e-5;
 
 /// The most one facet may turn, so that a hexagon stays a hexagon: 12 sides to a full turn.
-const MOST_TURN: f64 = PI / 6.0;
+pub(crate) const MOST_TURN: f64 = PI / 6.0;
 
 /// The least one facet may turn. Flatter ones are joined into one face elsewhere.
-const LEAST_TURN: f64 = 1e-3;
+pub(crate) const LEAST_TURN: f64 = 1e-3;
 
 /// How far a face at the end of a cylinder may be from the plane of its arc, in millimeters.
 const OFF_END: f64 = 1e-4;
@@ -496,14 +496,14 @@ fn facet(
 }
 
 /// What an arc states, in millimeters.
-struct Circle {
-    center: Point,
-    normal: Point,
-    radius: f64,
+pub(crate) struct Circle {
+    pub(crate) center: Point,
+    pub(crate) normal: Point,
+    pub(crate) radius: f64,
 }
 
 /// Nothing when the arc is not part of a circle, as after an uneven scale.
-fn circle(arc: &ArcCurve) -> Option<Circle> {
+pub(crate) fn circle(arc: &ArcCurve) -> Option<Circle> {
     let mm = |v: Point| v.map(|value| value * MM_PER_INCH);
     let (center, x, y, normal) = (mm(arc.center), mm(arc.x_axis), mm(arc.y_axis), arc.normal);
     let radius = length(x);
@@ -527,7 +527,7 @@ fn circle(arc: &ArcCurve) -> Option<Circle> {
 /// end angle, either way around: which way the surface goes is up to the corners. A full circle has
 /// the two equal in older files, and a turn apart in newer ones. Anything else is taken to say
 /// nothing.
-fn covers(arc: &ArcCurve, angle: f64, full: bool) -> bool {
+pub(crate) fn covers(arc: &ArcCurve, angle: f64, full: bool) -> bool {
     let stated = (arc.end_angle - arc.start_angle).abs();
     if full {
         return stated <= ANGLE || (stated - TAU).abs() <= ANGLE;
@@ -723,12 +723,12 @@ fn spend(work: &mut usize, steps: usize) -> bool {
 }
 
 /// The angle from `u` to `v`, counterclockwise about `axis`.
-fn turn(u: Point, v: Point, axis: Point) -> f64 {
+pub(crate) fn turn(u: Point, v: Point, axis: Point) -> f64 {
     dot(cross(u, v), axis).atan2(dot(u, v))
 }
 
 /// The part of `v` across the unit vector `axis`.
-fn flat(v: Point, axis: Point) -> Point {
+pub(crate) fn flat(v: Point, axis: Point) -> Point {
     let along = dot(v, axis);
     minus(v, axis.map(|value| value * along))
 }
@@ -741,7 +741,7 @@ fn plus([a, b, c]: Point, [x, y, z]: Point) -> Point {
     [a + x, b + y, c + z]
 }
 
-fn unit(v: Point) -> Point {
+pub(crate) fn unit(v: Point) -> Point {
     let size = length(v);
     v.map(|value| value / size)
 }
@@ -869,7 +869,10 @@ mod tests {
         fn read(self, cylinders: bool) -> Document {
             let mut model = SkpModel::default();
             *model.root_mut() = self.definition;
-            let options = Options { cylinders };
+            let options = Options {
+                cylinders,
+                ..Options::default()
+            };
             crate::map::document(&model, &Limits::default(), &options).unwrap()
         }
 

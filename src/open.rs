@@ -207,6 +207,7 @@ mod tests {
                 name: String::new(),
                 guid: None,
                 bodies: mapped(&shape(&unit(), &faces)),
+                wires: Vec::new(),
             }],
             instances: vec![Instance {
                 part: 0,

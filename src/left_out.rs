@@ -17,7 +17,9 @@ pub struct LeftOut {
     pub textures: usize,
     /// Imported pictures (SketchUp's Image objects).
     pub pictures: usize,
-    /// Edges that no face uses. Each straight segment counts, those of arcs and circles too.
+    /// Edges that no face uses, and that are in no [`Wire`](crate::Wire) either. There are wires
+    /// only with [`Options::wires`](crate::Options::wires). Each straight segment counts, those of
+    /// arcs and circles too.
     pub edges: usize,
     /// Texts and labels, as far as OpenSKP reads them.
     pub texts: usize,
@@ -35,6 +37,13 @@ pub struct LeftOut {
     pub unplaced_components: usize,
 }
 
+/// The edges that the faces of a definition use.
+pub(crate) fn in_faces(definition: &Definition) -> HashSet<EntityId> {
+    let loops = definition.faces.values().flat_map(|face| &face.loops);
+    loops.flatten().map(|used| used.edge_id).collect()
+}
+
+/// All edges that no face uses count, whether or not they are in a wire.
 pub(crate) fn count(model: &SkpModel) -> LeftOut {
     let mut out = LeftOut {
         scenes: model.pages.len(),
@@ -82,8 +91,7 @@ pub(crate) fn count(model: &SkpModel) -> LeftOut {
 impl LeftOut {
     /// Adds what one definition holds itself.
     fn add(&mut self, definition: &Definition) {
-        let loops = definition.faces.values().flat_map(|face| &face.loops);
-        let used: HashSet<EntityId> = loops.flatten().map(|used| used.edge_id).collect();
+        let used = in_faces(definition);
         let edges = definition.edges.keys();
         self.edges += edges.filter(|id| !used.contains(*id)).count();
         self.texts += definition.texts.len();

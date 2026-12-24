@@ -36,6 +36,7 @@ mod partly;
 mod records;
 mod rigid;
 mod small;
+mod strips;
 mod tags;
 
 use std::fmt;

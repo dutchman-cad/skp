@@ -22,6 +22,48 @@ const TILT: f64 = 1e-8;
 /// neighbors can't take forever. It is then left as it is.
 const MOST_TRIES: u8 = 8;
 
+/// For each side of each face, the face across its edge, when just two walks go along it.
+struct Across {
+    /// Where the sides of each face start in `other`.
+    starts: Vec<usize>,
+    /// The face across, which is the face itself when it walks the edge twice.
+    other: Vec<Option<usize>>,
+}
+
+impl Across {
+    fn new(faces: &[Bounded]) -> Across {
+        let mut starts = Vec::with_capacity(faces.len());
+        let count = faces.iter().map(|face| face.edges.len()).sum();
+        let mut uses: Vec<(EntityId, usize, usize)> = Vec::with_capacity(count);
+        for (index, face) in faces.iter().enumerate() {
+            starts.push(uses.len());
+            for side in &face.edges {
+                uses.push((side.edge, uses.len(), index));
+            }
+        }
+        uses.sort_unstable();
+        let mut other = vec![None; uses.len()];
+        for users in uses.chunk_by(|a, b| a.0 == b.0) {
+            let &[(_, one, a), (_, two, b)] = users else {
+                continue;
+            };
+            for (side, face) in [(one, b), (two, a)] {
+                if let Some(slot) = other.get_mut(side) {
+                    *slot = Some(face);
+                }
+            }
+        }
+        Across { starts, other }
+    }
+
+    /// The faces across the sides of one face, in the order of its sides.
+    fn of(&self, face: usize) -> impl Iterator<Item = Option<usize>> + '_ {
+        let from = self.starts.get(face).copied();
+        let others = from.and_then(|from| self.other.get(from..));
+        others.unwrap_or_default().iter().copied()
+    }
+}
+
 /// Joins what can be joined, as [`find_joins`] sees it.
 pub(crate) fn coplanar(
     faces: Vec<Bounded>,
@@ -70,12 +112,7 @@ pub(crate) fn find_joins(faces: &[Bounded], closed: bool, limit: f64, left: &Cel
         return Joins::default();
     }
     let areas: Vec<Point> = faces.iter().map(|f| area_vector(&f.face.outer)).collect();
-    let mut uses: HashMap<EntityId, Vec<usize>> = HashMap::new();
-    for (index, face) in faces.iter().enumerate() {
-        for side in &face.edges {
-            uses.entry(side.edge).or_default().push(index);
-        }
-    }
+    let over = Across::new(faces);
     // Largest first, as the largest face gives the steadiest plane.
     let mut order: Vec<usize> = (0..faces.len()).collect();
     let size = |index: &usize| areas.get(*index).map_or(0.0, |&area| length(area));
@@ -85,12 +122,12 @@ pub(crate) fn find_joins(faces: &[Bounded], closed: bool, limit: f64, left: &Cel
     let mut joined: HashMap<usize, Bounded> = HashMap::new();
     let mut gone: HashSet<usize> = HashSet::new();
     for seed in order {
-        let Some(region) = region(seed, faces, &areas, &uses, closed, &mut tries, &mut taken)
+        let Some(region) = region(seed, faces, &areas, &over, closed, &mut tries, &mut taken)
         else {
             continue;
         };
         let first = region.iter().copied().min();
-        if let Some((first, face)) = first.zip(join(&region, faces, &areas, &uses, (limit, left))) {
+        if let Some((first, face)) = first.zip(join(&region, faces, &areas, &over, (limit, left))) {
             joined.insert(first, face);
             gone.extend(region.into_iter().filter(|&index| index != first));
         }
@@ -103,7 +140,7 @@ fn region(
     seed: usize,
     faces: &[Bounded],
     areas: &[Point],
-    uses: &HashMap<EntityId, Vec<usize>>,
+    over: &Across,
     closed: bool,
     tries: &mut [(u8, usize)],
     taken: &mut [bool],
@@ -123,11 +160,8 @@ fn region(
     let mut region = vec![seed];
     let mut queue = VecDeque::from([seed]);
     while let Some(index) = queue.pop_front() {
-        for side in &faces.get(index)?.edges {
-            let Some(&[a, b]) = uses.get(&side.edge).map(Vec::as_slice) else {
-                continue;
-            };
-            let next = if a == index { b } else { a };
+        let sides = faces.get(index)?.edges.len();
+        for next in over.of(index).take(sides).flatten() {
             if next == index || taken.get(next) != Some(&false) {
                 continue;
             }
@@ -163,23 +197,23 @@ fn join(
     region: &[usize],
     faces: &[Bounded],
     areas: &[Point],
-    uses: &HashMap<EntityId, Vec<usize>>,
+    over: &Across,
     (limit, left): (f64, &Cell<usize>),
 ) -> Option<Bounded> {
     let within: HashSet<usize> = region.iter().copied().collect();
-    let inner = |side: &Side| {
-        let users = uses.get(&side.edge).map(Vec::as_slice);
-        matches!(users, Some([a, b]) if a != b && within.contains(a) && within.contains(b))
-    };
+    // Each side of the region with its face and the one across.
+    let sides = region
+        .iter()
+        .filter_map(|&index| Some((index, faces.get(index)?)))
+        .flat_map(|(index, face)| {
+            let sides = face.edges.iter().zip(over.of(index));
+            sides.map(move |(side, other)| (side, other.filter(|&other| other != index)))
+        });
     let mut crossed: HashMap<EntityId, bool> = HashMap::new();
     let mut from: HashMap<EntityId, Side> = HashMap::new();
     let mut order = Vec::new();
-    for side in region
-        .iter()
-        .flat_map(|&index| faces.get(index))
-        .flat_map(|f| &f.edges)
-    {
-        if inner(side) {
+    for (side, other) in sides {
+        if other.is_some_and(|other| within.contains(&other)) {
             // Both faces must walk the edge they share in opposite directions.
             if crossed.insert(side.edge, side.forward) == Some(side.forward) {
                 return None;
@@ -313,6 +347,47 @@ mod tests {
 
     const LEFT: &[&[usize]] = &[&[0, 1, 4, 3]];
     const RIGHT: &[&[usize]] = &[&[1, 2, 5, 4]];
+
+    #[test]
+    fn the_face_across_each_side_is_the_other_one_of_two() {
+        let mut state = 3_u64;
+        let mut below = |count: usize| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (state >> 33) as usize % count
+        };
+        let points = grid(0.0);
+        // By how many walks an edge has.
+        let mut seen = [0; 4];
+        for _ in 0..500 {
+            let loops: Vec<Vec<usize>> = (0..1 + below(8))
+                .map(|_| (0..3 + below(3)).map(|_| below(9)).collect())
+                .collect();
+            let loops: Vec<[&[usize]; 1]> = loops.iter().map(|l| [l.as_slice()]).collect();
+            let loops: Vec<_> = loops.iter().map(|l| (l.as_slice(), PLAIN)).collect();
+            let faces = faces(&points, &loops);
+            let mut uses: HashMap<EntityId, Vec<usize>> = HashMap::new();
+            for (index, face) in faces.iter().enumerate() {
+                for side in &face.edges {
+                    uses.entry(side.edge).or_default().push(index);
+                }
+            }
+            let across = Across::new(&faces);
+            for (index, face) in faces.iter().enumerate() {
+                for (side, other) in face.edges.iter().zip(across.of(index)) {
+                    let users = &uses[&side.edge];
+                    let wanted = match users.as_slice() {
+                        &[a, b] => Some(if a == index { b } else { a }),
+                        _ => None,
+                    };
+                    assert_eq!(other, wanted);
+                    seen[users.len().min(3)] += 1;
+                }
+            }
+        }
+        assert!(seen[1..].iter().all(|&count| count > 100), "{seen:?}");
+    }
 
     #[test]
     fn neighbors_in_one_plane_become_one_face() {

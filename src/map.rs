@@ -507,19 +507,12 @@ fn bodies(
     tags: &Tags,
     budget: &mut Budget,
 ) -> Result<Vec<Body>, Error> {
-    let mut uses: BTreeMap<EntityId, Vec<(usize, bool)>> = BTreeMap::new();
-    for (index, face) in faces.iter().enumerate() {
-        for side in &face.edges {
-            uses.entry(side.edge)
-                .or_default()
-                .push((index, side.forward));
-        }
-    }
+    let uses = edge_uses(&faces);
     let mut groups = Groups::new(faces.len());
-    for users in uses.values() {
-        for pair in users.windows(2) {
-            if let [a, b] = pair {
-                groups.join(a.0, b.0);
+    for pair in uses.windows(2) {
+        if let [a, b] = pair {
+            if a.edge == b.edge {
+                groups.join(a.face, b.face);
             }
         }
     }
@@ -530,25 +523,26 @@ fn bodies(
     let mut faults: BTreeMap<usize, Option<Open>> =
         pieces.keys().map(|&first| (first, None)).collect();
     let mut neighbors: Vec<Vec<(usize, bool)>> = vec![Vec::new(); faces.len()];
-    for (edge, users) in uses {
-        match users.as_slice() {
+    for users in uses.chunk_by(|a, b| a.edge == b.edge) {
+        match users {
             // Neighbors that walk their edge the same way face opposite sides of the shell.
-            &[(a, one), (b, other)] if a != b => {
+            [a, b] if a.face != b.face => {
                 for (from, to) in [(a, b), (b, a)] {
-                    if let Some(list) = neighbors.get_mut(from) {
-                        list.push((to, one == other));
+                    if let Some(list) = neighbors.get_mut(from.face) {
+                        list.push((to.face, a.forward == b.forward));
                     }
                 }
             }
             users => {
-                let first = users.first().map(|user| groups.first(user.0));
-                if let Some(fault) = first.and_then(|first| faults.get_mut(&first)) {
-                    let walks = users.iter().map(|user| user.0);
-                    Open::edge(fault, walks, || middle(&faces, users, edge));
+                let Some(first) = users.first() else { continue };
+                if let Some(fault) = faults.get_mut(&groups.first(first.face)) {
+                    let walks = users.iter().map(|user| user.face);
+                    Open::edge(fault, walks, || middle(&faces, first));
                 }
             }
         }
     }
+    drop(uses);
     let mut taken: Vec<Option<Bounded>> = faces.into_iter().map(Some).collect();
     let mut shells = Vec::with_capacity(pieces.len());
     for (first, members) in pieces {
@@ -739,10 +733,33 @@ fn shown(
     Ok((budget.keep(tags.name(tag))?, hidden))
 }
 
-/// The middle of an edge, found on the first face that walks it.
-fn middle(faces: &[Bounded], users: &[(usize, bool)], edge: EntityId) -> Point {
-    let face = users.first().and_then(|&(index, _)| faces.get(index));
-    let side = face.and_then(|face| face.edges.iter().find(|side| side.edge == edge));
+/// One walk of a face along an edge.
+struct Use {
+    edge: EntityId,
+    face: usize,
+    forward: bool,
+}
+
+/// Every walk along an edge, those along one edge together and in the order of the faces.
+fn edge_uses(faces: &[Bounded]) -> Vec<Use> {
+    let count = faces.iter().map(|face| face.edges.len()).sum();
+    let mut uses = Vec::with_capacity(count);
+    for (index, face) in faces.iter().enumerate() {
+        uses.extend(face.edges.iter().map(|side| Use {
+            edge: side.edge,
+            face: index,
+            forward: side.forward,
+        }));
+    }
+    // Keeps the order of those along one edge.
+    uses.sort_by_key(|used| used.edge);
+    uses
+}
+
+/// The middle of an edge, found on the face of its first use.
+fn middle(faces: &[Bounded], first: &Use) -> Point {
+    let face = faces.get(first.face);
+    let side = face.and_then(|face| face.edges.iter().find(|side| side.edge == first.edge));
     side.map_or([0.0; 3], |side| {
         let ([a, b, c], [x, y, z]) = (side.from.1, side.to.1);
         // Halved first, as the sum of two huge numbers is infinite.
@@ -934,17 +951,20 @@ fn covered(shell: &Shell, at: Point) -> f64 {
             continue;
         };
         let a = minus(base, at);
-        for pair in points.windows(2) {
-            let &[b, c] = pair else { continue };
-            let (b, c) = (minus(b, at), minus(c, at));
-            let (la, lb, lc) = (length(a), length(b), length(c));
+        let la = length(a);
+        // Each corner is the end of one triangle and the start of the next.
+        let (mut b, mut lb) = (a, la);
+        for &next in points.iter().skip(1) {
+            let c = minus(next, at);
+            let lc = length(c);
             let across = dot(a, cross(b, c));
             // Seen edge on, a triangle covers nothing. Rounding would make it half the view.
-            if across.abs() <= FLAT * la * lb * lc {
-                continue;
+            let edge_on = across.abs() <= FLAT * la * lb * lc;
+            if !edge_on {
+                let along = la * lb * lc + dot(a, b) * lc + dot(b, c) * la + dot(c, a) * lb;
+                covered += 2.0 * across.atan2(along);
             }
-            let along = la * lb * lc + dot(a, b) * lc + dot(b, c) * la + dot(c, a) * lb;
-            covered += 2.0 * across.atan2(along);
+            (b, lb) = (c, lc);
         }
     }
     covered
@@ -1183,6 +1203,58 @@ pub(crate) mod tests {
         assert_eq!(summary(&mapped(&shape(&points, &faces))), [(6, true)]);
         faces.pop();
         assert_eq!(summary(&mapped(&shape(&points, &faces))), [(5, false)]);
+    }
+
+    /// [`covered`] with every value worked out anew for each triangle.
+    fn long_covered(shell: &Shell, at: Point) -> f64 {
+        let mut covered = 0.0;
+        for points in shell.faces.iter().flat_map(Bounded::loops) {
+            for pair in points.windows(2) {
+                let [a, b, c] = [points[0], pair[0], pair[1]].map(|point| minus(point, at));
+                let (la, lb, lc) = (length(a), length(b), length(c));
+                let across = dot(a, cross(b, c));
+                if across.abs() <= FLAT * la * lb * lc {
+                    continue;
+                }
+                let along = la * lb * lc + dot(a, b) * lc + dot(b, c) * la + dot(c, a) * lb;
+                covered += 2.0 * across.atan2(along);
+            }
+        }
+        covered
+    }
+
+    #[test]
+    fn what_a_shell_covers_is_the_same_as_when_every_value_is_worked_out_anew() {
+        let model = &SkpModel::default();
+        let tags = &Tags::new(model);
+        let look = Look { model, tags };
+        let mut state = 17_u64;
+        let mut unit = || {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (state >> 33) as f64 / (1_u64 << 31) as f64
+        };
+        for _ in 0..500 {
+            let mut points = corners([0.0; 3], [1.0; 3]);
+            points
+                .iter_mut()
+                .flatten()
+                .for_each(|value| *value += unit() * 0.2);
+            let definition = shape(&points, &box_faces(0));
+            let faces = definition.faces.values().enumerate();
+            let faces = faces.map(|face| Bounded::new(&definition, face, &look).unwrap());
+            let shell = Shell {
+                faces: faces.collect(),
+                closed: Err(Open::whole(OpenReason::NoVolume, [0.0; 3])),
+            };
+            let anywhere = [0; 3].map(|_| (unit() * 2.0 - 0.5) * MM_PER_INCH);
+            let on_it = points[0].map(|value| value * MM_PER_INCH);
+            for at in [anywhere, on_it] {
+                let (short, long) = (covered(&shell, at), long_covered(&shell, at));
+                assert_eq!(short.to_bits(), long.to_bits(), "{at:?}");
+            }
+        }
     }
 
     #[test]

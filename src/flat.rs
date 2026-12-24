@@ -361,6 +361,33 @@ fn close_without(
     closed.then_some(changed)
 }
 
+/// The line from one corner to another, with its length, which takes longest to work out.
+#[derive(Clone, Copy)]
+struct Line {
+    a: usize,
+    b: usize,
+    from: [f64; 2],
+    to: [f64; 2],
+    long: f64,
+}
+
+impl Line {
+    fn is(&self, a: usize, b: usize) -> bool {
+        (self.a, self.b) == (a, b)
+    }
+
+    /// The same line from its other end.
+    fn turned(&self) -> Line {
+        Line {
+            a: self.b,
+            b: self.a,
+            from: self.to,
+            to: self.from,
+            long: self.long,
+        }
+    }
+}
+
 /// The corners of one face, laid out on its plane.
 struct Flat {
     at: Vec<[f64; 2]>,
@@ -379,23 +406,37 @@ impl Flat {
         self.at.get(index).copied().unwrap_or_default()
     }
 
-    /// On which side of the line from `a` to `b` corner `c` is: 1 for the left, -1 for the
-    /// right, and 0 when it is on the line.
-    fn side(&self, a: usize, b: usize, c: usize) -> i8 {
-        let ([ax, ay], [bx, by]) = (self.get(a), self.get(b));
-        let off = self.turn(a, b, c) / (bx - ax).hypot(by - ay);
+    fn line(&self, a: usize, b: usize) -> Line {
+        let (from, to) = (self.get(a), self.get(b));
+        let ([ax, ay], [bx, by]) = (from, to);
+        let long = (bx - ax).hypot(by - ay);
+        Line {
+            a,
+            b,
+            from,
+            to,
+            long,
+        }
+    }
+
+    /// On which side of a line a place is: 1 for the left, -1 for the right, and 0 when it is on
+    /// the line.
+    fn side(&self, line: &Line, [cx, cy]: [f64; 2]) -> i8 {
+        let ([ax, ay], [bx, by]) = (line.from, line.to);
+        let off = ((bx - ax) * (cy - ay) - (by - ay) * (cx - ax)) / line.long;
         i8::from(off > self.near) - i8::from(off < -self.near)
     }
 
     /// Whether the two lines cross at a place inside both.
-    fn cross(&self, (a, b): (usize, usize), (c, d): (usize, usize)) -> bool {
-        self.side(a, b, c) * self.side(a, b, d) < 0 && self.side(c, d, a) * self.side(c, d, b) < 0
+    fn cross(&self, one: &Line, two: &Line) -> bool {
+        self.side(one, two.from) * self.side(one, two.to) < 0
+            && self.side(two, one.from) * self.side(two, one.to) < 0
     }
 
-    /// Whether corner `c` is on the line between `a` and `b`.
-    fn on(&self, (a, b): (usize, usize), c: usize) -> bool {
-        let ([ax, ay], [bx, by], [cx, cy]) = (self.get(a), self.get(b), self.get(c));
-        self.side(a, b, c) == 0 && (cx - ax) * (cx - bx) + (cy - ay) * (cy - by) <= 0.0
+    /// Whether corner `c` is on a line, between its ends.
+    fn on(&self, line: &Line, c: usize) -> bool {
+        let ([ax, ay], [bx, by], [cx, cy]) = (line.from, line.to, self.get(c));
+        self.side(line, [cx, cy]) == 0 && (cx - ax) * (cx - bx) + (cy - ay) * (cy - by) <= 0.0
     }
 
     /// Whether corner `c` is inside a loop, which it is not on.
@@ -483,13 +524,14 @@ fn triangles(
     if first != count {
         return None;
     }
-    let mut front: Vec<(usize, usize)> = loops.iter().flatten().copied().collect();
+    let sides = loops.iter().flatten();
+    let mut front: Vec<Line> = sides.map(|&(a, b)| flat.line(a, b)).collect();
     // The loops must be plain: no two sides cross, and no corner lies on another side.
-    for (i, &one) in front.iter().enumerate() {
-        if front.iter().skip(i + 1).any(|&two| flat.cross(one, two)) {
+    for (i, one) in front.iter().enumerate() {
+        if front.iter().skip(i + 1).any(|two| flat.cross(one, two)) {
             return None;
         }
-        if (0..count).any(|c| c != one.0 && c != one.1 && flat.on(one, c)) {
+        if (0..count).any(|c| c != one.a && c != one.b && flat.on(one, c)) {
             return None;
         }
     }
@@ -535,16 +577,17 @@ fn triangles(
             })
     };
     // The face's own sides too, so that no new edge doubles one from its far side.
-    let mut added: Joined = front.iter().map(|&(a, b)| ends(a, b)).collect();
+    let mut added: Joined = front.iter().map(|line| ends(line.a, line.b)).collect();
     let mut out = Vec::with_capacity(wanted);
     // Each stretch of the front needs a triangle on its left.
-    while let Some((a, b)) = front.pop() {
+    while let Some(stretch) = front.pop() {
+        let (a, b) = (stretch.a, stretch.b);
         if out.len() == wanted {
             return None;
         }
         spend(work, count)?;
         let mut others: Vec<(f64, usize)> = (0..count)
-            .filter(|&c| c != a && c != b && flat.side(a, b, c) > 0)
+            .filter(|&c| c != a && c != b && flat.side(&stretch, flat.get(c)) > 0)
             .map(|c| (flat.cosine(a, b, c), c))
             .collect();
         // The widest angle first, which gives the best shaped triangles.
@@ -552,14 +595,18 @@ fn triangles(
         let mut found = None;
         for (_, c) in others {
             spend(work, count + 2 * front.len())?;
+            let (there, back) = (flat.line(b, c), flat.line(c, a));
+            // Rounded, a line can have a place on it from one end and beside it from the other.
+            let ways = [back.turned(), there.turned()];
             let inside = |p: usize| {
-                [(a, b), (b, c), (c, a)]
+                let place = flat.get(p);
+                [&stretch, &there, &back]
                     .iter()
-                    .all(|&(from, to)| flat.side(from, to, p) >= 0)
+                    .all(|line| flat.side(line, place) >= 0)
             };
             // A side of the triangle is on the front, or is a new edge.
             let usable = |from: usize, to: usize| {
-                front.contains(&(from, to))
+                front.iter().any(|line| line.is(from, to))
                     || (length(minus(position(from), position(to))) >= limit
                         && !joined.contains(&ends(from, to))
                         && !added.contains(&ends(from, to)))
@@ -570,7 +617,7 @@ fn triangles(
                 || (0..count).any(|p| p != a && p != b && p != c && inside(p))
                 || front
                     .iter()
-                    .any(|&line| flat.cross(line, (a, c)) || flat.cross(line, (c, b)))
+                    .any(|line| ways.iter().any(|way| flat.cross(line, way)))
                 || touching([a, b, c])
             {
                 continue;
@@ -580,11 +627,11 @@ fn triangles(
         }
         let c = found?;
         for (from, to) in [(b, c), (c, a)] {
-            if let Some(i) = front.iter().position(|&line| line == (from, to)) {
+            if let Some(i) = front.iter().position(|line| line.is(from, to)) {
                 front.swap_remove(i);
             } else {
                 added.insert(ends(from, to));
-                front.push((to, from));
+                front.push(flat.line(to, from));
             }
         }
         out.push([a, b, c]);
@@ -924,6 +971,44 @@ mod tests {
         let nested = [outline, ([2.0, 2.0], 6.0, true), ([4.0, 4.0], 2.0, true)];
         assert_eq!(squares(&nested), None);
         assert_eq!(squares(&[outline, ([2.0, 2.0], 6.0, false)]), None);
+    }
+
+    #[test]
+    fn lines_with_their_length_give_the_same_sides() {
+        let mut state = 9_u64;
+        let mut below = |count: usize| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (state >> 33) as usize % count
+        };
+        let mut seen = [0; 3];
+        for _ in 0..2000 {
+            // Many in one line, or a little beside it, and some in one place.
+            let mut value = || below(5) as f64 / 3.0 + [0.0, 0.0, 1e-7, 1e-5][below(4)];
+            let flat = Flat {
+                at: (0..5).map(|_| [value(), value()]).collect(),
+                near: 1e-6,
+            };
+            let side = |a: usize, b: usize, c: usize| {
+                let ([ax, ay], [bx, by]) = (flat.get(a), flat.get(b));
+                let off = flat.turn(a, b, c) / (bx - ax).hypot(by - ay);
+                i8::from(off > flat.near) - i8::from(off < -flat.near)
+            };
+            for (a, b) in (0..5).flat_map(|a| (0..5).map(move |b| (a, b))) {
+                let (line, back) = (flat.line(a, b), flat.line(b, a).turned());
+                for c in 0..5 {
+                    let wanted = side(a, b, c);
+                    assert_eq!(flat.side(&line, flat.get(c)), wanted);
+                    assert_eq!(flat.side(&back, flat.get(c)), wanted);
+                    seen[(wanted + 1) as usize] += 1;
+                    let d = (c + 1) % 5;
+                    let crossed = wanted * side(a, b, d) < 0 && side(c, d, a) * side(c, d, b) < 0;
+                    assert_eq!(flat.cross(&line, &flat.line(c, d)), crossed);
+                }
+            }
+        }
+        assert!(seen.iter().all(|&count| count > 1000), "{seen:?}");
     }
 
     #[test]

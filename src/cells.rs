@@ -32,6 +32,9 @@ const MOST_WORK: usize = 200_000_000;
 pub struct Cells {
     /// Bodies with walls inside that came as several closed bodies, one for each room.
     pub divided_bodies: usize,
+    /// Bodies that came as several, as solids in them touch along edges only. One with walls inside,
+    /// too, is also in [`Cells::divided_bodies`].
+    pub touching_bodies: usize,
     /// Faces between two rooms, which the bodies on both sides have a copy of.
     pub shared_faces: usize,
     /// Faces of walls that end inside a room, with a free edge, and so divide nothing. They are
@@ -46,6 +49,7 @@ pub struct Cells {
 impl Cells {
     pub(crate) fn add(&mut self, other: &Cells) {
         self.divided_bodies += other.divided_bodies;
+        self.touching_bodies += other.touching_bodies;
         self.shared_faces += other.shared_faces;
         self.loose_faces += other.loose_faces;
         self.doubled_faces += other.doubled_faces;
@@ -127,7 +131,8 @@ pub(crate) fn split(
     if met.windows(2).any(|pair| matches!(pair, [a, b] if a == b)) {
         return None;
     }
-    let mut shells = rooms.shells(piece)?;
+    let mut solids = rooms.solids();
+    let mut shells = rooms.shells(piece, &mut solids)?;
     let closed = shells.len();
     let loose = walls.shells(piece, &roles, &rooms, &shells, &mut cells)?;
     let loose_faces = loose.iter().flat_map(|shell| &shell.faces);
@@ -143,6 +148,7 @@ pub(crate) fn split(
         shells,
         found: Cells {
             divided_bodies: usize::from(shared_faces > 0),
+            touching_bodies: usize::from((0..closed).any(|room| solids.first(room) != 0)),
             shared_faces,
             loose_faces,
             doubled_faces,
@@ -576,9 +582,21 @@ impl Rooms {
         })
     }
 
+    /// The bounded cells, by their place, joined where they share a wall.
+    fn solids(&self) -> Groups {
+        let mut solids = Groups::new(self.inner.len());
+        let place: HashMap<usize, usize> = self.inner.keys().copied().zip(0..).collect();
+        for &(front, back) in self.beside.iter().flatten() {
+            if let (Some(&a), Some(&b)) = (place.get(&front), place.get(&back)) {
+                solids.join(a, b);
+            }
+        }
+        solids
+    }
+
     /// The bounded cells as closed shells, if their volumes add up to what the outer faces hold.
-    fn shells(&self, piece: &[Bounded]) -> Option<Vec<Shell>> {
-        let inward = self.inward(piece)?;
+    fn shells(&self, piece: &[Bounded], solids: &mut Groups) -> Option<Vec<Shell>> {
+        let inward = self.inward(piece, solids)?;
         let mut out = Vec::with_capacity(self.inner.len());
         let mut volume = 0.0;
         for (room, inward) in self.inner.values().zip(inward) {
@@ -599,13 +617,21 @@ impl Rooms {
 
     /// For each bounded cell, whether the file has most of the outside of its solid facing in, as a
     /// cavity has. The walls inside look both ways, so they say nothing.
-    fn inward(&self, piece: &[Bounded]) -> Option<Vec<bool>> {
-        let mut outward = 0.0;
-        for &(index, looks_out) in &self.outer.faces {
-            let area = length(area_vector(&piece.get(index)?.face.outer));
-            outward += if looks_out { area } else { -area };
+    fn inward(&self, piece: &[Bounded], solids: &mut Groups) -> Option<Vec<bool>> {
+        let mut outward = vec![0.0; self.inner.len()];
+        for (place, room) in self.inner.values().enumerate() {
+            let sum = outward.get_mut(solids.first(place))?;
+            for &(index, looks_in) in &room.faces {
+                let (front, back) = (*self.beside.get(index)?)?;
+                if front == self.outside || back == self.outside {
+                    let area = length(area_vector(&piece.get(index)?.face.outer));
+                    *sum += if looks_in { -area } else { area };
+                }
+            }
         }
-        Some(vec![outward < 0.0; self.inner.len()])
+        let all = 0..self.inner.len();
+        all.map(|place| Some(*outward.get(solids.first(place))? < 0.0))
+            .collect()
     }
 
     /// How many faces of the file are between two bounded cells.

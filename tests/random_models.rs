@@ -1,6 +1,14 @@
 //! Models made at random, written in both formats, read, and compared with what went in. A failure
 //! names the seed of its model. `tests/random_damage.rs` damages such files.
+//!
+//! A usual run takes a few seconds, from the same seed each time. To run longer, or to repeat a
+//! failure: `cargo test --test random_models -- --ignored --nocapture`, with
+//!
+//! - `RANDOM_MODELS_SEED=2` for the first seed, such as one that failed.
+//! - `RANDOM_MODELS_SECONDS=60` for the time it takes. With 0, only the first seed runs.
 
+#[path = "common/budget.rs"]
+mod budget;
 mod common;
 #[path = "../examples/common/placed.rs"]
 mod placed;
@@ -16,9 +24,11 @@ use placed::{Bounds, Matrix};
 use random::{apply, Definition, Model, Paint, Point, Shell, Wanted, IDENTITY};
 use std::collections::BTreeMap;
 use std::fmt::Debug;
+use std::time::Duration;
 
-/// How many models each test makes.
-const MODELS: u64 = 200;
+/// How long each test runs, and the fewest models it makes.
+const TIME: Duration = Duration::from_secs(3);
+const LEAST: u64 = 20;
 
 fn ensure(holds: bool, what: impl FnOnce() -> String) -> Result<(), String> {
     if holds {
@@ -34,13 +44,30 @@ fn same<T: PartialEq + Debug>(what: &str, got: T, wanted: T) -> Result<(), Strin
     })
 }
 
-/// Checks models from one seed after another.
-fn each_model(wanted: Wanted, check: impl Fn(&Model) -> Result<(), String>) {
-    for seed in 0..MODELS {
-        let model = Model::random(seed, wanted);
-        if let Err(why) = check(&model) {
-            panic!("seed {seed}, {wanted:?}: {why}");
+/// Names the seed when a check panics, where there is no error to name it in.
+struct Named(u64);
+
+impl Drop for Named {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            eprintln!("seed {}", self.0);
         }
+    }
+}
+
+type Check = fn(&Model) -> Result<(), String>;
+
+fn check_seed(seed: u64, wanted: Wanted, check: Check) {
+    let _named = Named(seed);
+    if let Err(why) = check(&Model::random(seed, wanted)) {
+        panic!("seed {seed}, {wanted:?}: {why}");
+    }
+}
+
+/// Checks models from one seed after another, for a few seconds.
+fn each_model(wanted: Wanted, check: Check) {
+    for seed in budget::seeds(0, TIME, LEAST) {
+        check_seed(seed, wanted, check);
     }
 }
 
@@ -506,70 +533,93 @@ fn check_both_formats(model: &Model) -> Result<(), String> {
 
 // ── tests ───────────────────────────────────────────────────────────────
 
+const SHAPES: Wanted = Wanted {
+    trees: false,
+    looks: false,
+    cuts: true,
+};
+const TREES: Wanted = Wanted {
+    trees: true,
+    looks: false,
+    cuts: false,
+};
+const ALL: Wanted = Wanted {
+    trees: true,
+    looks: true,
+    cuts: true,
+};
+
+fn check_shapes(model: &Model) -> Result<(), String> {
+    let placed = Measured::of_model(model);
+    in_both(model, |document| {
+        check_parts(model, document)?;
+        Measured::of_document(document).check(&placed)
+    })
+}
+
+fn check_trees(model: &Model) -> Result<(), String> {
+    let placed = Measured::of_model(model);
+    in_both(model, |document| {
+        check_parts(model, document)?;
+        check_placements(model, document)?;
+        Measured::of_document(document).check(&placed)?;
+        check_rigid(document, &placed).map(|_| ())
+    })
+}
+
+fn check_all(model: &Model) -> Result<(), String> {
+    let placed = Measured::of_model(model);
+    let seen = seen_in_model(model);
+    in_both(model, |document| {
+        check_parts(model, document)?;
+        check_placements(model, document)?;
+        Measured::of_document(document).check(&placed)?;
+        check_looks(model, document)?;
+        same("faces as placed", seen_in_document(document), seen.clone())?;
+        let rigid = check_rigid(document, &placed)?;
+        let what = "faces with rigid placements";
+        same(what, seen_in_document(&rigid), seen.clone())
+    })
+}
+
 /// Boxes, prisms with holes, open shells, and solids with hollows, several in one part.
 #[test]
 fn shapes_read_as_they_were_made() {
-    let wanted = Wanted {
-        cuts: true,
-        ..Wanted::default()
-    };
-    each_model(wanted, |model| {
-        let placed = Measured::of_model(model);
-        in_both(model, |document| {
-            check_parts(model, document)?;
-            Measured::of_document(document).check(&placed)
-        })
-    });
+    each_model(SHAPES, check_shapes);
 }
 
 /// Parts in parts, shared, turned, mirrored, and scaled evenly and unevenly.
 #[test]
 fn trees_of_components_read_as_they_were_made() {
-    let wanted = Wanted {
-        trees: true,
-        ..Wanted::default()
-    };
-    each_model(wanted, |model| {
-        let placed = Measured::of_model(model);
-        in_both(model, |document| {
-            check_parts(model, document)?;
-            check_placements(model, document)?;
-            Measured::of_document(document).check(&placed)?;
-            check_rigid(document, &placed).map(|_| ())
-        })
-    });
+    each_model(TREES, check_trees);
 }
 
 /// Tags in folders, hidden faces, placements, tags, and folders, and colors on faces and
 /// placements, with what each face shows in the end.
 #[test]
 fn tags_colors_and_hidden_things_read_as_they_were_made() {
-    let wanted = Wanted {
-        trees: true,
-        looks: true,
-        cuts: true,
-    };
-    each_model(wanted, |model| {
-        let placed = Measured::of_model(model);
-        let seen = seen_in_model(model);
-        in_both(model, |document| {
-            check_parts(model, document)?;
-            check_placements(model, document)?;
-            check_looks(model, document)?;
-            same("faces as placed", seen_in_document(document), seen.clone())?;
-            let rigid = check_rigid(document, &placed)?;
-            let what = "faces with rigid placements";
-            same(what, seen_in_document(&rigid), seen.clone())
-        })
-    });
+    each_model(ALL, check_all);
 }
 
 #[test]
 fn both_formats_read_as_the_same_document() {
-    let wanted = Wanted {
-        trees: true,
-        looks: true,
-        cuts: true,
-    };
-    each_model(wanted, check_both_formats);
+    each_model(ALL, check_both_formats);
+}
+
+/// All of the above with every seed, for as long as asked for.
+#[test]
+#[ignore = "takes minutes; see the top of the file"]
+fn many_models_read_as_they_were_made() {
+    let first = budget::number_from("RANDOM_MODELS_SEED", 1_000_000);
+    let time = budget::number_from("RANDOM_MODELS_SECONDS", 600);
+    println!("from seed {first}, for {time} seconds");
+    let mut models: u64 = 0;
+    for seed in budget::seeds(first, Duration::from_secs(time), 1) {
+        check_seed(seed, SHAPES, check_shapes);
+        check_seed(seed, TREES, check_trees);
+        check_seed(seed, ALL, check_all);
+        check_seed(seed, ALL, check_both_formats);
+        models += 1;
+    }
+    println!("{models} seeds");
 }

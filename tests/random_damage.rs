@@ -8,8 +8,15 @@
 //! those that don't. `tests/damaged.rs` says which gaps are known, so such a case fails here only
 //! where there is no gap: for a cut end, and for damage to the container.
 //!
-//! `RANDOM_DAMAGE_TRACE=1` names each case before it runs, for a crash that ends the process.
+//! A usual run takes a few seconds, from the same seed each time. To run longer, or to repeat a
+//! failure: `cargo test --test random_damage -- --ignored --nocapture`, with
+//!
+//! - `RANDOM_DAMAGE_SEED=2` for the seed of the first model, such as one that failed.
+//! - `RANDOM_DAMAGE_SECONDS=60` for the time it takes. With 0, only the first model is damaged.
+//! - `RANDOM_DAMAGE_TRACE=1` to name each case before it runs, for a crash that ends the process.
 
+#[path = "common/budget.rs"]
+mod budget;
 mod common;
 #[path = "common/random.rs"]
 mod random;
@@ -27,10 +34,12 @@ use std::io::Write;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
-/// How many models are damaged.
-const MODELS: u64 = 20;
+/// How long a usual run takes, and the fewest models it damages.
+const TIME: Duration = Duration::from_secs(5);
+const LEAST: u64 = 3;
 
 /// Cases for each target of a model. The kinds of damage take turns.
 const STEPS: u64 = 40;
@@ -531,7 +540,22 @@ fn sweep(seeds: impl IntoIterator<Item = u64>) {
 
 // ── tests ───────────────────────────────────────────────────────────────
 
+/// Memory is counted for the whole process, so only one test runs at a time.
+static ALONE: Mutex<()> = Mutex::new(());
+
 #[test]
 fn damaged_models_end_in_an_error_or_a_document() {
-    sweep(0..MODELS);
+    let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
+    sweep(budget::seeds(0, TIME, LEAST));
+}
+
+/// The same for as long as asked for.
+#[test]
+#[ignore = "takes minutes; see the top of the file"]
+fn many_damaged_models_end_in_an_error_or_a_document() {
+    let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
+    let first = budget::number_from("RANDOM_DAMAGE_SEED", 1_000_000);
+    let time = budget::number_from("RANDOM_DAMAGE_SECONDS", 600);
+    println!("from seed {first}, for {time} seconds");
+    sweep(budget::seeds(first, Duration::from_secs(time), 1));
 }

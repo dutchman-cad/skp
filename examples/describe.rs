@@ -190,6 +190,12 @@ pub fn describe(doc: &Document, names: bool) -> String {
             "Tag folders that could not be read: what a hidden one hides may show"
         ));
     }
+    if let Some(faces) = doc.older_faces.filter(|faces| faces.read < faces.in_file) {
+        line(format_args!(
+            "Faces read: {} of about {} in the file, so part of the design may be missing",
+            faces.read, faces.in_file
+        ));
+    }
     line(format_args!("In the file but not read: {}", doc.left_out));
 
     if names {

@@ -1,6 +1,6 @@
 //! Checks the text of `examples/describe.rs` on two of our own files and a document made here.
 
-use dutchman_skp::{Document, Instance, Part};
+use dutchman_skp::{Document, Instance, OlderFaces, Part};
 use std::ffi::OsString;
 use std::path::Path;
 
@@ -85,6 +85,10 @@ fn faces_that_lose_their_tag_or_show_are_counted() {
         shown_hidden_faces: 2,
         untagged_faces: 3,
         unread_tag_folders: true,
+        older_faces: Some(OlderFaces {
+            read: 612,
+            in_file: 1647,
+        }),
         ..Document::default()
     };
     let text = describe::describe(&doc, false);
@@ -92,6 +96,7 @@ fn faces_that_lose_their_tag_or_show_are_counted() {
         "Faces with a tag that is lost, as others of the same body or cavity differ: 3",
         "Hidden faces that show, as others of the same body or cavity do: 2",
         "Tag folders that could not be read: what a hidden one hides may show",
+        "Faces read: 612 of about 1647 in the file, so part of the design may be missing",
     ] {
         has_line(&text, line);
     }

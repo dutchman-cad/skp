@@ -255,6 +255,7 @@ mod tests {
         }
     }
 
+    #[test]
     fn the_kinds_are_listed_in_words() {
         let mut left = LeftOut {
             edges: 42,

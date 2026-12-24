@@ -26,8 +26,8 @@ const SAME_AREA: f64 = 1e-6;
 /// Bounds the sides of faces looked at in a whole file. Past it, bodies stay as they are.
 const MOST_WORK: usize = 200_000_000;
 
-/// What [`Options::cells`](crate::Options::cells) did, counted once per part. All of it is zero when
-/// that was not asked for.
+/// What [`Options::cells`](crate::Options::cells) did, counted once per part. All of it is zero
+/// when that was not asked for.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Cells {
     /// Bodies with walls inside that came as several closed bodies, one for each room.
@@ -178,22 +178,24 @@ fn doubles(piece: &[Bounded]) -> Vec<Option<usize>> {
     let mut out = vec![None; piece.len()];
     for same in over.into_values().filter(|same| same.len() > 1) {
         // What shows and has paint tells more than what doesn't.
-        let best = same.iter().copied().min_by_key(|&index| {
-            let look = piece.get(index);
-            let plain = look.is_none_or(|face| face.front.is_none() && face.back.is_none());
-            (look.is_none_or(|face| face.hidden), plain, index)
+        let faces = same.iter().filter_map(|&index| Some((index, piece.get(index)?)));
+        let best = faces.min_by_key(|(index, face)| {
+            let plain = face.front.is_none() && face.back.is_none();
+            (face.hidden, plain, *index)
         });
-        let Some((best, area)) = best.and_then(|best| Some((best, whole_area(piece.get(best)?))))
-        else {
+        let Some((best, face)) = best else {
             continue;
         };
+        let area = whole_area(face);
         for index in same.into_iter().filter(|&index| index != best) {
             let Some(other) = piece.get(index).map(whole_area) else {
                 continue;
             };
-            // Flat faces over the same edges are the same but for their direction. Others may not be.
-            let apart = length(minus(area, other)).min(length(minus(area, other.map(|v| -v))));
-            if apart <= length(area) * SAME_AREA {
+            // Flat faces over the same edges are the same but for their direction.
+            let back = other.map(|value| -value);
+            let apart = [other, back].map(|other| length(minus(area, other)));
+            let limit = length(area) * SAME_AREA;
+            if apart.iter().any(|&apart| apart <= limit) {
                 if let Some(slot) = out.get_mut(index) {
                     *slot = Some(best);
                 }
@@ -540,8 +542,8 @@ struct Rooms {
 }
 
 impl Rooms {
-    /// Nothing unless each face that is kept has another cell on either side, and all cells but one hold a
-    /// volume.
+    /// Nothing unless each face that is kept has another cell on either side, and all cells but one
+    /// hold a volume.
     fn new(piece: &[Bounded], roles: &[Role], cells: &mut Groups) -> Option<Rooms> {
         let base = *piece.first()?.face.outer.first()?;
         let mut inner: BTreeMap<usize, Room> = BTreeMap::new();
@@ -640,7 +642,7 @@ impl Rooms {
         let between = faces.filter(|(_, beside)| {
             beside.is_some_and(|(a, b)| a != self.outside && b != self.outside)
         });
-        different(between.map(|(bounded, _)| bounded.source).collect())
+        different(between.map(|(face, _)| face.source).collect())
     }
 }
 
@@ -656,4 +658,404 @@ fn swept(bounded: &Bounded, base: Point) -> (f64, f64) {
         size += length(area) * length(away);
     }
     (volume, size)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod tests {
+    use openskp::{Definition, SkpModel};
+
+    use super::*;
+    use crate::map::tests::{box_faces, corners, shape};
+    use crate::map::MM_PER_INCH;
+    use crate::{Body, Document, Instance, Limits, Options};
+
+    type Faces = Vec<Vec<Vec<usize>>>;
+
+    /// A block of unit cubes, some of them in rooms.
+    struct Grid {
+        size: [usize; 3],
+        points: Vec<Point>,
+        faces: Faces,
+    }
+
+    impl Grid {
+        /// The squares between cubes of different rooms, by the room of each cube, 0 for none.
+        /// Those around the outside look out, and the others along their axis.
+        fn new(size: [usize; 3], room: impl Fn([usize; 3]) -> usize) -> Grid {
+            let [x, y, z] = size;
+            let mut points = Vec::new();
+            for at in 0..(x + 1) * (y + 1) * (z + 1) {
+                let at = [at % (x + 1), at / (x + 1) % (y + 1), at / (x + 1) / (y + 1)];
+                points.push(at.map(|value| value as f64));
+            }
+            let mut grid = Grid {
+                size,
+                points,
+                faces: Vec::new(),
+            };
+            for axis in 0..3 {
+                let mut last = size;
+                last[axis] += 1;
+                for i in 0..last[0] * last[1] * last[2] {
+                    let at = [i % last[0], i / last[0] % last[1], i / last[0] / last[1]];
+                    let over = if at[axis] < size[axis] { room(at) } else { 0 };
+                    let under = at[axis].checked_sub(1).map_or(0, |below| {
+                        let mut at = at;
+                        at[axis] = below;
+                        room(at)
+                    });
+                    if over == under {
+                        continue;
+                    }
+                    let mut square = grid.square(axis, at);
+                    if under == 0 {
+                        square[0].reverse();
+                    }
+                    grid.faces.push(square);
+                }
+            }
+            grid
+        }
+
+        /// The square with its lowest corner here, looking along an axis.
+        fn square(&self, axis: usize, at: [usize; 3]) -> Vec<Vec<usize>> {
+            let [x, y, _] = self.size;
+            let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
+            let around = [(0, 0), (1, 0), (1, 1), (0, 1)].map(|(along_u, along_v)| {
+                let mut at = at;
+                at[u] += along_u;
+                at[v] += along_v;
+                at[0] + (x + 1) * (at[1] + (y + 1) * at[2])
+            });
+            vec![around.to_vec()]
+        }
+
+        /// With another square, looking along an axis.
+        fn with(mut self, axis: usize, at: [usize; 3]) -> Grid {
+            let square = self.square(axis, at);
+            self.faces.push(square);
+            self
+        }
+
+        fn definition(&self) -> Definition {
+            shape(&self.points, &self.faces)
+        }
+    }
+
+    fn read(definition: Definition, cells: bool) -> Document {
+        let mut model = SkpModel::default();
+        *model.root_mut() = definition;
+        let options = Options {
+            cells,
+            ..Options::default()
+        };
+        crate::map::document(&model, &Limits::default(), &options).unwrap()
+    }
+
+    fn bodies(doc: &Document) -> &[Body] {
+        &doc.parts[0].bodies
+    }
+
+    /// Cubic inches, above nothing when the faces look out.
+    fn volume(body: &Body) -> f64 {
+        let faces = body.faces.iter();
+        let loops = faces.flat_map(|face| std::iter::once(&face.outer).chain(&face.holes));
+        let sum: f64 = loops.map(|p| dot(area_vector(p), p[0]) / 3.0).sum();
+        sum / MM_PER_INCH.powi(3)
+    }
+
+    /// Checks the volumes of the closed bodies, how many open ones there are, and the counts.
+    /// Without the option, there has to be one open body.
+    fn check(grid: &Grid, volumes: &[f64], open: usize, found: Cells) {
+        let before = read(grid.definition(), false);
+        assert_eq!(before.cells, Cells::default());
+        assert_eq!(bodies(&before).len(), 1);
+        assert!(!bodies(&before)[0].closed);
+        let doc = read(grid.definition(), true);
+        let (solid, rest): (Vec<_>, Vec<_>) = bodies(&doc).iter().partition(|body| body.closed);
+        let got: Vec<f64> = solid.into_iter().map(volume).collect();
+        assert_eq!(got.len(), volumes.len(), "{got:?}");
+        for (got, wanted) in got.iter().zip(volumes) {
+            assert!((got - wanted).abs() < 1e-6, "{got} is not {wanted}");
+        }
+        assert_eq!(rest.len(), open);
+        assert_eq!(doc.cells, found);
+    }
+
+    /// Checks that the option changes nothing.
+    fn same(definition: Definition) {
+        let before = read(definition.clone(), false);
+        assert!(bodies(&before).iter().any(|body| !body.closed));
+        assert_eq!(read(definition, true), before);
+    }
+
+    fn walls(shared_faces: usize) -> Cells {
+        Cells {
+            divided_bodies: 1,
+            shared_faces,
+            ..Cells::default()
+        }
+    }
+
+    #[test]
+    fn a_wall_makes_two_solids_of_a_box() {
+        let grid = Grid::new([2, 1, 1], |[x, ..]| x + 1);
+        check(&grid, &[1.0, 1.0], 0, walls(1));
+        let doc = read(grid.definition(), true);
+        assert!(bodies(&doc).iter().all(|body| body.faces.len() == 6));
+    }
+
+    #[test]
+    fn two_crossing_walls_make_four_solids() {
+        let grid = Grid::new([2, 2, 1], |[x, y, _]| 1 + x + 2 * y);
+        check(&grid, &[1.0; 4], 0, walls(4));
+    }
+
+    #[test]
+    fn a_wall_with_a_hole_divides_nothing() {
+        let mut grid = Grid::new([2, 3, 3], |_| 1);
+        for (y, z) in (0..9).map(|i| (i % 3, i / 3)).filter(|&at| at != (1, 1)) {
+            grid = grid.with(0, [1, y, z]);
+        }
+        let found = Cells {
+            loose_faces: 8,
+            ..Cells::default()
+        };
+        check(&grid, &[18.0], 1, found);
+        let doc = read(grid.definition(), true);
+        let wall = bodies(&doc).iter().find(|body| !body.closed).unwrap();
+        assert_eq!(wall.open.unwrap().reason, OpenReason::OneFace);
+        assert_eq!((wall.faces.len(), wall.faces[0].holes.len()), (1, 1));
+    }
+
+    #[test]
+    fn a_half_wall_becomes_a_surface() {
+        let grid = Grid::new([2, 2, 1], |_| 1).with(0, [1, 0, 0]);
+        let found = Cells {
+            loose_faces: 1,
+            ..Cells::default()
+        };
+        check(&grid, &[4.0], 1, found);
+        // Drawn twice, it closes nothing with one of them, so both stay.
+        let found = Cells {
+            loose_faces: 2,
+            ..Cells::default()
+        };
+        check(&grid.with(0, [1, 0, 0]), &[4.0], 1, found);
+    }
+
+    #[test]
+    fn a_fin_outside_keeps_the_body_as_it_is() {
+        let one = |[x, y, _]: [usize; 3]| usize::from((x, y) == (0, 0));
+        same(Grid::new([2, 2, 1], one).with(0, [1, 1, 0]).definition());
+    }
+
+    #[test]
+    fn boxes_that_share_part_of_a_side_are_two_solids() {
+        let grid = Grid::new([2, 2, 1], |at| match at {
+            [0, ..] => 1,
+            [_, 0, _] => 2,
+            _ => 0,
+        });
+        check(&grid, &[2.0, 1.0], 0, walls(1));
+    }
+
+    #[test]
+    fn boxes_that_share_an_edge_are_two_solids() {
+        let grid = Grid::new([2, 2, 1], |[x, y, _]| if x == y { x + 1 } else { 0 });
+        let found = Cells {
+            touching_bodies: 1,
+            ..Cells::default()
+        };
+        check(&grid, &[1.0, 1.0], 0, found);
+    }
+
+    #[test]
+    fn boxes_that_share_a_corner_are_two_solids_as_before() {
+        let room = |[x, y, z]: [usize; 3]| if x == y && y == z { x + 1 } else { 0 };
+        let grid = Grid::new([2, 2, 2], room);
+        let before = read(grid.definition(), false);
+        assert_eq!(bodies(&before).len(), 2);
+        assert!(bodies(&before).iter().all(|body| body.closed));
+        assert_eq!(read(grid.definition(), true), before);
+    }
+
+    #[test]
+    fn a_solid_that_touches_itself_along_an_edge_stays_as_it_is() {
+        // Two posts on one plate, with an edge in common.
+        let room = |[x, y, z]: [usize; 3]| usize::from(z == 0 || x == y);
+        same(Grid::new([2, 2, 2], room).definition());
+    }
+
+    #[test]
+    fn a_face_drawn_twice_is_left_out_whichever_way_it_runs() {
+        for turned in [false, true] {
+            let mut grid = Grid::new([1, 1, 1], |_| 1);
+            let mut copy = grid.faces[0].clone();
+            if turned {
+                copy[0].reverse();
+            }
+            grid.faces.push(copy);
+            let found = Cells {
+                doubled_faces: 1,
+                ..Cells::default()
+            };
+            check(&grid, &[1.0], 0, found);
+        }
+    }
+
+    #[test]
+    fn a_wall_drawn_twice_is_one_wall() {
+        for turned in [false, true] {
+            let mut grid = Grid::new([2, 1, 1], |[x, ..]| x + 1).with(0, [1, 0, 0]);
+            if turned {
+                grid.faces.last_mut().unwrap()[0].reverse();
+            }
+            let found = Cells {
+                doubled_faces: 1,
+                ..walls(1)
+            };
+            check(&grid, &[1.0, 1.0], 0, found);
+        }
+    }
+
+    #[test]
+    fn an_l_shaped_room_is_divided_at_its_inner_corner() {
+        let grid = Grid::new([2, 2, 1], |at| match at {
+            [_, 0, _] => 1,
+            [0, ..] => 2,
+            _ => 0,
+        });
+        check(&grid, &[2.0, 1.0], 0, walls(1));
+    }
+
+    #[test]
+    fn a_gap_keeps_the_body_open() {
+        let whole = Grid::new([2, 1, 1], |[x, ..]| x + 1);
+        for index in 0..whole.faces.len() {
+            // Without the wall between them, it is a box.
+            if whole.faces[index] == whole.square(0, [1, 0, 0]) {
+                continue;
+            }
+            let mut faces = whole.faces.clone();
+            faces.remove(index);
+            same(shape(&whole.points, &faces));
+        }
+    }
+
+    /// Two prisms side by side over triangles with a corner in common, `turn` apart there.
+    fn fan(turn: f64) -> Definition {
+        let flat = [[0.0, 0.0], [1.0, 0.0], [1.0, turn], [0.0, 1.0]];
+        let points = [0.0, 1.0].map(|z| flat.map(|[x, y]| [x, y, z])).concat();
+        let mut faces: Faces = [[0, 2, 1], [0, 3, 2], [4, 5, 6], [4, 6, 7]]
+            .map(|face| vec![face.to_vec()])
+            .to_vec();
+        for (a, b) in [(0, 1), (1, 2), (2, 3), (3, 0), (0, 2)] {
+            faces.push(vec![vec![a, b, b + 4, a + 4]]);
+        }
+        shape(&points, &faces)
+    }
+
+    #[test]
+    fn faces_at_nearly_one_angle_have_no_certain_order() {
+        let doc = read(fan(0.1), true);
+        assert_eq!(bodies(&doc).len(), 2);
+        assert!(bodies(&doc).iter().all(|body| body.closed));
+        assert_eq!(doc.cells, walls(1));
+        same(fan(1e-5));
+    }
+
+    /// The grid with a box in it, from `low` to `high` on every axis, whose faces look inward.
+    fn with_hollow(mut grid: Grid, low: f64, high: f64) -> Grid {
+        let mut hollow = box_faces(grid.points.len());
+        hollow.iter_mut().for_each(|face| face[0].reverse());
+        grid.faces.extend(hollow);
+        grid.points.extend(corners([low; 3], [high; 3]));
+        grid
+    }
+
+    #[test]
+    fn a_cavity_is_in_the_room_around_it() {
+        let grid = with_hollow(Grid::new([2, 1, 1], |[x, ..]| x + 1), 0.25, 0.75);
+        // Without the option, no closed body is around the hollow, so it is a solid.
+        let cavities = |cells| {
+            let doc = read(grid.definition(), cells);
+            let bodies = bodies(&doc).iter();
+            let found: Vec<_> = bodies.map(|b| (b.closed, b.cavities.len())).collect();
+            found
+        };
+        assert_eq!(cavities(false), [(false, 0), (true, 0)]);
+        assert_eq!(cavities(true), [(true, 1), (true, 0)]);
+    }
+
+    #[test]
+    fn rooms_that_look_inward_are_solids_unless_a_solid_is_around_them() {
+        let mut grid = Grid::new([2, 1, 1], |[x, ..]| x + 1);
+        grid.faces.iter_mut().for_each(|face| face[0].reverse());
+        check(&grid, &[1.0, 1.0], 0, walls(1));
+        grid.faces.extend(box_faces(grid.points.len()));
+        grid.points.extend(corners([-1.0; 3], [4.0; 3]));
+        same(grid.definition());
+    }
+
+    #[test]
+    fn a_cavity_with_a_half_wall_is_still_a_cavity() {
+        let mut grid = Grid::new([2, 2, 1], |_| 1);
+        grid.faces.iter_mut().for_each(|face| face[0].reverse());
+        let mut grid = grid.with(0, [1, 0, 0]);
+        grid.faces.extend(box_faces(grid.points.len()));
+        grid.points.extend(corners([-1.0; 3], [4.0; 3]));
+        let doc = read(grid.definition(), true);
+        let found: Vec<_> = bodies(&doc)
+            .iter()
+            .map(|body| (body.closed, body.cavities.len()))
+            .collect();
+        assert_eq!(found, [(false, 0), (true, 1)]);
+        assert_eq!(doc.cells.loose_faces, 1);
+    }
+
+    #[test]
+    fn each_room_is_hidden_on_its_own() {
+        let grid = Grid::new([2, 1, 1], |[x, ..]| x + 1);
+        let mut definition = grid.definition();
+        // Every face of the first room, the wall included.
+        for face in definition.faces.values_mut() {
+            let edges = face.loops[0].iter();
+            let ends = edges.map(|used| &definition.edges[&used.edge_id]);
+            let mut corners = ends.flat_map(|edge| [edge.v1_id, edge.v2_id]);
+            face.hidden = corners.all(|id| definition.vertices[&id].x < 1.5);
+        }
+        let doc = read(definition, true);
+        let hidden: Vec<bool> = bodies(&doc).iter().map(|body| body.hidden).collect();
+        assert_eq!(hidden, [true, false]);
+        // The wall shows with the second room.
+        assert_eq!(doc.shown_hidden_faces, 1);
+    }
+
+    #[test]
+    fn a_scaled_copy_keeps_the_solids_and_the_counts() {
+        let mut doc = read(Grid::new([2, 1, 1], |[x, ..]| x + 1).definition(), true);
+        doc.root = None;
+        let mut transform = [0.0; 16];
+        for (at, value) in [(0, 2.0), (5, 3.0), (10, 4.0), (15, 1.0)] {
+            transform[at] = value;
+        }
+        doc.instances.push(Instance {
+            part: 0,
+            parent: None,
+            name: None,
+            transform,
+            layer: None,
+            hidden: false,
+            color: None,
+        });
+        let rigid = doc.with_rigid_placements(&Limits::default()).unwrap();
+        assert_eq!(rigid.cells, walls(1));
+        let part = &rigid.parts[rigid.instances[0].part];
+        assert_eq!(part.bodies.len(), 2);
+        for body in &part.bodies {
+            assert!(body.closed && (volume(body) - 24.0).abs() < 1e-6);
+        }
+    }
 }

@@ -183,7 +183,8 @@ pub struct Document {
     /// 0.0254 mm. One that can't be split there keeps its body from being closed, too. However many
     /// scaled copies a part has, a face of it counts once.
     pub bent_faces: usize,
-    /// What was done to bodies with walls inside. Nothing unless asked for with [`Options::cells`].
+    /// What was done to bodies with walls inside, counted once per part. Nothing unless asked for
+    /// with [`Options::cells`].
     pub cells: Cells,
     /// What the file holds that is not read, for the caller to tell the user.
     pub left_out: LeftOut,
@@ -295,13 +296,16 @@ impl Default for Limits {
 pub struct Options {
     /// Report the right circular cylinders the file states, in [`Body::cylinders`].
     pub cylinders: bool,
-    /// Divide a body with walls inside into closed bodies, one for each room, which each have a copy
-    /// of the walls between them, and one whose solids touch along edges only into those. The outside does not change, and the volumes add up to what it
-    /// holds. A wall that ends inside a room, with a free edge, divides nothing, and becomes a surface
-    /// body of its own. Of faces that lie exactly on each other, one stays. Where the faces around an edge have no certain order, a solid would touch
-    /// itself along an edge, or the outside has a gap, the body stays as it is, and so does a cavity
-    /// with several rooms.
-    /// [`Document::cells`] counts what was done.
+    /// Divide a body with walls inside into closed bodies, one for each room, which each have a
+    /// copy of the walls between them. The outside does not change, and the volumes add up to what
+    /// it holds. Solids drawn as one that touch along edges only come apart, too.
+    ///
+    /// A wall that ends inside a room, with a free edge, divides nothing, and becomes a surface
+    /// body of its own. Of faces that lie exactly on each other, one stays.
+    ///
+    /// The body stays as it is where the faces around an edge have no certain order, a solid would
+    /// touch itself along an edge, the outside has a gap or a fin, or a face is too thin or bent.
+    /// So does a cavity with several rooms. [`Document::cells`] counts what was done.
     pub cells: bool,
 }
 

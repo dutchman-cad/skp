@@ -602,8 +602,8 @@ fn bodies(
 }
 
 /// The shells with those that split in place of what they were made from, and the holder of each as
-/// [`holders`] has it. What was split stays whole when one of several cells turns out to be a cavity,
-/// as cavities that share a wall are none a CAD kernel takes.
+/// [`holders`] has it. What was split stays whole when one of several cells turns out to be a
+/// cavity, as a CAD kernel takes no cavities that share a wall.
 fn settle(
     shells: Vec<Shell>,
     mut splits: Vec<Option<Split>>,

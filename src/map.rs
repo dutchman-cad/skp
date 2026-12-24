@@ -695,7 +695,8 @@ fn body(
         .map(|hollow| shown(hollow, tags, budget))
         .collect::<Result<_, _>>()?;
     // Found on the final faces, while they still know their edges.
-    let cylinders = budget.cylinder_work.as_mut().map_or_else(Vec::new, |work| {
+    let work = budget.cylinder_work.as_mut();
+    let (cylinders, cones) = work.map_or_else(Default::default, |work| {
         cylinders::find(definition, &faces, &hollows, closed, work)
     });
     // In the order of `Body::all_faces`.
@@ -727,6 +728,7 @@ fn body(
             })
             .collect(),
         cylinders,
+        cones,
         closed,
         open,
     })

@@ -51,6 +51,7 @@ mod slabs;
 mod small;
 mod strips;
 mod tags;
+mod turned;
 mod wires;
 
 use std::fmt;
@@ -69,6 +70,7 @@ pub use open::{Open, OpenReason};
 pub use scenes::{Projection, Scene, View};
 pub use sew::Sewn;
 pub use slabs::{Outline, OutlineArc, Slab, Slabs};
+pub use turned::Turned;
 pub use wires::{Wire, WireArc};
 
 /// A point or vector in millimeters.
@@ -112,7 +114,7 @@ pub struct Body {
     /// Where a face without a plane, or an edge that is too short, keeps such a body from being
     /// closed, each hollow is a body of its own instead.
     pub cavities: Vec<Cavity>,
-    /// The round surfaces among the faces, which stay as they are. Empty unless asked for with
+    /// The true cylinders among the faces, which stay as they are. Empty unless asked for with
     /// [`Options::cylinders`].
     pub cylinders: Vec<Cylinder>,
     /// The cones among the faces, such as countersinks and tapered pins, in the same way. Looked
@@ -123,6 +125,10 @@ pub struct Body {
     /// it is. The faces stay as they are. `None` unless asked for with [`Options::slabs`], and for
     /// a body that is open, has cavities, or has a face that is slanted to every such direction.
     pub slabs: Option<Slabs>,
+    /// The parts of balls and rings among the faces, which stay as they are too. Those of one
+    /// [`Turned::set`] are used together or not at all. Empty unless asked for with
+    /// [`Options::cylinders`].
+    pub turned: Vec<Turned>,
     /// True when the faces close into a watertight shell and each has a plane. An open body stays
     /// a surface body; holes are never patched to force a solid. The outer loops of a closed body
     /// run counterclockwise seen from outside.
@@ -411,8 +417,8 @@ impl Default for Limits {
 /// What to do beyond reading the flat faces as they are. Nothing by default.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Options {
-    /// Report the right circular cylinders the file states, in [`Body::cylinders`], and the right
-    /// circular cones, in [`Body::cones`].
+    /// Report the round surfaces the file states: right circular cylinders in [`Body::cylinders`],
+    /// right circular cones in [`Body::cones`], and parts of spheres and tori in [`Body::turned`].
     pub cylinders: bool,
     /// Report the edges that no face uses, in [`Part::wires`]. A file that holds only such edges is
     /// then read, and not refused.

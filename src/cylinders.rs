@@ -18,7 +18,7 @@ pub(crate) const NEAR: f64 = 1e-6;
 pub(crate) const ANGLE: f64 = 1e-6;
 
 /// How near the end of a sweep a crossing counts as at the end, in radians.
-const AT_END: f64 = 1e-5;
+pub(crate) const AT_END: f64 = 1e-5;
 
 /// The most one facet may turn, so that a hexagon stays a hexagon: 12 sides to a full turn.
 pub(crate) const MOST_TURN: f64 = PI / 6.0;
@@ -27,7 +27,7 @@ pub(crate) const MOST_TURN: f64 = PI / 6.0;
 pub(crate) const LEAST_TURN: f64 = 1e-3;
 
 /// How far a face at the end of a cylinder may be from the plane of its arc, in millimeters.
-const OFF_END: f64 = 1e-4;
+pub(crate) const OFF_END: f64 = 1e-4;
 
 /// Bounds the checks around the cylinders and cones of a whole file. Past it, the rest stay faceted.
 const MOST_WORK: usize = 200_000_000;
@@ -50,7 +50,9 @@ const MOST_WORK: usize = 200_000_000;
 ///
 /// Each cylinder can be used or left on its own, whatever is done with the others and the cones.
 /// That is why a tube with a wall thinner than the gap between its outer facets and the true surface
-/// has none: its true inner surface would cut through the outer facets if it were used alone.
+/// has none: its true inner surface would cut through the outer facets if it were used alone. It is
+/// also why a cylinder that shares a rim with part of a ball or a ring is not in
+/// [`Body::cylinders`](crate::Body::cylinders), but in [`Turned::beside`](crate::Turned::beside).
 ///
 /// The corners lie on the circle, so the facets lie inside it: by at most 3.4% of the radius
 /// between two corners, and 0.86% at SketchUp's usual 24 sides to a circle. See
@@ -113,6 +115,13 @@ impl Cylinder {
         chords(rim, self.faces.len())
     }
 
+    /// How far a facet is from the true surface at most.
+    pub(crate) fn gap(&self) -> f64 {
+        let turns = self.chords();
+        let turns = turns.map(|(a, b)| turn(self.radial(a), self.radial(b), self.axis).abs());
+        self.radius * (1.0 - (turns.fold(0.0, f64::max) / 2.0).cos())
+    }
+
     /// Where a point on the first rim is from the axis.
     fn radial(&self, point: Point) -> Point {
         let [center, _] = self.centers;
@@ -163,7 +172,7 @@ impl Cylinder {
 
     /// Whether the two surfaces may cross, or one may cross the other's facets. Exact for parallel
     /// axes. Any others must be surely apart or nested.
-    fn clashes(&self, other: &Cylinder) -> bool {
+    pub(crate) fn clashes(&self, other: &Cylinder) -> bool {
         if length(cross(self.axis, other.axis)) > ANGLE {
             return !(self.apart(other) || self.holds(other) || other.holds(self));
         }
@@ -279,7 +288,7 @@ impl Cylinder {
     }
 
     /// The low and high corners of a box around the whole circles of both ends.
-    fn bounds(&self) -> (Point, Point) {
+    pub(crate) fn bounds(&self) -> (Point, Point) {
         let [one, two] = self.centers;
         let reach = self
             .axis
@@ -619,6 +628,7 @@ pub(crate) fn arc_of(definition: &Definition, side: Side) -> Option<EntityId> {
 }
 
 /// What an arc states, in millimeters.
+#[derive(Clone, Copy)]
 pub(crate) struct Circle {
     pub(crate) center: Point,
     pub(crate) normal: Point,
@@ -658,16 +668,19 @@ pub(crate) fn covers(arc: &ArcCurve, angle: f64, full: bool) -> bool {
     angle > ANGLE && (stated - angle).abs() <= ANGLE
 }
 
-/// One facet along a cylinder or cone: its position in the group, and the generators it is entered
-/// and left through.
-type Step = (usize, EntityId, EntityId);
+/// One facet along a strip: its position in the group, and the generators it is entered and
+/// left through.
+pub(crate) type Step = (usize, EntityId, EntityId);
 
-/// The facets in order, and whether they go all the way around. Nothing when they are not one
-/// strip.
-fn walk(facets: &[Facet], uses: &Uses) -> Option<(Vec<Step>, bool)> {
+/// The facets, each given by its generators, in order, and whether they go all the way around.
+/// Nothing when they are not one strip.
+pub(crate) fn walk(
+    facets: &[[EntityId; 2]],
+    uses: &HashMap<EntityId, Vec<usize>>,
+) -> Option<(Vec<Step>, bool)> {
     let mut on: HashMap<EntityId, Vec<usize>> = HashMap::new();
-    for (index, facet) in facets.iter().enumerate() {
-        for generator in facet.generators {
+    for (index, generators) in facets.iter().enumerate() {
+        for &generator in generators {
             // A third face on this line, such as a wall inside.
             if uses.get(&generator)?.len() > 2 {
                 return None;
@@ -675,17 +688,17 @@ fn walk(facets: &[Facet], uses: &Uses) -> Option<(Vec<Step>, bool)> {
             on.entry(generator).or_default().push(index);
         }
     }
-    let end = facets.iter().enumerate().find_map(|(index, facet)| {
-        let mut ends = facet.generators.into_iter();
+    let end = facets.iter().enumerate().find_map(|(index, generators)| {
+        let mut ends = generators.iter().copied();
         let end = ends.find(|g| on.get(g).is_some_and(|facets| facets.len() == 1));
         end.map(|end| (index, end))
     });
-    let [any, _] = facets.first()?.generators;
+    let &[any, _] = facets.first()?;
     let (mut at, mut entry) = end.unwrap_or((0, any));
     let start = at;
     let mut order = Vec::with_capacity(facets.len());
     while order.len() < facets.len() {
-        let [g, h] = facets.get(at)?.generators;
+        let &[g, h] = facets.get(at)?;
         let exit = if g == entry { h } else { g };
         order.push((at, entry, exit));
         match on.get(&exit)?.iter().find(|&&next| next != at) {
@@ -694,6 +707,31 @@ fn walk(facets: &[Facet], uses: &Uses) -> Option<(Vec<Step>, bool)> {
         }
     }
     (order.len() == facets.len()).then_some((order, end.is_none()))
+}
+
+/// Whether the side `edge` of the faces `own` has one other face at most, or exactly one in a closed
+/// body, and no corner of that one is `off`. `checked` has the faces that were looked at.
+pub(crate) fn fits_beside(
+    (all, uses): (&[&Bounded], &HashMap<EntityId, Vec<usize>>),
+    (own, edge): ([usize; 2], EntityId),
+    closed: bool,
+    off: impl Fn(Point) -> bool,
+    checked: &mut HashSet<usize>,
+    work: &mut usize,
+) -> bool {
+    let Some(users) = uses.get(&edge) else {
+        return false;
+    };
+    if users.len() > 2 || (closed && users.len() != 2) {
+        return false;
+    }
+    let mut others = users.iter().filter(|user| !own.contains(user));
+    others.all(|&other| {
+        !checked.insert(other)
+            || all.get(other).is_some_and(|face| {
+                spend(work, face.edges.len()) && !face.loops().flatten().any(|&point| off(point))
+            })
+    })
 }
 
 /// One end of what may be a cylinder or a cone.
@@ -787,6 +825,38 @@ impl Round {
     }
 }
 
+/// The cylinder these facets between two arcs make, when every one of them and every face at its
+/// ends agree. An end that is `joined` to another round surface may have any faces.
+pub(crate) fn cylinder(
+    definition: &Definition,
+    (first, second): (EntityId, EntityId),
+    facets: &[Facet],
+    all: &[&Bounded],
+    uses: &Uses,
+    (closed, mut joined): (bool, [bool; 2]),
+    work: &mut usize,
+) -> Option<Cylinder> {
+    let ends = [End::arc(definition, first)?, End::arc(definition, second)?];
+    let round = round(definition, ends, facets, all, uses, closed)?;
+    let [low, _] = round.arcs;
+    if low != Some(first) {
+        joined.reverse();
+    }
+    let mut checked = [HashSet::new(), HashSet::new()];
+    let flat = round.chords.iter().all(|chord| {
+        let end = chord.end;
+        let (Some(&center), Some(&joined)) = (round.centers.get(end), joined.get(end)) else {
+            return false;
+        };
+        let off = |point| !joined && dot(minus(point, center), round.axis).abs() > OFF_END;
+        let side = (chord.own, chord.edge);
+        checked
+            .get_mut(end)
+            .is_some_and(|checked| fits_beside((all, uses), side, closed, off, checked, work))
+    });
+    (round.straight && flat).then(|| round.cylinder([false; 2]))
+}
+
 /// The cylinder or cone these facets make, when every one of them agrees.
 fn round(
     definition: &Definition,
@@ -823,7 +893,8 @@ fn round(
         return None;
     }
 
-    let (order, full) = walk(facets, uses)?;
+    let generators: Vec<_> = facets.iter().map(|facet| facet.generators).collect();
+    let (order, full) = walk(&generators, uses)?;
     let corner = |side: Side, generator: EntityId| -> Option<Point> {
         let edge = definition.edges.get(&generator)?;
         let mut ends = [side.from, side.to].into_iter();

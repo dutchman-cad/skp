@@ -24,6 +24,7 @@ use crate::scenes::{self, Hidden};
 use crate::sew;
 use crate::slabs;
 use crate::tags::{Budget, Tags};
+use crate::turned;
 use crate::wires;
 use crate::{
     Body, Cavity, Document, Error, Face, Instance, Limits, Open, OpenReason, Options, Part, Point,
@@ -69,6 +70,7 @@ pub(crate) fn document(
     let look = Look::new(model, &tags);
     let mut budget = Budget::new(limits);
     budget.cylinder_work = options.cylinders.then_some(0);
+    budget.turned_work = options.cylinders.then_some(0);
     budget.cell_work = options.cells.then_some(0);
     budget.slab_work = options.slabs.then(slabs::Work::new);
     budget.wires = options.wires;
@@ -869,6 +871,16 @@ fn body(
     let (cylinders, cones) = work.map_or_else(Default::default, |work| {
         cylinders::find(definition, &faces, &hollows, closed, work)
     });
+    let turned = budget.turned_work.as_mut().map_or_else(Vec::new, |work| {
+        turned::find(
+            definition,
+            &faces,
+            &hollows,
+            closed,
+            (&cylinders, &cones),
+            work,
+        )
+    });
     let plain = closed && hollows.is_empty();
     let slabs = budget.slab_work.as_mut().filter(|_| plain);
     let slabs = slabs.and_then(|work| slabs::find(definition, &faces, work));
@@ -903,6 +915,7 @@ fn body(
         cylinders,
         cones,
         slabs,
+        turned,
         closed,
         open,
     })

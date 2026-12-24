@@ -169,6 +169,75 @@ fn check_parts(model: &Model, document: &Document) -> Result<(), String> {
     Ok(())
 }
 
+/// Every placement: its part, what it is nested in, its name, and its place there.
+fn check_placements(model: &Model, document: &Document) -> Result<(), String> {
+    let wanted = model.placed();
+    same("placements", document.instances.len(), wanted.len())?;
+    let loose = usize::from(!model.root.shells.is_empty());
+    let mut order: Vec<usize> = Vec::new();
+    for (index, (instance, (parent, place))) in document.instances.iter().zip(wanted).enumerate() {
+        let known = order.iter().position(|&part| part == place.part);
+        let part = known.unwrap_or_else(|| {
+            order.push(place.part);
+            order.len() - 1
+        });
+        let name = |what: &str| format!("{what} of placement {index}");
+        same(&name("part"), instance.part, loose + part)?;
+        same(&name("parent"), instance.parent, parent)?;
+        same(&name("name"), &instance.name, &place.name)?;
+        let m = &instance.transform;
+        for row in 0..3 {
+            for axis in 0..3 {
+                let (got, wanted) = (m[row + 4 * axis], place.linear[row][axis]);
+                ensure((got - wanted).abs() <= 1e-12, || {
+                    format!("{}: {m:?}, expected {:?}", name("axes"), place.linear)
+                })?;
+            }
+            ensure((m[row + 12] - place.to[row]).abs() <= 1e-9, || {
+                format!("{}: {m:?}, expected {:?}", name("origin"), place.to)
+            })?;
+        }
+    }
+    // A group is there only for its placement, so one placed nowhere is something else.
+    let all = model.parts.iter().chain([&model.root]);
+    let groups: Vec<usize> = all
+        .flat_map(|definition| &definition.places)
+        .filter(|place| place.group)
+        .map(|place| place.part)
+        .collect();
+    let unplaced = (0..model.parts.len())
+        .filter(|part| !order.contains(part) && !groups.contains(part))
+        .count();
+    let got = document.left_out.unplaced_components;
+    same("components placed nowhere", got, unplaced)
+}
+
+/// The document with rigid placements has the same bodies in the same places, and each placement
+/// is a turn, mirrored or not, and a move.
+fn check_rigid(document: &Document, placed: &Measured) -> Result<Document, String> {
+    let rigid = document
+        .with_rigid_placements(&Limits::default())
+        .map_err(|why| format!("no rigid placements: {why}"))?;
+    let check = || {
+        check_nothing_wrong(&rigid)?;
+        let instances = document.instances.len();
+        same("placements", rigid.instances.len(), instances)?;
+        for (index, instance) in rigid.instances.iter().enumerate() {
+            let m = &instance.transform;
+            for (a, b) in [(0, 0), (1, 1), (2, 2), (0, 1), (0, 2), (1, 2)] {
+                let along: f64 = (0..3).map(|row| m[4 * a + row] * m[4 * b + row]).sum();
+                let wanted = if a == b { 1.0 } else { 0.0 };
+                ensure((along - wanted).abs() <= 1e-9, || {
+                    format!("placement {index} is not rigid: {m:?}")
+                })?;
+            }
+        }
+        Measured::of_document(&rigid).check(placed)
+    };
+    check().map_err(|why| format!("with rigid placements: {why}"))?;
+    Ok(rigid)
+}
+
 // ── the placed model ────────────────────────────────────────────────────
 
 /// What there is of a model as placed.
@@ -289,6 +358,24 @@ fn shapes_read_as_they_were_made() {
         in_both(model, |document| {
             check_parts(model, document)?;
             Measured::of_document(document).check(&placed)
+        })
+    });
+}
+
+/// Parts in parts, shared, turned, mirrored, and scaled evenly and unevenly.
+#[test]
+fn trees_of_components_read_as_they_were_made() {
+    let wanted = Wanted {
+        trees: true,
+        ..Wanted::default()
+    };
+    each_model(wanted, |model| {
+        let placed = Measured::of_model(model);
+        in_both(model, |document| {
+            check_parts(model, document)?;
+            check_placements(model, document)?;
+            Measured::of_document(document).check(&placed)?;
+            check_rigid(document, &placed).map(|_| ())
         })
     });
 }

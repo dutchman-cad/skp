@@ -197,6 +197,15 @@ the arc; all arcs of a level can be used together, and not each alone. Bodies th
 cavities, or have a face slanted to every such direction have no slabs, and neither has a scaled copy
 whose outlines are no longer across the direction.
 
+## Guides
+
+- [From a file to triangles and solids](docs/using.md), with a runnable example
+- [What is read, counted, or not seen](docs/what-is-read.md), before SketchUp 2021 and since
+- [Why a body is open](docs/why-open.md), and how to repair it
+- [Limits](docs/limits.md), and how to choose them for a server
+- [Tolerances](docs/tolerances.md), with the reason for each and the shapes it affects
+- [Checking the reader](docs/checking.md): the test files, and how to compare two versions
+
 The plan is in the [spec issue](https://github.com/dutchman-cad/skp/issues/1). Help is welcome.
 
 ## When a file reads wrongly

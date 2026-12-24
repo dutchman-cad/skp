@@ -750,7 +750,6 @@ fn middle(faces: &[Bounded], users: &[(usize, bool)], edge: EntityId) -> Point {
     })
 }
 
-/// The first corner of a piece.
 /// Whether the faces of an open body bound a space, but for some gaps, with their fronts looking
 /// out of it. Only asked for faces that need it: those with nothing but their back painted.
 ///
@@ -786,20 +785,23 @@ fn fronts_look_out(faces: &[Bounded]) -> bool {
     let half = minus(high, low).map(|size| size / 2.0);
     let middle = minus(high, half);
     // Three times the volume from the middle, and how much of all area is left on one side.
-    let mut volume = 0.0;
+    let (mut volume, mut size) = (0.0, 0.0);
     let mut left = [0.0; 3];
     for face in faces {
         let Some(&at) = face.face.outer.first() else {
             continue;
         };
         for area in face.loops().map(|points| area_vector(points)) {
-            volume += dot(minus(at, middle), area);
+            let from_middle = minus(at, middle);
+            volume += dot(from_middle, area);
+            size += length(from_middle) * length(area);
             for (left, area) in left.iter_mut().zip(area) {
                 *left += area;
             }
         }
     }
-    volume > CLEARLY * dot(half, left.map(f64::abs))
+    // Two faces on each other bound nothing, and rounding must not make that a volume.
+    volume > size * FLAT && volume > CLEARLY * dot(half, left.map(f64::abs))
 }
 
 /// One in so many edges may have neighbors that look to different sides.
@@ -809,6 +811,7 @@ const MOST_TURNED: usize = 100;
 /// at 1, and have no clear outside.
 const CLEARLY: f64 = 1.1;
 
+/// The first corner of a piece.
 fn corner(piece: &[Bounded]) -> Point {
     let first = piece.first().and_then(|bounded| bounded.face.outer.first());
     first.copied().unwrap_or_default()

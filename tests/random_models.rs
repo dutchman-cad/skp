@@ -13,7 +13,8 @@ mod written;
 
 use dutchman_skp::{read, Document, Limits};
 use placed::{Bounds, Matrix};
-use random::{apply, Definition, Model, Point, Shell, Wanted, IDENTITY};
+use random::{apply, Definition, Model, Paint, Point, Shell, Wanted, IDENTITY};
+use std::collections::BTreeMap;
 use std::fmt::Debug;
 
 /// How many models each test makes.
@@ -218,7 +219,7 @@ fn check_rigid(document: &Document, placed: &Measured) -> Result<Document, Strin
     let rigid = document
         .with_rigid_placements(&Limits::default())
         .map_err(|why| format!("no rigid placements: {why}"))?;
-    let check = || {
+    let check = || -> Result<(), String> {
         check_nothing_wrong(&rigid)?;
         let instances = document.instances.len();
         same("placements", rigid.instances.len(), instances)?;
@@ -236,6 +237,136 @@ fn check_rigid(document: &Document, placed: &Measured) -> Result<Document, Strin
     };
     check().map_err(|why| format!("with rigid placements: {why}"))?;
     Ok(rigid)
+}
+
+// ── what shows ──────────────────────────────────────────────────────────
+
+/// The tag that all faces of a shell have, whether all are hidden, and the faces of each color.
+type Look = (Option<String>, bool, BTreeMap<Option<Paint>, usize>);
+
+fn colors(faces: impl IntoIterator<Item = Option<Paint>>) -> BTreeMap<Option<Paint>, usize> {
+    let mut out = BTreeMap::new();
+    for color in faces {
+        *out.entry(color).or_default() += 1;
+    }
+    out
+}
+
+/// What the reader has to say of a shell.
+fn wanted_look(model: &Model, shell: &Shell) -> Look {
+    let tag = shell.faces[0].look.tag;
+    let shared = shell.faces.iter().all(|face| face.look.tag == tag);
+    let hidden = shell.faces.iter().all(|face| model.is_hidden(face));
+    let faces = model.joined(shell).into_iter().map(|face| {
+        if shell.closed {
+            model.paint(face.look.outside)
+        } else {
+            // Both sides of an open shell show, and the front counts first.
+            model.paint(face.front().or(face.back()))
+        }
+    });
+    let tag = model.tag_name(tag.filter(|_| shared));
+    (tag, hidden, colors(faces))
+}
+
+/// The tags, what is hidden, and the colors of every shell and placement, and the counts of what a
+/// document can't say.
+fn check_looks(model: &Model, document: &Document) -> Result<(), String> {
+    let (mut shown_hidden, mut untagged) = (0, 0);
+    for (part, definition) in document.parts.iter().zip(parts(model)) {
+        let shells = definition.shells_in_order();
+        let shells = || shells.iter().map(|&index| (index, &definition.shells[index]));
+        let bodies = shells().filter(|(_, shell)| shell.holder.is_none());
+        for (body, (index, shell)) in part.bodies.iter().zip(bodies) {
+            let name = |what: &str| format!("{what} {index} of part {}", part.name);
+            let faces = colors(body.faces.iter().map(|face| face.color));
+            let got = (body.layer.clone(), body.hidden, faces);
+            same(&name("look of shell"), got, wanted_look(model, shell))?;
+            let hollows = shells().filter(|(_, shell)| shell.holder == Some(index));
+            for (cavity, (_, hollow)) in body.cavities.iter().zip(hollows) {
+                let faces = colors(cavity.faces.iter().map(|face| face.color));
+                let got = (cavity.layer.clone(), cavity.hidden, faces);
+                same(&name("look in shell"), got, wanted_look(model, hollow))?;
+            }
+        }
+        for shell in &definition.shells {
+            let (tag, hidden, _) = wanted_look(model, shell);
+            let faces = || shell.faces.iter();
+            if !hidden {
+                shown_hidden += faces().filter(|face| model.is_hidden(face)).count();
+            }
+            if tag.is_none() {
+                untagged += faces().filter(|face| face.look.tag.is_some()).count();
+            }
+        }
+    }
+    let got = (document.shown_hidden_faces, document.untagged_faces);
+    let wanted = (shown_hidden, untagged);
+    same("hidden faces that show, and tagged ones", got, wanted)?;
+    for (index, (instance, (_, place))) in document.instances.iter().zip(model.placed()).enumerate()
+    {
+        let got = (instance.layer.clone(), instance.hidden, instance.color);
+        let wanted = (
+            model.tag_name(place.tag),
+            place.hidden || model.hides(place.tag),
+            model.paint(place.paint),
+        );
+        same(&format!("look of placement {index}"), got, wanted)?;
+    }
+    Ok(())
+}
+
+/// How many faces show in each color once everything is placed, and how many are out of sight. An
+/// unpainted face has the color of the nearest painted placement around it.
+type Seen = BTreeMap<(Option<Paint>, bool), usize>;
+
+fn seen_in_document(document: &Document) -> Seen {
+    let mut out = Seen::new();
+    let mut add = |part: usize, (paint, hidden): (Option<Paint>, bool)| {
+        for body in &document.parts[part].bodies {
+            let outside = body.faces.iter().map(|face| (face, body.hidden));
+            let hollows = body.cavities.iter();
+            let inside = hollows.flat_map(|c| c.faces.iter().map(|face| (face, c.hidden)));
+            for (face, own) in outside.chain(inside) {
+                let look = (face.color.or(paint), hidden || own);
+                *out.entry(look).or_default() += 1;
+            }
+        }
+    };
+    if let Some(root) = document.root {
+        add(root, (None, false));
+    }
+    let mut looks: Vec<(Option<Paint>, bool)> = Vec::new();
+    for instance in &document.instances {
+        let (paint, hidden) = instance.parent.map_or((None, false), |parent| looks[parent]);
+        let look = (instance.color.or(paint), hidden || instance.hidden);
+        add(instance.part, look);
+        looks.push(look);
+    }
+    out
+}
+
+fn seen_in_model(model: &Model) -> Seen {
+    let mut out = Seen::new();
+    let mut add = |definition: &Definition, (paint, hidden): (Option<Paint>, bool)| {
+        for shell in &definition.shells {
+            let (_, own, colors) = wanted_look(model, shell);
+            for (color, count) in colors {
+                let look = (color.or(paint), hidden || own);
+                *out.entry(look).or_default() += count;
+            }
+        }
+    };
+    add(&model.root, (None, false));
+    let mut looks: Vec<(Option<Paint>, bool)> = Vec::new();
+    for (parent, place) in model.placed() {
+        let (paint, hidden) = parent.map_or((None, false), |parent| looks[parent]);
+        let own = place.hidden || model.hides(place.tag);
+        let look = (model.paint(place.paint).or(paint), hidden || own);
+        add(&model.parts[place.part], look);
+        looks.push(look);
+    }
+    out
 }
 
 // ── the placed model ────────────────────────────────────────────────────
@@ -376,6 +507,30 @@ fn trees_of_components_read_as_they_were_made() {
             check_placements(model, document)?;
             Measured::of_document(document).check(&placed)?;
             check_rigid(document, &placed).map(|_| ())
+        })
+    });
+}
+
+/// Tags in folders, hidden faces, placements, tags, and folders, and colors on faces and
+/// placements, with what each face shows in the end.
+#[test]
+fn tags_colors_and_hidden_things_read_as_they_were_made() {
+    let wanted = Wanted {
+        trees: true,
+        looks: true,
+        cuts: true,
+    };
+    each_model(wanted, |model| {
+        let placed = Measured::of_model(model);
+        let seen = seen_in_model(model);
+        in_both(model, |document| {
+            check_parts(model, document)?;
+            check_placements(model, document)?;
+            check_looks(model, document)?;
+            same("faces as placed", seen_in_document(document), seen.clone())?;
+            let rigid = check_rigid(document, &placed)?;
+            let what = "faces with rigid placements";
+            same(what, seen_in_document(&rigid), seen.clone())
         })
     });
 }

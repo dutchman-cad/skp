@@ -5,8 +5,7 @@ use dutchman_skp::{Body, Cavity, Document, Face, Instance, Limits, Part};
 fn face(outer: [[f64; 3]; 3]) -> Face {
     Face {
         outer: outer.to_vec(),
-        holes: Vec::new(),
-        color: None,
+        ..Face::default()
     }
 }
 
@@ -36,10 +35,8 @@ fn a_cavity_keeps_its_own_tag_after_another_is_removed() {
     ];
     let document = Document {
         parts: vec![Part {
-            name: String::new(),
-            guid: None,
             bodies: vec![body],
-            wires: Vec::new(),
+            ..Part::default()
         }],
         instances: vec![Instance {
             part: 0,
@@ -49,6 +46,8 @@ fn a_cavity_keeps_its_own_tag_after_another_is_removed() {
             layer: None,
             hidden: false,
             color: None,
+            material: None,
+            attributes: Vec::new(),
         }],
         ..Document::default()
     };

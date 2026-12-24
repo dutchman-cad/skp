@@ -744,6 +744,7 @@ pub(crate) fn split_face(
                 .collect::<Option<_>>()?,
             holes: Vec::new(),
             color: face.color,
+            material: face.material,
         })
     });
     triangles.collect()
@@ -1084,8 +1085,7 @@ mod tests {
             outer[lifted][2] = by;
             Face {
                 outer,
-                holes: Vec::new(),
-                color: None,
+                ..Face::default()
             }
         };
         let (bent, sound) = (square(2, 0.01, 0.0), square(2, 0.0, 10.0));
@@ -1172,7 +1172,7 @@ mod tests {
                 } else {
                     Vec::new()
                 },
-                color: None,
+                ..Face::default()
             };
             let kind = |flaw: Option<(OpenReason, Point)>| match flaw {
                 None => 0,

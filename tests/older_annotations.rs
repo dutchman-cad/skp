@@ -2,7 +2,7 @@
 //! doesn't write but SketchUp does. The bytes of the writer are changed here into those shapes, as
 //! OpenSKP's own tests do. Also a model that ends early.
 
-use dutchman_skp::{read, Document, Error, LeftOut, Limits, OlderFaces};
+use dutchman_skp::{read, Document, Error, GuideShape, LeftOut, Limits, OlderFaces};
 use openskp::create::{create, FaceOptions, GuideOptions};
 
 fn find(bytes: &[u8], part: &[u8]) -> usize {
@@ -65,11 +65,14 @@ fn what_follows_a_guide_line_is_read_when_it_was_written_before() {
         bytes[count_at..count_at + 4].copy_from_slice(&(count + 1).to_le_bytes());
         let document = document(&bytes);
         assert_eq!(loose_faces(&document), 2);
-        let expected = LeftOut {
-            guides: 1,
-            ..LeftOut::default()
+        assert_eq!(document.left_out, LeftOut::default());
+        let guides = &document.parts[document.root.unwrap()].guides;
+        let line = GuideShape::Line {
+            through: [0.0; 3],
+            direction: [1.0, 0.0, 0.0],
+            ends: [Some([0.0; 3]), Some([12.0 * 25.4, 0.0, 0.0])],
         };
-        assert_eq!(document.left_out, expected);
+        assert!(guides.len() == 1 && guides[0].shape == line, "{guides:?}");
     }
 }
 
@@ -109,11 +112,13 @@ fn a_face_written_inside_the_text_label_on_it_is_read() {
 
     let document = document(&bytes);
     assert_eq!(loose_faces(&document), 1);
-    let expected = LeftOut {
-        texts: 1,
-        ..LeftOut::default()
-    };
-    assert_eq!(document.left_out, expected);
+    assert_eq!(document.left_out, LeftOut::default());
+    // The middle of the face, which is ten inches wide.
+    let note = &document.parts[document.root.unwrap()].notes[0];
+    assert_eq!(note.text, "Anchored");
+    let middle = note.at.unwrap();
+    let off = middle.iter().zip([127.0, 127.0, 0.0]);
+    assert!(off.into_iter().all(|(a, b)| (a - b).abs() < 1e-6));
 }
 
 #[test]

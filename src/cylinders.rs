@@ -1553,6 +1553,8 @@ pub(crate) mod tests {
                 layer: None,
                 hidden: false,
                 color: None,
+                material: None,
+                attributes: Vec::new(),
             });
         }
         let rigid = doc.with_rigid_placements(&Limits::default()).unwrap();

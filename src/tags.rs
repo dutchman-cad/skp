@@ -105,6 +105,22 @@ impl Tags {
         tag.and_then(|tag| self.tags.get(tag))
             .is_some_and(|tag| tag.hidden)
     }
+
+    /// The tag to show for a text, dimension, guide, or section plane that has this one, and whether
+    /// it is hidden, by itself or through that tag. One with a tag that the model doesn't have is
+    /// counted.
+    pub(crate) fn drawn(
+        &self,
+        tag: &str,
+        hidden: bool,
+        budget: &mut Budget,
+    ) -> Result<(Option<String>, bool), Error> {
+        let found = self.named(tag);
+        if found.is_none() && !tag.is_empty() {
+            budget.unnamed_drawn_tags += 1;
+        }
+        Ok((budget.keep(self.name(found))?, hidden || self.hidden(found)))
+    }
 }
 
 /// What a file has used up of the limits that count over the whole of it.
@@ -113,6 +129,10 @@ pub(crate) struct Budget {
     /// so one long name in a small file can add up to more than fits in memory.
     used: usize,
     limit: usize,
+    /// Whether attributes are asked for, how many there are so far, and how many there may be.
+    pub(crate) attributes: bool,
+    attributes_used: usize,
+    attribute_limit: usize,
     /// Steps spent to match cavities to bodies.
     pub(crate) cavity_work: usize,
     /// Steps spent to check cylinders and cones, when they are asked for.
@@ -131,7 +151,9 @@ pub(crate) struct Budget {
     pub(crate) cells: Cells,
     /// Faces with a tag that the model doesn't have. Counted, not limited.
     pub(crate) unnamed_tags: usize,
-    /// Placements with such a tag. Counted, not limited.
+    /// The same for texts, dimensions, guides, and section planes.
+    pub(crate) unnamed_drawn_tags: usize,
+    /// The same for placements.
     pub(crate) unnamed_placement_tags: usize,
     /// Faces hidden in a shell that shows, and faces with a tag in a shell without one. Counted, not
     /// limited.
@@ -155,6 +177,9 @@ impl Budget {
         Self {
             used: 0,
             limit: limits.max_name_bytes,
+            attributes: false,
+            attributes_used: 0,
+            attribute_limit: limits.max_attributes,
             cavity_work: 0,
             cylinder_work: None,
             wires: false,
@@ -164,6 +189,7 @@ impl Budget {
             cell_work: None,
             cells: Cells::default(),
             unnamed_tags: 0,
+            unnamed_drawn_tags: 0,
             unnamed_placement_tags: 0,
             shown_hidden_faces: 0,
             untagged_faces: 0,
@@ -184,11 +210,33 @@ impl Budget {
         self.used = self.used.saturating_add(name.len());
         if self.used > self.limit {
             return Err(Error::TooComplex {
-                what: "bytes of component, tag, and scene names",
+                what: "bytes of names and texts",
                 limit: self.limit as u64,
             });
         }
         Ok(Some(name.to_owned()))
+    }
+
+    /// [`Budget::keep`] for a text that the file may leave empty.
+    pub(crate) fn stated(&mut self, text: &str) -> Result<Option<String>, Error> {
+        self.keep(Some(text).filter(|text| !text.is_empty()))
+    }
+
+    /// [`Budget::keep`] for a text that is always there, if only empty.
+    pub(crate) fn text(&mut self, text: &str) -> Result<String, Error> {
+        Ok(self.keep(Some(text))?.unwrap_or_default())
+    }
+
+    /// Counts one more attribute, or set of them, before it is copied.
+    pub(crate) fn attribute(&mut self) -> Result<(), Error> {
+        self.attributes_used = self.attributes_used.saturating_add(1);
+        if self.attributes_used > self.attribute_limit {
+            return Err(Error::TooComplex {
+                what: "attributes",
+                limit: self.attribute_limit as u64,
+            });
+        }
+        Ok(())
     }
 }
 

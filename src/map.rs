@@ -7,12 +7,18 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use openskp::{CoEdge, Definition, EntityId, SkpModel};
 
+use crate::attributes;
 use crate::cells::{self, Split};
 use crate::cylinders;
+use crate::dimensions;
 use crate::flat;
+use crate::guides;
+use crate::header;
 use crate::info;
 use crate::loops;
+use crate::materials;
 use crate::merge::{coplanar, find_joins, points};
+use crate::notes;
 use crate::partly;
 use crate::scenes::{self, Hidden};
 use crate::sew;
@@ -60,16 +66,25 @@ pub(crate) fn document(
         ..Document::default()
     };
     let tags = Tags::new(model);
-    let look = Look { model, tags: &tags };
+    let look = Look::new(model, &tags);
     let mut budget = Budget::new(limits);
     budget.cylinder_work = options.cylinders.then_some(0);
     budget.cell_work = options.cells.then_some(0);
     budget.slab_work = options.slabs.then(slabs::Work::new);
     budget.wires = options.wires;
-    let faces = !model.root().faces.is_empty();
-    if faces || budget.wires {
+    budget.attributes = options.attributes;
+    doc.name = budget.stated(&model.name)?;
+    doc.description = budget.stated(&model.description)?;
+    doc.attributes = attributes::read(
+        &model.attribute_dictionaries,
+        &model.typed_attribute_dictionaries,
+        &mut budget,
+    )?;
+    doc.materials = materials::read(model, &mut budget)?;
+    let held = holds_any(model.root(), look.older);
+    if held || budget.wires {
         let root = part(model.root(), "Model", &look, &mut budget, 1.0)?;
-        if faces || !root.wires.is_empty() {
+        if held || !root.wires.is_empty() {
             doc.root = Some(0);
             doc.parts.push(root);
         }
@@ -84,6 +99,7 @@ pub(crate) fn document(
     doc.unnamed_tags = budget.unnamed_tags;
     doc.unnamed_placement_tags = budget.unnamed_placement_tags;
     doc.unnamed_wires = budget.unnamed_wires;
+    doc.unnamed_drawn_tags = budget.unnamed_drawn_tags;
     (doc.shown_hidden_faces, doc.untagged_faces) =
         (budget.shown_hidden_faces, budget.untagged_faces);
     (doc.thin_faces, doc.bent_faces) = (budget.thin_faces, budget.bent_faces);
@@ -114,6 +130,15 @@ fn unplaced_groups(model: &SkpModel) -> usize {
         .count()
 }
 
+/// Whether a part made of the definition would have anything in it.
+fn holds_any(definition: &Definition, older: bool) -> bool {
+    let (mut texts, mut dimensions) = (definition.texts.iter(), definition.dimensions.iter());
+    !definition.faces.is_empty()
+        || texts.any(|text| notes::place(text).is_some())
+        || dimensions.any(|dimension| dimensions::place(dimension, older).is_some())
+        || guides::returned(definition) > 0
+}
+
 /// One placement still to visit.
 struct Pending<'a> {
     placement: &'a openskp::Instance,
@@ -132,7 +157,7 @@ fn place<'a>(
     hidden: &mut Hidden<'a>,
     doc: &mut Document,
 ) -> Result<(Vec<f64>, Vec<&'a Definition>), Error> {
-    let Look { model, tags } = *look;
+    let Look { model, tags, .. } = *look;
     // Made after the walk, when the scales they are placed at are known.
     let first = doc.parts.len();
     let mut found = Vec::new();
@@ -175,16 +200,23 @@ fn place<'a>(
         if tag.is_none() && !next.placement.layer.is_empty() {
             budget.unnamed_placement_tags += 1;
         }
+        let paint = look.paint(next.placement.material_id);
         let placed = doc.instances.len();
         hidden.placed(next.placement, placed);
         doc.instances.push(Instance {
             part: index,
             parent: next.parent,
-            name: budget.keep(Some(&next.placement.name).filter(|name| !name.is_empty()))?,
+            name: budget.stated(&next.placement.name)?,
             transform: transform(&next.placement.matrix)?,
             layer: budget.keep(tags.name(tag))?,
             hidden: next.placement.hidden || tags.hidden(tag),
-            color: look.paint(next.placement.material_id),
+            color: paint.map(|paint| paint.color),
+            material: paint.map(|paint| paint.material),
+            attributes: attributes::read(
+                &next.placement.attribute_dictionaries,
+                &next.placement.typed_attribute_dictionaries,
+                budget,
+            )?,
         });
         push_children(
             model,
@@ -198,7 +230,12 @@ fn place<'a>(
     }
     let scales = loops::scales(&doc.instances, first + found.len());
     for (&definition, &scale) in found.iter().zip(scales.iter().skip(first)) {
-        let made = part(definition, &definition.name, look, budget, scale)?;
+        let mut made = part(definition, &definition.name, look, budget, scale)?;
+        made.attributes = attributes::read(
+            &definition.parsed_dictionaries,
+            &definition.typed_attribute_dictionaries,
+            budget,
+        )?;
         doc.parts.push(made);
     }
     let short = scales.into_iter().map(loops::short_at).collect();
@@ -291,24 +328,39 @@ fn transform(matrix: &[f64]) -> Result<[f64; 16], Error> {
     }
 }
 
-/// What faces and placements look up in the model by number: their tag and their paint.
+/// What everything in a part looks up in the model: its tag and its paint.
 pub(crate) struct Look<'a> {
     model: &'a SkpModel,
-    tags: &'a Tags,
+    pub(crate) tags: &'a Tags,
+    /// The file is from before SketchUp 2021.
+    pub(crate) older: bool,
 }
 
-impl Look<'_> {
-    /// The color of a material. Its opacity is kept apart from the color in the file, and the
-    /// color's own fourth value means nothing to SketchUp.
-    fn paint(&self, material: Option<EntityId>) -> Option<Paint> {
-        let material = self.model.material_by_id(material?)?;
-        let [red, green, blue, _] = material.color;
-        let opacity = (material.transparency.clamp(0.0, 1.0) * 255.0).round() as u8;
-        Some([red, green, blue, opacity])
+impl<'a> Look<'a> {
+    fn new(model: &'a SkpModel, tags: &'a Tags) -> Self {
+        Look {
+            model,
+            tags,
+            older: header::says_older(&model.version),
+        }
+    }
+
+    pub(crate) fn paint(&self, material: Option<EntityId>) -> Option<Paint> {
+        let index = self.model.material_index(material?)?;
+        let color = materials::color(self.model.materials.get(index)?);
+        Some(Paint {
+            color,
+            material: index,
+        })
     }
 }
 
-pub(crate) type Paint = [u8; 4];
+/// A material, by its place in the model's list, and its color.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Paint {
+    pub(crate) color: [u8; 4],
+    pub(crate) material: usize,
+}
 
 fn part(
     definition: &Definition,
@@ -350,8 +402,15 @@ pub(crate) fn part_of(
     Ok(Part {
         name: name.to_owned(),
         guid: info::guid(&definition.guid),
+        description: budget.stated(&definition.description)?,
         bodies: bodies(definition, faces, (&stuck, limit), look.tags, budget)?,
         wires: wires::find(definition, look.tags, budget)?,
+        notes: notes::read(definition, look, budget)?,
+        dimensions: dimensions::read(definition, look, budget)?,
+        guides: guides::read_guides(definition, look, budget)?,
+        section_planes: guides::read_planes(definition, look, budget)?,
+        // Those of a component are added where it is placed.
+        attributes: Vec::new(),
     })
 }
 
@@ -411,11 +470,10 @@ impl Bounded {
         let hidden = face.hidden || look.tags.hidden(tag);
         let (front, back) = (face.material_id, face.back_material_id);
         let (front, back) = (look.paint(front), look.paint(back));
-        let color = None;
         let face = Face {
             outer,
             holes,
-            color,
+            ..Face::default()
         };
         Ok(Bounded {
             face,
@@ -443,8 +501,10 @@ impl Bounded {
     /// what has none.
     fn painted(self, front_only: bool) -> Face {
         let back = self.back.filter(|_| !front_only);
+        let paint = self.front.or(back).or(self.placed);
         Face {
-            color: self.front.or(back).or(self.placed),
+            color: paint.map(|paint| paint.color),
+            material: paint.map(|paint| paint.material),
             ..self.face
         }
     }
@@ -473,7 +533,7 @@ impl Bounded {
             face: Face {
                 outer: points(&outer),
                 holes: holes.iter().map(|hole| points(hole)).collect(),
-                color: None,
+                ..Face::default()
             },
             edges: std::iter::once(outer).chain(holes).flatten().collect(),
             known: OnceCell::new(),
@@ -1165,6 +1225,12 @@ pub(crate) fn close(
     })
 }
 
+/// A point of the file in millimeters, or `None` for one that is not finite.
+pub(crate) fn millimeters(inches: Point) -> Option<Point> {
+    let point = inches.map(|value| value * MM_PER_INCH);
+    point.iter().all(|value| value.is_finite()).then_some(point)
+}
+
 /// The area of a loop along the normal it winds counterclockwise about.
 pub(crate) fn area_vector(points: &[Point]) -> Point {
     let Some(&base) = points.first() else {
@@ -1301,7 +1367,7 @@ pub(crate) mod tests {
     fn untagged(definition: &Definition) -> Result<Part, Error> {
         let model = &SkpModel::default();
         let tags = &Tags::new(model);
-        let look = Look { model, tags };
+        let look = Look::new(model, tags);
         let budget = &mut Budget::new(&Limits::default());
         part(definition, "", &look, budget, 1.0)
     }
@@ -1353,7 +1419,7 @@ pub(crate) mod tests {
     fn what_a_shell_covers_is_the_same_as_when_every_value_is_worked_out_anew() {
         let model = &SkpModel::default();
         let tags = &Tags::new(model);
-        let look = Look { model, tags };
+        let look = Look::new(model, tags);
         let mut state = 17_u64;
         let mut unit = || {
             state = state
@@ -1629,8 +1695,7 @@ pub(crate) mod tests {
                 faces: vec![Bounded {
                     face: Face {
                         outer: vec![[0.0; 3]; 3],
-                        holes: Vec::new(),
-                        color: None,
+                        ..Face::default()
                     },
                     edges: Vec::new(),
                     tag: None,
@@ -1670,7 +1735,7 @@ pub(crate) mod tests {
         let definition = shape(&points, &faces);
         let model = &SkpModel::default();
         let tags = &Tags::new(model);
-        let look = Look { model, tags };
+        let look = Look::new(model, tags);
         let mut faces: Vec<Bounded> = definition
             .faces
             .values()
@@ -1743,7 +1808,7 @@ pub(crate) mod tests {
         let definition = shape(&points, &faces);
         let model = &SkpModel::default();
         let tags = &Tags::new(model);
-        let look = Look { model, tags };
+        let look = Look::new(model, tags);
         let made = definition.faces.values();
         let made = made
             .enumerate()
@@ -1815,10 +1880,8 @@ pub(crate) mod tests {
                 assert_eq!(one.sound, two.sound, "{case} {most}");
                 // Counting with what is known of joined faces, and without.
                 let part = Part {
-                    name: String::new(),
-                    guid: None,
                     bodies,
-                    wires: Vec::new(),
+                    ..Part::default()
                 };
                 let parts = std::slice::from_ref(&part);
                 let count = |sound: &[(usize, usize)], left: &std::cell::Cell<usize>| {
@@ -1835,11 +1898,40 @@ pub(crate) mod tests {
         );
     }
 
-    const RED: Paint = [255, 0, 0, 255];
-    const BLUE: Paint = [0, 0, 255, 255];
+    #[test]
+    fn a_placement_with_an_unknown_tag_counts_each_time() {
+        let mut model = SkpModel::default();
+        let boxed = shape(&corners([0.0; 3], [1.0; 3]), &box_faces(0));
+        model.definitions.insert(1, Definition { id: 1, ..boxed });
+        let placed = |layer: &str, scale| openskp::Instance {
+            ref_idx: Some(1),
+            layer: layer.into(),
+            matrix: vec![
+                1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, scale,
+            ],
+            ..Default::default()
+        };
+        model.root_mut().instances = vec![placed("99", 1.0), placed("", 1.0), placed("99", 2.0)];
+        let doc = document(&model, &Limits::default()).unwrap();
+        assert!(doc.instances.iter().all(|placed| placed.layer.is_none()));
+        assert_eq!((doc.unnamed_placement_tags, doc.unnamed_drawn_tags), (2, 0));
+        let rigid = doc.with_rigid_placements(&Limits::default()).unwrap();
+        assert_eq!(rigid.unnamed_placement_tags, 2);
+    }
+
+    const RED: Paint = Paint {
+        color: [255, 0, 0, 255],
+        material: 0,
+    };
+    const BLUE: Paint = Paint {
+        color: [0, 0, 255, 255],
+        material: 1,
+    };
 
     fn colored(body: &Body, color: Paint) -> bool {
-        body.faces.iter().all(|face| face.color == Some(color))
+        body.faces
+            .iter()
+            .all(|face| (face.color, face.material) == (Some(color.color), Some(color.material)))
     }
 
     #[test]

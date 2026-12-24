@@ -21,19 +21,24 @@
     )
 )]
 
+mod attributes;
 mod cells;
 mod cones;
 mod cylinders;
+mod dimensions;
 mod face_count;
 mod flat;
 mod folders;
+mod guides;
 mod header;
 mod info;
 mod left_out;
 mod loops;
 mod many_tags;
 mod map;
+mod materials;
 mod merge;
+mod notes;
 mod open;
 mod packed;
 mod partly;
@@ -50,11 +55,16 @@ mod wires;
 
 use std::fmt;
 
+pub use attributes::{AttributeSet, Value};
 pub use cells::Cells;
 pub use cones::Cone;
 pub use cylinders::Cylinder;
+pub use dimensions::{Dimension, DimensionText, Offset};
+pub use guides::{Guide, GuideShape, SectionPlane};
 pub use info::Unit;
 pub use left_out::LeftOut;
+pub use materials::Material;
+pub use notes::{Label, Note};
 pub use open::{Open, OpenReason};
 pub use scenes::{Projection, Scene, View};
 pub use sew::Sewn;
@@ -66,7 +76,7 @@ pub type Point = [f64; 3];
 
 /// A planar face: its outer boundary and any holes, each a closed loop of points in order
 /// (the last point is not repeated). Holes run the other way around from the outer boundary.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Face {
     pub outer: Vec<Point>,
     pub holes: Vec<Vec<Point>>,
@@ -76,6 +86,8 @@ pub struct Face {
     /// look out, as in a box without its lid. An unpainted face takes the [`Instance::color`] it is
     /// placed with.
     pub color: Option<[u8; 4]>,
+    /// The material that color is of, as its place in [`Document::materials`].
+    pub material: Option<usize>,
 }
 
 /// A sealed hollow inside a [`Body`].
@@ -93,7 +105,8 @@ pub struct Cavity {
 /// definition are separate bodies.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Body {
-    /// Neighboring faces in one plane are joined when they look the same.
+    /// Neighboring faces in one plane are joined when they look the same and have the same
+    /// material.
     pub faces: Vec<Face>,
     /// Sealed hollows inside a closed body.
     /// Where a face without a plane, or an edge that is too short, keeps such a body from being
@@ -137,7 +150,7 @@ impl Body {
 /// A component definition (or a group's own geometry). Every instance of it shares this one copy.
 /// It has no bodies when it only holds other components, or only drawn lines. A definition placed
 /// nowhere is left out.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Part {
     pub name: String,
     /// The GUID of the definition, as 32 hex digits. SketchUp gives a definition a new one when it
@@ -145,10 +158,23 @@ pub struct Part {
     /// loose geometry, a definition without one, and a copy that
     /// [`Document::with_rigid_placements`] made with another shape.
     pub guid: Option<String>,
+    /// The description typed for the component in SketchUp, if there is one.
+    pub description: Option<String>,
     pub bodies: Vec<Body>,
     /// The edges that no face uses, joined end to end. Empty unless asked for with
     /// [`Options::wires`].
     pub wires: Vec<Wire>,
+    /// The texts and labels drawn in it.
+    pub notes: Vec<Note>,
+    /// The linear dimensions drawn in it.
+    pub dimensions: Vec<Dimension>,
+    /// The guides drawn in it, points first and then lines.
+    pub guides: Vec<Guide>,
+    pub section_planes: Vec<SectionPlane>,
+    /// The attributes of the component itself, which all its placements share, if
+    /// [`Options::attributes`] asks for them. A copy at another scale keeps their values. The part
+    /// [`Document::root`] has none, as those of the model are in [`Document::attributes`].
+    pub attributes: Vec<AttributeSet>,
 }
 
 /// A placement of a [`Part`]. `parent` is the instance it is nested in (`None` at the model
@@ -168,6 +194,10 @@ pub struct Instance {
     /// The paint on this placement, as RGBA. It colors the unpainted faces of its part and of
     /// everything nested in it, unless a placement nearer to the face is painted too.
     pub color: Option<[u8; 4]>,
+    /// The material that color is of, as its place in [`Document::materials`].
+    pub material: Option<usize>,
+    /// The attributes of this placement alone, if [`Options::attributes`] asks for them.
+    pub attributes: Vec<AttributeSet>,
 }
 
 /// The faces of a file from before SketchUp 2021, those of components placed nowhere included.
@@ -185,16 +215,23 @@ pub struct OlderFaces {
 pub struct Document {
     pub parts: Vec<Part>,
     pub instances: Vec<Instance>,
-    /// The part whose bodies and wires sit at the model root, outside any instance, if there is
-    /// loose geometry there.
+    /// The part with what sits at the model root, outside any instance, if there are faces, wires,
+    /// or anything else there that a part can hold.
     pub root: Option<usize>,
+    /// Every material the file lists, in its order, used or not. Those that SketchUp keeps for the
+    /// colors of tags are not among them.
+    pub materials: Vec<Material>,
     /// Faces with a tag that the file's list of tags doesn't have, counted once per part. Such a
     /// face has no [`Body::layer`], and shows. A file from before SketchUp 2021 can give one tag
     /// several numbers. After 1,000 numbers that are not the first of their tag, or of none, faces
     /// with any other such number count here too.
     pub unnamed_tags: usize,
+    /// Texts, dimensions, guides, and section planes with a tag that the file's list of tags doesn't
+    /// have, counted once per part. Such a one comes without a tag, and shows unless it is hidden
+    /// itself.
+    pub unnamed_drawn_tags: usize,
     /// Placements with a tag that the file's list of tags doesn't have, counted as they are in
-    /// [`Document::instances`]. Such a placement has no [`Instance::layer`], and its tag hides
+    /// [`Document::instances`], but before [`Options::sew`] joins any. Such a placement has no [`Instance::layer`], and its tag hides
     /// nothing.
     pub unnamed_placement_tags: usize,
     /// Wires with a tag that has no known name, counted once per part. Such a wire has no
@@ -264,6 +301,15 @@ pub struct Document {
     /// The view the file was saved with, whichever scene was selected. `None` when the file has
     /// none, or one that is no view, as [`Scene::view`] says.
     pub view: Option<View>,
+    /// The name of the model, as typed in SketchUp's model info, if there is one. It is not the name
+    /// of the file.
+    pub name: Option<String>,
+    /// The description of the model, from the same place.
+    pub description: Option<String>,
+    /// The attributes of the model itself, if [`Options::attributes`] asks for them. In a file from
+    /// before SketchUp 2021 OpenSKP has to search for them, and says nothing when it can't read what
+    /// it finds.
+    pub attributes: Vec<AttributeSet>,
 }
 
 /// Why a file was not read.
@@ -285,8 +331,9 @@ pub enum Error {
     /// The file has no body, no wire, and nothing that is counted as left out: it is empty, or is
     /// damaged in a way that hides its contents.
     Empty,
-    /// The file has no body, and no wire if those are asked for, but it holds things that are left
-    /// out, such as drawn lines without [`Options::wires`].
+    /// The file has no body, and no wire if those are asked for, but it holds other things, such as
+    /// drawn lines without [`Options::wires`]. All of them are counted, those too that would come
+    /// with a body.
     NoFaces(LeftOut),
 }
 
@@ -333,8 +380,14 @@ pub struct Limits {
     pub max_unpacked_bytes: u64,
     /// Placed components, counting each one inside every copy of what holds it.
     pub max_instances: usize,
-    /// Bytes of names over all placed components, and those of the scenes and the tags they hide.
+    /// Bytes of names, descriptions, and texts, those of tags, materials, scenes, and the tags they
+    /// hide included, over all placed components. With [`Options::attributes`], those of attributes
+    /// count here too.
     pub max_name_bytes: usize,
+    /// Attributes over the model, its materials, all parts, and all placed components, when
+    /// [`Options::attributes`] asks for them.
+    /// Each set counts as one, and so does each value, those in lists included.
+    pub max_attributes: usize,
     /// Memory for the copies [`Document::with_rigid_placements`] makes of parts at other scales.
     pub max_copied_bytes: usize,
     /// How deep components may nest.
@@ -348,6 +401,7 @@ impl Default for Limits {
             max_unpacked_bytes: 1 << 30,
             max_instances: 1_000_000,
             max_name_bytes: 64 << 20,
+            max_attributes: 1_000_000,
             max_copied_bytes: 1 << 30,
             max_depth: 100,
         }
@@ -387,7 +441,8 @@ pub struct Options {
     /// parent if it has one, and placed once under it without a transform. Paint on a placement goes
     /// to its unpainted faces. Cylinders, cones, and slabs, when asked for, are looked for in the
     /// joined body. A placement that a scene hides by itself stays one, and so does one whose part
-    /// has wires, when those are asked for.
+    /// has a text, a dimension, a guide, a section plane, or, when those are asked for, a wire. The
+    /// descriptions and attributes of what was joined are lost.
     /// [`Document::sewn`] counts what was joined.
     pub sew: bool,
     /// Divide a body with walls inside into closed bodies, one for each room, which each have a
@@ -403,6 +458,12 @@ pub struct Options {
     /// The rooms of a cavity become one cavity, and the walls between them surface bodies. Cavities
     /// that touch along edges only stay an open body. [`Document::cells`] counts what was done.
     pub cells: bool,
+    /// Report the attributes of the model, materials, components, and placements, in
+    /// [`Document::attributes`], [`Material::attributes`], [`Part::attributes`], and
+    /// [`Instance::attributes`]. Programs and people store what they like there, such as prices and
+    /// names, so they can hold private data that nothing on the screen shows. Those of faces, edges,
+    /// and tags are not returned.
+    pub attributes: bool,
 }
 
 /// Read a `.skp` file. Never panics on bad input.
@@ -465,7 +526,9 @@ pub fn read_with(bytes: &[u8], limits: &Limits, options: &Options) -> Result<Doc
         });
     }
     let empty = no_body && document.parts.iter().all(|part| part.wires.is_empty());
-    if empty && document.left_out == LeftOut::default() && document.scenes.is_empty() {
+    let mut held = document.left_out.and_returned(&document.parts);
+    held.scenes += document.scenes.len();
+    if empty && held == LeftOut::default() {
         return Err(Error::Empty);
     }
     // OpenSKP drops a record that runs past the one that holds it, with everything after it
@@ -478,9 +541,7 @@ pub fn read_with(bytes: &[u8], limits: &Limits, options: &Options) -> Result<Doc
     document.unread_tag_folders = hidden.unread;
     // After the check above, so that a damaged file is not described by what is left of it.
     if empty {
-        let mut left_out = document.left_out;
-        left_out.scenes += document.scenes.len();
-        return Err(Error::NoFaces(left_out));
+        return Err(Error::NoFaces(held));
     }
     Ok(document)
 }

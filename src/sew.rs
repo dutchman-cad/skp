@@ -90,7 +90,11 @@ pub(crate) fn sew(
         };
         for sheet in net.sewn(tolerance) {
             let placement = |&piece: &usize| pieces.get(piece).map(|piece| piece.instance);
-            let paint = |piece| doc.instances.get(placement(piece)?)?.color;
+            let paint = |piece| {
+                let instance = doc.instances.get(placement(piece)?)?;
+                let (color, material) = (instance.color?, instance.material?);
+                Some(Paint { color, material })
+            };
             let paints: Vec<Option<Paint>> = sheet.owners.iter().map(paint).collect();
             // Counted, as many joined parts can take the name of one parent.
             let name = budget.keep(name)?.unwrap_or_default();
@@ -139,7 +143,7 @@ fn alike<'a>(doc: &Document, found: &[&'a Definition]) -> Vec<Vec<Piece<'a>>> {
         let (Some(&definition), Some(part)) = (definition, doc.parts.get(instance.part)) else {
             continue;
         };
-        let Some(first) = part.bodies.first().filter(|_| part.wires.is_empty()) else {
+        let Some(first) = part.bodies.first().filter(|_| !drawn(part)) else {
             continue;
         };
         let same = |body: &Body| (&body.layer, body.hidden) == (&first.layer, first.hidden);
@@ -160,6 +164,15 @@ fn alike<'a>(doc: &Document, found: &[&'a Definition]) -> Vec<Vec<Piece<'a>>> {
         });
     }
     alike.into_values().filter(|all| all.len() > 1).collect()
+}
+
+/// Whether a part holds more than faces, which would be lost if it were joined to others.
+fn drawn(part: &Part) -> bool {
+    !(part.wires.is_empty()
+        && part.notes.is_empty()
+        && part.dimensions.is_empty()
+        && part.guides.is_empty()
+        && part.section_planes.is_empty())
 }
 
 /// Puts each joined part in the place of the first piece that went into it, and takes the others
@@ -188,7 +201,8 @@ fn replace(doc: &mut Document, short: &mut Vec<f64>, joined: Vec<Joined>) {
         // Its parent, its tag, and whether it is hidden are those of all the pieces.
         instance.name = None;
         instance.transform = IDENTITY;
-        instance.color = None;
+        (instance.color, instance.material) = (None, None);
+        instance.attributes.clear();
         if let Some(part) = doc.parts.get_mut(instance.part) {
             *part = made.part;
         }

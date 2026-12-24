@@ -29,12 +29,17 @@ only when all its faces are, and has a tag only when they all have the same one.
 hidden faces show and the names of tags are lost. `Document::shown_hidden_faces` and
 `Document::untagged_faces` count those faces, once per part.
 `Document::unnamed_tags` counts the faces whose tag the file doesn't list, and
-`Document::unnamed_placement_tags` the placements.
+`Document::unnamed_drawn_tags` the texts, dimensions, guides, and section planes.
+`Document::unnamed_placement_tags` counts the placements.
 
 Paint comes as a color with its opacity, on the side of a face that shows, or on a whole placement.
 In an open body, that is the front, or the back when only that is painted and the fronts don't
 clearly look out.
-Textures are left out, and only their base color is kept.
+`Document::materials` lists every material with its name, color, opacity, and whether it has a
+picture, and faces and placements say which one they have. The pictures themselves are left out.
+
+Texts and labels are in `Part::notes`, with their words, the point they are about, and where the
+words are. Which corner or face that point is on is left out.
 
 Scenes come as named views, in `Document::scenes`: the camera, the names of the tags the scene
 hides, themselves or through a folder, and the placements it hides itself, with a count of the faces,
@@ -44,12 +49,6 @@ are returned, and `LeftOut::scenes` counts the rest. The style, shadows, axes, a
 a scene are not read, and files from before SketchUp 2017 don't say which placements it hides.
 `Document::view` is the view the file was saved with. The angle of a perspective view is given in
 degrees, but not whether it is measured across or upright, as OpenSKP does not return that.
-
-Also left out are imported pictures, edges that no face uses (unless asked for), texts, dimensions,
-guides, section planes, and components that are placed nowhere. `Document::left_out` counts
-each kind, and textured materials, so that a caller can tell the user. A file without any faces that
-has some of these is refused with `Error::NoFaces`, which says what it holds, scenes
-included.
 
 `read_with` with `Options { wires: true, ..Options::default() }` returns the edges that no face uses,
 in `Part::wires`, and then a drawing without any faces is read too, such as outlines for a laser
@@ -67,10 +66,35 @@ fitted: a corner off the circle by more than a millionth of the radius, an edge 
 arc are in a wire, it has that part of the arc. `Document::with_rigid_placements` scales wires as it
 does faces, and an arc that an uneven scale makes no part of a circle becomes its straight edges.
 
-The model also comes with the SketchUp version in its header, and each part has the GUID of its
-definition. Files since SketchUp 2021 name the unit they show lengths in. Every length we return is
-in millimeters all the same. The descriptions of components are left out, and so is the unit of
-older files.
+Linear dimensions are in `Part::dimensions`, with both ends, how far the line is from them, and the
+text someone typed in place of the length, if they did. The length is computed from the ends, as the
+file doesn't state it. OpenSKP doesn't read typed texts in files since SketchUp 2021, so
+`DimensionText::Unknown` stands there, and it doesn't read dimensions of radius and diameter. Texts
+and dimensions have their paint like faces do.
+
+Guides are in `Part::guides`, as points and as lines with or without ends, and section planes are in
+`Part::section_planes`, with a point, a normal, and a name. Which plane is active is known only for
+files since SketchUp 2021.
+
+Also left out are imported pictures, edges that no face uses (unless asked for), components that are
+placed nowhere, texts about a point that can't be found, and dimensions with an end that can't be found or a
+line held to a direction we don't know.
+`Document::left_out` counts each kind, and textured materials, so that a caller can tell the user. A
+file without any faces that has some of all this is refused with `Error::NoFaces`, which says what it
+holds, scenes included.
+
+Attributes, the names and values that programs and people attach to the model, materials, components,
+and placements, come only when `read_with` is asked for them with
+`Options { attributes: true, ..Options::default() }`, as they can hold private data that SketchUp
+doesn't show. They are then in the `attributes` of `Document`, `Material`, `Part`, and `Instance`, and
+`Limits::max_attributes` bounds their number. Lists in them may nest 16 deep, and a file with deeper
+ones is refused when they are asked for. Those of faces, edges, and tags are not returned. OpenSKP
+doesn't read those of materials, nor colors in any, in files since SketchUp 2021.
+
+The model also comes with its name, its description, and the SketchUp version in its header, and each
+part has the GUID and the description of its definition. We don't find who made the model. Files
+since SketchUp 2021 name the unit they show lengths in. Every length we return is in millimeters all
+the same. The unit of older files is left out.
 
 Every face of a closed body has a plane. A face whose corners are spread across its plane by more
 than 0.001 mm, or a millionth of its size if that is more, and at most 0.0254 mm (SketchUp's own
@@ -89,7 +113,7 @@ is not closed. An edge that is too short, as below, counts like a face without a
 of its body are bodies of their own. `Document::thin_faces` and
 `Document::bent_faces` count both kinds, once per part.
 
-Neighboring faces that lie in one plane and look the same come as one face.
+Neighboring faces that lie in one plane, look the same, and have the same material come as one face.
 
 Some programs write one solid as hundreds of placed groups with a face or a few each, and then each
 of them is an open body. `read_with` with `Options { sew: true, ..Options::default() }` joins such
@@ -98,7 +122,8 @@ third border edge lies there, and the pieces agree on which side is out, some of
 a whole if need be. A long edge that faces a row of short ones gets the corners between them. Nothing
 is filled, so a body with a hole or a crack stays open and says so. Only placements under one parent,
 with the same tag and hidden state, are joined, and only if their parts are placed once and hold
-nothing closed, nothing nested, and no wires that were asked for. A placement that a scene hides by
+nothing closed, nothing nested, nothing drawn beside faces such as texts and guides, and no wires that
+were asked for. Their descriptions and attributes are lost. A placement that a scene hides by
 itself is not joined either. The new part takes the parent's name, and `Document::sewn` counts
 what was joined. In what was joined, a corner moves by the distance to the one it is matched with, at
 most 0.0001 mm.
@@ -181,11 +206,12 @@ cargo run -q --release --example describe -- file.skp
 ```
 
 This prints what the reader found: the overall size, and counts of parts, placements, bodies, faces,
-cylinders, cones, wires with their arcs, colors, tags, scenes, and hidden things. A file with only
-lines is read too. It leaves out the names of parts, placements, tags, and scenes, so you can put the
-text in a bug report in place of a private file. `--names` adds them, `--sew` joins pieces stored in
-separate groups first, and `--cells` divides bodies with walls inside, as above. Without `-q`, cargo
-prints the name of the file too. If a line still names it, as after a crash, take it out. Never
+cylinders, cones, wires with their arcs, colors, materials, attributes, tags, scenes, and hidden
+things. A file with only lines is read too. It leaves out all names and descriptions, so you can put
+the text in a bug report in place of a private file. `--names` adds the names, but never those of
+attributes, nor their values. `--sew` joins pieces stored in separate groups first, and `--cells`
+divides bodies with walls inside, as above. Without `-q`, cargo prints the name of the file too. If a
+line still names it, as after a crash, take it out. Never
 attach a private file or one from 3D Warehouse.
 
 ## Running the tests

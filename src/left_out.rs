@@ -5,6 +5,9 @@ use std::fmt;
 
 use openskp::{Definition, EntityId, SkpModel};
 
+use crate::Part;
+use crate::{dimensions, guides, header, notes};
+
 /// How much of what a file holds is left out of the [`Document`](crate::Document), by kind.
 ///
 /// Each count is of things as the file holds them: something in a component counts once, however
@@ -21,14 +24,18 @@ pub struct LeftOut {
     /// only with [`Options::wires`](crate::Options::wires). Each straight segment counts, those of
     /// arcs and circles too.
     pub edges: usize,
-    /// Texts and labels, as far as OpenSKP reads them.
+    /// Texts and labels, as far as OpenSKP reads them, about a point that can't be found. The
+    /// others are in [`Part::notes`](crate::Part::notes).
     pub texts: usize,
-    /// Linear dimensions, as far as OpenSKP reads them, with those whose ends it can't find. It
-    /// doesn't read those of radius and diameter.
+    /// Linear dimensions with an end that OpenSKP can't find, or a line held to a direction we
+    /// don't know. The others are in [`Part::dimensions`](crate::Part::dimensions). OpenSKP doesn't
+    /// read those of radius and diameter, which are not counted.
     pub dimensions: usize,
-    /// Guide lines and guide points.
+    /// Guide lines and guide points without a usable place or direction. The others are in
+    /// [`Part::guides`](crate::Part::guides).
     pub guides: usize,
-    /// Section planes.
+    /// Section planes without a usable place or direction. The others are in
+    /// [`Part::section_planes`](crate::Part::section_planes).
     pub section_planes: usize,
     /// Saved scenes past 10,000. The others are in [`Document::scenes`](crate::Document::scenes).
     /// In [`Error::NoFaces`](crate::Error::NoFaces), which returns no document, every one of them.
@@ -49,6 +56,7 @@ pub(crate) fn in_faces(definition: &Definition) -> HashSet<EntityId> {
 /// no face uses count, whether or not they are in a wire.
 pub(crate) fn count(model: &SkpModel) -> LeftOut {
     let mut out = LeftOut::default();
+    let older = header::says_older(&model.version);
     // Materials by their index, as several ids can name one.
     let mut textured = HashSet::new();
     let textured_index = |id: EntityId| -> Option<usize> {
@@ -59,7 +67,7 @@ pub(crate) fn count(model: &SkpModel) -> LeftOut {
     let mut placed = HashSet::new();
     let mut next = vec![model.root()];
     while let Some(definition) = next.pop() {
-        out.add(definition);
+        out.add(definition, older);
         let faces = definition.faces.values();
         let painted = faces.flat_map(|face| [face.material_id, face.back_material_id]);
         textured.extend(painted.flatten().filter_map(textured_index));
@@ -89,21 +97,37 @@ pub(crate) fn count(model: &SkpModel) -> LeftOut {
 }
 
 impl LeftOut {
+    /// These, and what parts return of the same kinds.
+    pub(crate) fn and_returned(mut self, parts: &[Part]) -> LeftOut {
+        for part in parts {
+            self.texts += part.notes.len();
+            self.dimensions += part.dimensions.len();
+            self.guides += part.guides.len();
+            self.section_planes += part.section_planes.len();
+        }
+        self
+    }
+
     /// Adds what one definition holds itself.
-    fn add(&mut self, definition: &Definition) {
+    fn add(&mut self, definition: &Definition, older: bool) {
         let used = in_faces(definition);
         let edges = definition.edges.keys();
         self.edges += edges.filter(|id| !used.contains(*id)).count();
-        self.texts += definition.texts.len();
+        let texts = definition.texts.iter();
+        self.texts += texts.filter(|text| notes::place(text).is_none()).count();
         // One with an end that can't be found is in the list only in files from before SketchUp
         // 2021, but is counted apart in all.
         let dimensions = &definition.dimensions;
         let whole = dimensions.iter().filter(|d| d.a.is_some() && d.b.is_some());
         let unresolved = dimensions.len() - whole.count();
+        let lost = dimensions
+            .iter()
+            .filter(|dimension| dimensions::place(dimension, older).is_none());
         self.dimensions +=
-            dimensions.len() + (definition.unresolved_dimension_count).saturating_sub(unresolved);
-        self.guides += definition.construction_lines.len() + definition.construction_points.len();
-        self.section_planes += definition.section_planes.len();
+            lost.count() + (definition.unresolved_dimension_count).saturating_sub(unresolved);
+        let (guides, planes) = guides::lost(definition);
+        self.guides += guides;
+        self.section_planes += planes;
     }
 }
 
@@ -227,7 +251,7 @@ mod tests {
             let mut model = SkpModel::default();
             model.root_mut().dimensions = listed;
             model.root_mut().unresolved_dimension_count = 1;
-            assert_eq!(count(&model).dimensions, 2);
+            assert_eq!(count(&model).dimensions, 1);
         }
     }
 

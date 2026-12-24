@@ -79,8 +79,8 @@ has about 16 of its corners checked for sticking out of its body (`CHECKED` in `
 that sticks out only between them is still taken for a cavity.
 
 Some constants are no bounds, and change no result. `FEW_CORNERS`, `MANY_PAIRS`, and `FEW_TIMES` in
-`loops.rs`, and `WIDE` and `STRIP` in `strips.rs`, say from when on a faster way to compare the sides
-of a face pays. `CORNER` in `slabs.rs` is what a corner of an outline costs in steps.
+`loops.rs`, and `WIDE` and `STRIP` in `strips.rs`, say from when on a faster way to compare the
+sides of a face pays. `CORNER` in `slabs.rs` is what a corner of an outline costs in steps.
 
 ## Choosing limits for a server
 

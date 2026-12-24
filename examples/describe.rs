@@ -5,7 +5,8 @@
 //! scenes, so that it can be sent in place of a private file. `--names` adds the names. `--sew`
 //! joins pieces stored in separate groups first. `--cells` divides bodies with walls inside into
 //! closed ones. Without `-q`, cargo also prints the name of the file. A file that is refused gives
-//! the error alone, and exit code 1.
+//! the error alone, and exit code 1. Attributes are counted and never shown, not even with
+//! `--names`.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsString;
@@ -13,7 +14,9 @@ use std::fmt::Write as _;
 use std::io::Write as _;
 use std::process::ExitCode;
 
-use dutchman_skp::{Cells, Document, Limits, OpenReason, Options, Projection};
+use dutchman_skp::{
+    Cells, DimensionText, Document, Error, GuideShape, Limits, OpenReason, Options, Projection,
+};
 
 #[path = "common/placed.rs"]
 mod placed;
@@ -59,12 +62,26 @@ pub fn run(args: &[OsString]) -> Result<String, (u8, String)> {
         cylinders: true,
         wires: true,
         slabs: true,
+        attributes: true,
     };
     let bytes =
         std::fs::read(file).map_err(|why| (1_u8, format!("the file can't be read: {why}")))?;
-    let doc = dutchman_skp::read_with(&bytes, &Limits::default(), &options)
-        .map_err(|why| (1_u8, refusal(&why.to_string(), names)))?;
-    Ok(describe(&doc, names))
+    let read = |options| dutchman_skp::read_with(&bytes, &Limits::default(), &options);
+    let refused = |why: Error| (1_u8, refusal(&why.to_string(), names));
+    match read(options) {
+        Ok(doc) => Ok(describe(&doc, names)),
+        // Attributes have limits of their own, and a file past them is still worth describing.
+        Err(Error::TooComplex { .. }) => {
+            let without = Options {
+                attributes: false,
+                ..options
+            };
+            let doc = read(without).map_err(refused)?;
+            let note = "The attributes are past a limit, so none are counted.\n";
+            Ok(describe(&doc, names) + note)
+        }
+        Err(why) => Err(refused(why)),
+    }
 }
 
 /// An error in one line. The parser can quote the name of an entry in the file, which has the name
@@ -106,15 +123,21 @@ pub fn describe(doc: &Document, names: bool) -> String {
         if names {
             "What dutchman-skp read. This text has names from the file in it."
         } else {
-            "What dutchman-skp read. Names of parts, placements, tags, and scenes are left out; --names adds them."
+            "What dutchman-skp read. Names are left out; --names adds them."
         }
     ));
     line(format_args!(
-        "Bodies, what is in them, and wires count once per part, however often it is placed."
+        "What is in a part counts once, however often the part is placed."
     ));
 
     let version = doc.version.as_deref().unwrap_or("not known");
     line(format_args!("SketchUp version in the file: {version}"));
+    let has = |text: &Option<String>| if text.is_some() { "yes" } else { "no" };
+    line(format_args!(
+        "The model has a name: {}, a description: {}",
+        has(&doc.name),
+        has(&doc.description)
+    ));
     match size(doc) {
         Some([x, y, z]) => line(format_args!(
             "Overall size: {x:.2} x {y:.2} x {z:.2} mm, hidden things included \
@@ -130,6 +153,11 @@ pub fn describe(doc: &Document, names: bool) -> String {
         ""
     };
     line(format_args!("Parts: {}{loose}", doc.parts.len()));
+    let described = doc.parts.iter().filter(|part| part.description.is_some());
+    line(format_args!(
+        "Parts with a description: {}",
+        described.count()
+    ));
     line(format_args!("Placements: {}", doc.instances.len()));
     line(format_args!("Nesting depth: {}", depth(doc)));
 
@@ -211,6 +239,73 @@ pub fn describe(doc: &Document, names: bool) -> String {
         count(on_placements().count(), "placement", "placements"),
     ));
 
+    let pictures = doc.materials.iter().filter(|material| material.picture);
+    line(format_args!(
+        "Materials: {}, {} of them with a picture",
+        doc.materials.len(),
+        pictures.count()
+    ));
+
+    let notes = || doc.parts.iter().flat_map(|part| &part.notes);
+    line(format_args!(
+        "Texts: {}, {} of them hidden",
+        notes().count(),
+        notes().filter(|note| note.hidden).count()
+    ));
+
+    let dimensions = || doc.parts.iter().flat_map(|part| &part.dimensions);
+    let typed = dimensions().filter(|found| matches!(found.text, DimensionText::Typed(_)));
+    let unknown = dimensions().filter(|found| found.text == DimensionText::Unknown);
+    line(format_args!(
+        "Dimensions: {}, {} of them hidden, {} with a typed text, {} with one that is not read",
+        dimensions().count(),
+        dimensions().filter(|dimension| dimension.hidden).count(),
+        typed.count(),
+        unknown.count()
+    ));
+
+    let guides = || doc.parts.iter().flat_map(|part| &part.guides);
+    let points = guides().filter(|guide| matches!(guide.shape, GuideShape::Point(_)));
+    line(format_args!(
+        "Guides: {}, {} of them points, {} hidden",
+        guides().count(),
+        points.count(),
+        guides().filter(|guide| guide.hidden).count()
+    ));
+    let planes = || doc.parts.iter().flat_map(|part| &part.section_planes);
+    line(format_args!(
+        "Section planes: {}, {} known to be active, {} hidden",
+        planes().count(),
+        planes().filter(|plane| plane.active == Some(true)).count(),
+        planes().filter(|plane| plane.hidden).count()
+    ));
+
+    // Only counted, even with names: they can hold private data that SketchUp doesn't show.
+    let on_parts = || doc.parts.iter().flat_map(|part| &part.attributes);
+    let on_placements = || {
+        let placed = doc.instances.iter();
+        placed.flat_map(|instance| &instance.attributes)
+    };
+    line(format_args!(
+        "Attributes: {} on parts and {} on placements, in {} and {}",
+        on_parts().map(|set| set.values.len()).sum::<usize>(),
+        on_placements().map(|set| set.values.len()).sum::<usize>(),
+        count(on_parts().count(), "set", "sets"),
+        count(on_placements().count(), "set", "sets"),
+    ));
+    let on_materials = || {
+        let materials = doc.materials.iter();
+        materials.flat_map(|material| &material.attributes)
+    };
+    let on_model = &doc.attributes;
+    line(format_args!(
+        "Attributes: {} on the model and {} on materials, in {} and {}",
+        on_model.iter().map(|set| set.values.len()).sum::<usize>(),
+        on_materials().map(|set| set.values.len()).sum::<usize>(),
+        count(on_model.len(), "set", "sets"),
+        count(on_materials().count(), "set", "sets"),
+    ));
+
     let tags = tags(doc);
     line(format_args!(
         "Tags on placements, whole bodies, and wires: {}",
@@ -233,6 +328,10 @@ pub fn describe(doc: &Document, names: bool) -> String {
     line(format_args!(
         "Faces with an unnamed tag: {}",
         doc.unnamed_tags
+    ));
+    line(format_args!(
+        "Texts, dimensions, guides, and section planes with an unnamed tag: {}",
+        doc.unnamed_drawn_tags
     ));
     line(format_args!(
         "Placements with an unnamed tag: {}",
@@ -304,6 +403,9 @@ pub fn describe(doc: &Document, names: bool) -> String {
     line(format_args!("In the file but not read: {}", doc.left_out));
 
     if names {
+        if let Some(name) = &doc.name {
+            line(format_args!("Name of the model: {name:?}"));
+        }
         line(format_args!("Names of parts:"));
         for (number, part) in (1..).zip(&doc.parts) {
             line(format_args!("  Part {number}: {:?}", part.name));
@@ -322,6 +424,10 @@ pub fn describe(doc: &Document, names: bool) -> String {
             let (name, tags) = (&scene.name, scene.hidden_tags.as_deref());
             let tags = tags.unwrap_or_default();
             line(format_args!("  Scene {number}: {name:?}, {tags:?}"));
+        }
+        line(format_args!("Names of materials:"));
+        for (number, material) in (1..).zip(&doc.materials) {
+            line(format_args!("  Material {number}: {:?}", material.name));
         }
     }
     out

@@ -1,8 +1,8 @@
 //! Checks the text of `examples/describe.rs` on two of our own files and a document made here.
 
 use dutchman_skp::{
-    Body, Cells, Cone, Document, Instance, OlderFaces, Part, Projection, Scene, Sewn, View, Wire,
-    WireArc,
+    AttributeSet, Body, Cells, Cone, Dimension, DimensionText, Document, Instance, Material, Note,
+    OlderFaces, Part, Projection, Scene, SectionPlane, Sewn, Value, View, Wire, WireArc,
 };
 use std::ffi::OsString;
 use std::path::Path;
@@ -34,7 +34,9 @@ fn hidden_and_tagged_boxes_are_counted_and_not_named() {
     let text = run(&[&file]).unwrap();
     for line in [
         "Overall size: 96.00 x 72.00 x 30.00 mm",
+        "The model has a name: no, a description: no",
         "Parts: 4",
+        "Parts with a description: 0",
         "Placements: 4",
         "Nesting depth: 1",
         "Bodies: 4 closed, 0 open",
@@ -45,10 +47,17 @@ fn hidden_and_tagged_boxes_are_counted_and_not_named() {
         "Round surfaces among the faces: 0 cylinders, 0 cones",
         "Faces with a fault in the file: 0 too thin, 0 bent, 0 with invalid loops, 0 not checked",
         "Colors: 0 (on 0 faces and 0 placements)",
+        "Materials: 0, 0 of them with a picture",
+        "Texts: 0, 0 of them hidden",
+        "Dimensions: 0, 0 of them hidden, 0 with a typed text, 0 with one that is not read",
+        "Guides: 0, 0 of them points, 0 hidden",
+        "Section planes: 0, 0 known to be active, 0 hidden",
+        "Attributes: 0 on parts",
         "Tags on placements, whole bodies, and wires: 2",
         "  Tag 1: 1 placement, 1 body",
         "  Tag 2: 0 placements, 1 body",
         "Faces with an unnamed tag: 0",
+        "Texts, dimensions, guides, and section planes with an unnamed tag: 0",
         "Placements with an unnamed tag: 0",
         "Faces with a tag that is lost, as others of the same body or cavity differ: 0",
         "Hidden: 2 placements, 1 body",
@@ -281,12 +290,30 @@ fn a_name_can_not_add_a_line_or_a_control_character() {
     for i in [0, 5, 10, 15] {
         transform[i] = 1.0;
     }
+    let set = |values: usize| AttributeSet {
+        name: "Price list".into(),
+        values: vec![("Price".into(), Value::Text("Price".into())); values],
+    };
     let doc = Document {
         parts: vec![Part {
             name: name.into(),
-            guid: None,
-            bodies: Vec::new(),
-            wires: Vec::new(),
+            attributes: vec![set(2), set(1)],
+            description: Some(name.into()),
+            notes: vec![Note {
+                text: name.into(),
+                hidden: true,
+                ..Note::default()
+            }],
+            dimensions: vec![Dimension {
+                text: DimensionText::Typed(name.into()),
+                ..Dimension::default()
+            }],
+            section_planes: vec![SectionPlane {
+                name: Some(name.into()),
+                active: Some(true),
+                ..SectionPlane::default()
+            }],
+            ..Part::default()
         }],
         instances: vec![Instance {
             part: 0,
@@ -296,18 +323,46 @@ fn a_name_can_not_add_a_line_or_a_control_character() {
             layer: Some(name.into()),
             hidden: false,
             color: None,
+            material: None,
+            attributes: vec![set(1)],
         }],
         scenes: vec![Scene {
             name: name.into(),
             hidden_tags: Some(vec![name.into()]),
             ..Scene::default()
         }],
+        materials: vec![Material {
+            name: name.into(),
+            color: [1, 2, 3, 255],
+            opacity: 1.0,
+            picture: true,
+            attributes: vec![set(4)],
+        }],
+        attributes: vec![set(3), set(2)],
+        name: Some(name.into()),
+        description: Some(name.into()),
         ..Document::default()
     };
-    assert!(!describe::describe(&doc, false).contains("Secret"));
+    let counts = describe::describe(&doc, false);
+    has_line(&counts, "Materials: 1, 1 of them with a picture");
+    has_line(&counts, "The model has a name: yes, a description: yes");
+    has_line(&counts, "Parts with a description: 1");
+    has_line(&counts, "Texts: 1, 1 of them hidden");
+    has_line(
+        &counts,
+        "Dimensions: 1, 0 of them hidden, 1 with a typed text, 0 with one that is not read",
+    );
+    has_line(&counts, "Section planes: 1, 1 known to be active, 0 hidden");
+    let attributes = "Attributes: 3 on parts and 1 on placements, in 2 sets and 1 set";
+    has_line(&counts, attributes);
+    let others = "Attributes: 5 on the model and 4 on materials, in 2 sets and 1 set";
+    has_line(&counts, others);
+    assert!(!counts.contains("Secret") && !counts.contains("Price"));
     let named = describe::describe(&doc, true);
+    has_line(&named, attributes);
+    assert!(!named.contains("Price"), "{named}");
     let escaped = r#""Secret\nFaces: 9\u{1b}[2J\u{202e}""#;
-    assert_eq!(named.matches(escaped).count(), 5, "{named}");
+    assert_eq!(named.matches(escaped).count(), 7, "{named}");
     assert_eq!(named.matches("\nFaces: ").count(), 1, "{named}");
     assert!(!named.contains(['\u{1b}', '\u{202e}']));
 }

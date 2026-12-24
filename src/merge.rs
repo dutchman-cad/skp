@@ -277,6 +277,7 @@ mod tests {
     use crate::flat::flaw;
     use crate::loops::MOST_COMPARED;
     use crate::loops::{Check, SHORT};
+    use crate::map::Paint;
     use crate::Face;
 
     fn join_all(faces: Vec<Bounded>, closed: bool) -> Vec<Bounded> {
@@ -302,19 +303,16 @@ mod tests {
                 .map(|(&a, &b)| side(a, b))
                 .collect::<Vec<_>>()
         };
+        let paint = |color| Paint { color, material: 0 };
         let mut out = Vec::new();
         for (loops, (front, back, tag, hidden)) in loops {
             let look = Bounded {
-                face: Face {
-                    outer: Vec::new(),
-                    holes: Vec::new(),
-                    color: None,
-                },
+                face: Face::default(),
                 edges: Vec::new(),
                 tag: *tag,
                 hidden: *hidden,
-                front: *front,
-                back: *back,
+                front: front.map(paint),
+                back: back.map(paint),
                 placed: None,
                 flipped: false,
                 known: Default::default(),

@@ -16,7 +16,8 @@ mod common;
 
 use common::{number, pack, record, shape, Entry, Polygon, Saved, HEADER};
 use dutchman_skp::{
-    read, read_with, Document, Face, Limits, Options, Point, Projection, View, Wire,
+    read, read_with, AttributeSet, DimensionText, Document, Face, GuideShape, Label, Limits,
+    Offset, Options, Point, Projection, Value, View, Wire,
 };
 use openskp::zip::ZipArchive;
 use std::collections::HashMap;
@@ -39,6 +40,7 @@ fn limits() -> Limits {
         max_unpacked_bytes: 1 << 20,
         max_instances: 1000,
         max_name_bytes: 4096,
+        max_attributes: 200,
         max_copied_bytes: 1 << 20,
         max_depth: 8,
     }
@@ -427,6 +429,44 @@ fn check_view(view: &View) -> Result<(), String> {
     ensure(usable, "a view that shows nothing")
 }
 
+/// Adds the attributes to the number and the bytes so far. False when a number is not finite.
+fn count_value(value: &Value, number: &mut usize, bytes: &mut usize) -> bool {
+    *number += 1;
+    match value {
+        Value::Text(text) => {
+            *bytes += text.len();
+            true
+        }
+        Value::Number(value) | Value::Length(value) => value.is_finite(),
+        Value::Point(values) | Value::Vector(values) => values.iter().all(|v| v.is_finite()),
+        Value::List(items) => items.iter().all(|item| count_value(item, number, bytes)),
+        Value::Nothing | Value::Whole(_) | Value::Flag(_) | Value::Color(_) | Value::Time(_) => {
+            true
+        }
+    }
+}
+
+/// The number of attributes in the document, and the bytes of their names and texts.
+fn count_attributes(document: &Document) -> Result<(usize, usize), String> {
+    let (mut number, mut bytes) = (0, 0);
+    let parts = document.parts.iter().flat_map(|part| &part.attributes);
+    let placed = document.instances.iter();
+    let placed = placed.flat_map(|instance| &instance.attributes);
+    let materials = document.materials.iter();
+    let others = materials.flat_map(|material| &material.attributes);
+    let others = others.chain(&document.attributes);
+    for AttributeSet { name, values } in parts.chain(placed).chain(others) {
+        number += 1;
+        bytes += name.len();
+        for (name, value) in values {
+            bytes += name.len();
+            let sound = count_value(value, &mut number, &mut bytes);
+            ensure(sound, "an attribute with a number that is not finite")?;
+        }
+    }
+    Ok((number, bytes))
+}
+
 /// What holds for every document, with or without rigid placements.
 fn check(document: &Document, limits: &Limits) -> Result<(), String> {
     let parts = document.parts.len();
@@ -476,6 +516,71 @@ fn check(document: &Document, limits: &Limits) -> Result<(), String> {
         let last = hidden.last().is_none_or(|&last| last < instances.len());
         ensure(last, "a scene that hides a missing instance")?;
     }
+    let finite = |points: &[Point]| points.iter().flatten().all(|value| value.is_finite());
+    let materials = document.materials.len();
+    let known = |material: Option<usize>| material.is_none_or(|index| index < materials);
+    for part in &document.parts {
+        let faces = part.bodies.iter().flat_map(|body| body.all_faces());
+        ensure(
+            faces.into_iter().all(|face| known(face.material)),
+            "a face with a material that is not there",
+        )?;
+        for note in &part.notes {
+            ensure(finite(note.at.as_slice()), "a text about no point")?;
+            let sound = match note.label {
+                None => true,
+                Some(Label::At(point)) => finite(&[point]),
+                Some(Label::View(at) | Label::Screen(at)) => at.iter().all(|v| v.is_finite()),
+            };
+            ensure(sound, "a text that is at no place")?;
+            ensure(
+                known(note.material),
+                "a text with a material that is not there",
+            )?;
+        }
+        for dimension in &part.dimensions {
+            let sound = finite(&dimension.ends)
+                && finite(dimension.along.as_slice())
+                && dimension.length.is_finite()
+                && match dimension.offset {
+                    None => true,
+                    Some(Offset::By(by)) => finite(&[by]),
+                    Some(Offset::Distance(distance)) => distance.is_finite(),
+                };
+            ensure(sound, "a dimension with a number that is not finite")?;
+            ensure(
+                known(dimension.material),
+                "a dimension with a material that is not there",
+            )?;
+        }
+        for guide in &part.guides {
+            let sound = match guide.shape {
+                GuideShape::Point(point) => finite(&[point]),
+                GuideShape::Line {
+                    through,
+                    direction,
+                    ends,
+                } => {
+                    let ends = ends.iter().flatten().all(|&end| finite(&[end]));
+                    ends && finite(&[through, direction])
+                }
+            };
+            ensure(sound, "a guide with a number that is not finite")?;
+        }
+        let mut active = 0;
+        for plane in &part.section_planes {
+            ensure(finite(&[plane.point, plane.normal]), "a plane at no place")?;
+            active += usize::from(plane.active == Some(true));
+        }
+        ensure(active <= 1, "a part with two active section planes")?;
+    }
+    ensure(
+        document
+            .instances
+            .iter()
+            .all(|placed| known(placed.material)),
+        "a placement with a material that is not there",
+    )?;
 
     for body in document.parts.iter().flat_map(|part| &part.bodies) {
         ensure(!body.faces.is_empty(), "a body without faces")?;
@@ -531,9 +636,24 @@ fn check_both(document: &Document) -> Result<(), String> {
         std::iter::once(&scene.name).chain(tags)
     });
     let wires = document.parts.iter().flat_map(|part| &part.wires);
+    let texts = document.parts.iter().flat_map(|part| {
+        let notes = part.notes.iter().map(|note| &note.text);
+        let dimensions = part
+            .dimensions
+            .iter()
+            .filter_map(|found| match &found.text {
+                DimensionText::Typed(typed) => Some(typed),
+                DimensionText::Length | DimensionText::Unknown => None,
+            });
+        notes.chain(dimensions).chain(&part.description)
+    });
+    let materials = document.materials.iter().map(|material| &material.name);
     let names = instance_names.chain(body_names).chain(scene_names);
+    let names = names.chain(texts).chain(materials);
     let names = names.chain(wires.filter_map(|wire| wire.layer.as_ref()));
-    let names: usize = names.map(String::len).sum();
+    let (number, bytes) = count_attributes(document)?;
+    ensure(number <= limits.max_attributes, "too many attributes")?;
+    let names = names.map(String::len).sum::<usize>() + bytes;
     ensure(names <= limits.max_name_bytes, "too many bytes of names")?;
 
     let rigid = catch_unwind(AssertUnwindSafe(|| document.with_rigid_placements(&limits)))
@@ -580,10 +700,12 @@ fn one(target: &Target, seed: u64, step: u64, trace: bool) -> Result<bool, Strin
     // A changed face often leaves its edges without one.
     let options = Options {
         wires: true,
+        // Every kind of change comes both ways.
+        attributes: step / KINDS as u64 % 2 == 1,
         ..Options::default()
     };
     match catch_unwind(|| read_with(&bytes, &limits(), &options)) {
-        Err(_) => return Err(fail("a panic got out of read_with wires".to_owned())),
+        Err(_) => return Err(fail("a panic got out of read_with".to_owned())),
         Ok(Err(_)) => {}
         Ok(Ok(document)) => {
             check_both(&document).map_err(|why| fail(format!("with wires, {why}")))?;

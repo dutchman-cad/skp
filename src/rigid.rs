@@ -3,14 +3,16 @@
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 
+use crate::attributes::AttributeSet;
 use crate::flat::{self, copy_flaw, flaw};
 use crate::loops::{self, Check, MOST_COMPARED, SHORT};
+use crate::map::cross;
 use crate::{
-    Body, Cavity, Cone, Cylinder, Document, Error, Face, Instance, Limits, Open, OpenReason, Part,
-    Point, Slabs, Wire,
+    Body, Cavity, Cone, Cylinder, Dimension, Document, Error, Face, Guide, Instance, Limits, Note,
+    Open, OpenReason, Part, Point, SectionPlane, Slabs, Wire,
 };
 
-type Linear = [[f64; 3]; 3];
+pub(crate) type Linear = [[f64; 3]; 3];
 
 const IDENTITY: Linear = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
 
@@ -38,6 +40,7 @@ impl Document {
             unnamed_tags: self.unnamed_tags,
             unnamed_placement_tags: self.unnamed_placement_tags,
             unnamed_wires: self.unnamed_wires,
+            unnamed_drawn_tags: self.unnamed_drawn_tags,
             shown_hidden_faces: self.shown_hidden_faces,
             untagged_faces: self.untagged_faces,
             unread_tag_folders: self.unread_tag_folders,
@@ -45,6 +48,7 @@ impl Document {
             sewn: self.sewn,
             cells: self.cells,
             left_out: self.left_out,
+            materials: self.materials.clone(),
             thin_faces: self.thin_faces,
             bent_faces: self.bent_faces,
             invalid_faces: self.invalid_faces,
@@ -54,6 +58,9 @@ impl Document {
             // The instances stay in their places, so what a scene hides does too.
             scenes: self.scenes.clone(),
             view: self.view,
+            name: self.name.clone(),
+            description: self.description.clone(),
+            attributes: self.attributes.clone(),
             ..Document::default()
         };
         let mut parts: HashMap<(usize, [i64; 9]), usize> = HashMap::new();
@@ -231,9 +238,17 @@ fn bytes(part: &Part) -> usize {
         let shapes = round.sum::<usize>() + slabs;
         own.saturating_add(tags + faces.sum::<usize>() + shapes)
     });
-    let guid = part.guid.as_ref().map_or(0, String::len);
+    let texts = [&part.guid, &part.description].into_iter().flatten();
+    let texts = part.name.len() + texts.map(String::len).sum::<usize>();
+    let notes = part.notes.iter().map(Note::bytes).sum::<usize>();
+    let dimensions = part.dimensions.iter().map(Dimension::bytes).sum::<usize>();
+    let guides = part.guides.iter().map(Guide::bytes).sum::<usize>();
+    let planes = part.section_planes.iter().map(SectionPlane::bytes);
     let wires = part.wires.iter().map(Wire::bytes).sum::<usize>();
-    size_of::<Part>() + part.name.len() + guid + bodies.sum::<usize>() + wires
+    let drawn = wires + notes + dimensions + guides + planes.sum::<usize>();
+    let attributes = part.attributes.iter().map(AttributeSet::bytes);
+    let attributes = attributes.sum::<usize>();
+    size_of::<Part>() + texts + drawn + attributes + bodies.sum::<usize>()
 }
 
 fn broken() -> Error {
@@ -292,6 +307,18 @@ fn scaled(
         part.wires = wires
             .map(|wire| wire.transformed(|p| apply(rest, p)))
             .collect::<Option<_>>()?;
+        for note in &mut part.notes {
+            note.rescale(rest)?;
+        }
+        for dimension in &mut part.dimensions {
+            dimension.rescale(rest, scale)?;
+        }
+        for guide in &mut part.guides {
+            guide.rescale(rest)?;
+        }
+        for plane in &mut part.section_planes {
+            plane.rescale(rest)?;
+        }
     }
     {
         let mut bodies = Vec::with_capacity(part.bodies.len());
@@ -534,7 +561,7 @@ fn check_planes(
                 for face in &mut shell.faces {
                     face.outer.reverse();
                     face.holes.iter_mut().for_each(|hole| hole.reverse());
-                    face.color = None;
+                    (face.color, face.material) = (None, None);
                 }
                 on.iter_mut().for_each(|c| c.outward = !c.outward);
                 pointed.iter_mut().for_each(|c| c.outward = !c.outward);
@@ -614,7 +641,7 @@ fn multiply(a: &Linear, b: &Linear) -> Linear {
     columns(&columns(b).map(|column| apply(a, column)))
 }
 
-fn apply(m: &Linear, p: Point) -> Point {
+pub(crate) fn apply(m: &Linear, p: Point) -> Point {
     m.map(|row| dot(row, p))
 }
 
@@ -628,6 +655,29 @@ fn minus([a, b, c]: Point, [x, y, z]: Point, times: f64) -> Point {
 
 fn length(p: Point) -> f64 {
     dot(p, p).sqrt()
+}
+
+/// A direction at length one, or nothing for one that is not finite or has no length.
+pub(crate) fn unit_of(p: Point) -> Option<Point> {
+    let [x, y, z] = p.map(f64::abs);
+    let largest = x.max(y).max(z);
+    // Divided first, as the squares of very small and very large numbers are lost.
+    unit(p.map(|value| value / largest), 1.0)
+}
+
+/// The direction something that runs along `p` has after a scale.
+pub(crate) fn direction(scale: &Linear, p: Point) -> Option<Point> {
+    unit_of(apply(scale, p))
+}
+
+/// The direction a plane facing `p` faces after a scale. It stays square to the plane, which `p`
+/// itself, moved along, would not.
+pub(crate) fn normal(scale: &Linear, p: Point) -> Option<Point> {
+    let sizes = scale.as_flattened().iter().map(|value| value.abs());
+    let largest = sizes.fold(0.0, f64::max);
+    // Its products are then no larger than one.
+    let [x, y, z] = columns(&scale.map(|row| row.map(|value| value / largest)));
+    unit_of(apply(&columns(&[cross(y, z), cross(z, x), cross(x, y)]), p))
 }
 
 /// `p` at length one, or nothing when it is too short beside `largest` to have a direction.
@@ -647,8 +697,7 @@ mod tests {
     fn document(instances: Vec<Instance>) -> Document {
         let face = Face {
             outer: vec![[0.0; 3], [1.0, 2.0, 3.0], [-4.0, 5.0, 1.0]],
-            holes: Vec::new(),
-            color: None,
+            ..Face::default()
         };
         let body = Body {
             faces: vec![face.clone()],
@@ -666,32 +715,13 @@ mod tests {
         };
         let part = |name: &str| Part {
             name: name.into(),
-            guid: None,
             bodies: vec![body.clone()],
-            wires: Vec::new(),
+            ..Part::default()
         };
         Document {
             parts: vec![part("a"), part("b")],
             instances,
-            root: None,
-            unnamed_tags: 0,
-            unnamed_placement_tags: 0,
-            unnamed_wires: 0,
-            shown_hidden_faces: 0,
-            untagged_faces: 0,
-            unread_tag_folders: false,
-            older_faces: None,
-            sewn: Default::default(),
-            cells: Default::default(),
-            thin_faces: 0,
-            bent_faces: 0,
-            left_out: Default::default(),
-            invalid_faces: 0,
-            unchecked_faces: 0,
-            unit: None,
-            version: None,
-            scenes: Vec::new(),
-            view: None,
+            ..Document::default()
         }
     }
 
@@ -729,6 +759,8 @@ mod tests {
             layer: None,
             hidden: false,
             color: None,
+            material: None,
+            attributes: Vec::new(),
         }
     }
 
@@ -983,6 +1015,17 @@ mod tests {
     }
 
     #[test]
+    fn a_direction_has_length_one_however_long_it_was() {
+        for size in [1e-300, 1.0, 1e300] {
+            let [x, y, z] = unit_of([3.0 * size, 0.0, 4.0 * size]).unwrap();
+            assert!(close(&[x, y, z], &[0.6, 0.0, 0.8]), "{size}");
+        }
+        for none in [[0.0; 3], [f64::NAN, 1.0, 0.0], [f64::INFINITY, 1.0, 0.0]] {
+            assert_eq!(unit_of(none), None, "{none:?}");
+        }
+    }
+
+    #[test]
     fn a_flattened_component_is_refused() {
         let flat = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 0.0]];
         let doc = document(vec![placed(0, None, flat, [0.0; 3])]);
@@ -995,12 +1038,10 @@ mod tests {
         let points = vec![[1.0, 2.0, 3.0]; 1000];
         let face = Face {
             outer: points,
-            holes: Vec::new(),
-            color: None,
+            ..Face::default()
         };
         doc.parts.push(Part {
             name: "Big".into(),
-            guid: None,
             bodies: vec![Body {
                 faces: vec![face],
                 cavities: Vec::new(),
@@ -1012,7 +1053,7 @@ mod tests {
                 layer: None,
                 hidden: false,
             }],
-            wires: Vec::new(),
+            ..Part::default()
         });
         let limits = Limits {
             max_copied_bytes: 100_000,

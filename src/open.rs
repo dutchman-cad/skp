@@ -204,10 +204,8 @@ mod tests {
         ];
         let doc = Document {
             parts: vec![Part {
-                name: String::new(),
-                guid: None,
                 bodies: mapped(&shape(&unit(), &faces)),
-                wires: Vec::new(),
+                ..Part::default()
             }],
             instances: vec![Instance {
                 part: 0,
@@ -217,6 +215,8 @@ mod tests {
                 layer: None,
                 hidden: false,
                 color: None,
+                material: None,
+                attributes: Vec::new(),
             }],
             ..Document::default()
         };

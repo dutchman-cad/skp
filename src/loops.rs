@@ -1147,10 +1147,8 @@ mod tests {
     fn read(points: &[Point], faces: &[Vec<Vec<usize>>]) -> (Vec<Body>, usize) {
         let bodies = mapped(&shape(points, faces));
         let part = Part {
-            name: String::new(),
-            guid: None,
             bodies,
-            wires: Vec::new(),
+            ..Part::default()
         };
         let left = Cell::new(MOST_COMPARED);
         let (invalid, unchecked) = count(std::slice::from_ref(&part), &[], &[], &left);
@@ -1319,7 +1317,7 @@ mod tests {
         let face = Face {
             outer: flat(loops[0]),
             holes: loops[1..].iter().map(|hole| flat(hole)).collect(),
-            color: None,
+            ..Face::default()
         };
         check(&face, SHORT, &Cell::new(MOST_COMPARED))
     }
@@ -1357,8 +1355,7 @@ mod tests {
         let outer = outer.chain([[far, 9.0, 0.0], [0.0, 9.0, 0.0]]).collect();
         Face {
             outer,
-            holes: Vec::new(),
-            color: None,
+            ..Face::default()
         }
     }
 
@@ -1404,8 +1401,7 @@ mod tests {
             .collect();
         Face {
             outer,
-            holes: Vec::new(),
-            color: None,
+            ..Face::default()
         }
     }
 
@@ -1624,8 +1620,7 @@ mod tests {
         let outer = flat(&[[0.0, 0.0], [9.0, 0.0], [9.0, 9.0], [0.0, 9.0]]);
         let face = Face {
             outer,
-            holes: Vec::new(),
-            color: None,
+            ..Face::default()
         };
         for most in 0..12 {
             let (short, full) = (Cell::new(most), Cell::new(most));
@@ -1769,10 +1764,8 @@ mod tests {
         ];
         let doc = Document {
             parts: vec![Part {
-                name: String::new(),
-                guid: None,
                 bodies,
-                wires: Vec::new(),
+                ..Part::default()
             }],
             instances: vec![crate::Instance {
                 part: 0,
@@ -1782,6 +1775,8 @@ mod tests {
                 layer: None,
                 hidden: false,
                 color: None,
+                material: None,
+                attributes: Vec::new(),
             }],
             ..Document::default()
         };

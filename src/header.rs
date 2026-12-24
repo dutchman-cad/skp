@@ -16,6 +16,14 @@ pub(crate) fn is_packed(bytes: &[u8]) -> bool {
     bytes.starts_with(START) && major(bytes).is_none_or(|major| major > LAST_OLDER)
 }
 
+/// Whether OpenSKP read a file as one from before SketchUp 2021, from the version it gives with the
+/// model, such as `{25.0.575}`.
+pub(crate) fn says_older(version: &str) -> bool {
+    let number = version.find('.').and_then(|dot| version.get(1..dot));
+    let major = number.and_then(|number| whole_number(number.as_bytes()));
+    major.is_some_and(|major| major <= LAST_OLDER)
+}
+
 /// The number before the first dot of the version, as in `{25.0.575}`. `None` if there is none.
 fn major(bytes: &[u8]) -> Option<i32> {
     // A text starts within the head, and its mark can end after it.
@@ -68,6 +76,21 @@ mod tests {
         bytes.extend(version.encode_utf16().flat_map(u16::to_le_bytes));
         bytes.extend(&packed(&[("model.dat", b"", 0)])[START.len()..]);
         bytes
+    }
+
+    #[test]
+    fn the_version_of_a_model_tells_the_same() {
+        for (version, older) in [
+            ("{17.0.1}", true),
+            ("{20.9.9}", true),
+            ("{21.0.0}", false),
+            ("{25.0.575}", false),
+            ("unknown", false),
+            (".", false),
+            ("", false),
+        ] {
+            assert_eq!(says_older(version), older, "{version:?}");
+        }
     }
 
     fn agrees(bytes: &[u8]) -> bool {

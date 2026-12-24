@@ -7,6 +7,7 @@ use crate::flat::{self, copy_flaw, flaw};
 use crate::loops::{self, Check, MOST_COMPARED, SHORT};
 use crate::{
     Body, Cavity, Cylinder, Document, Error, Face, Instance, Limits, Open, OpenReason, Part, Point,
+    Wire,
 };
 
 type Linear = [[f64; 3]; 3];
@@ -20,7 +21,8 @@ const TOLERANCE: f64 = 1e-6;
 impl Document {
     /// The same model with every transform a rotation and a move, possibly mirrored, for programs
     /// that can't place a scaled copy. A part placed at another scale becomes a part of its own
-    /// with the scale applied to its points; copies at the same scale still share one part.
+    /// with the scale applied to its points, those of its wires included; copies at the same scale
+    /// still share one part.
     ///
     /// The faces of scaled copies are checked again. Each call judges the faces of a part once as
     /// they are, and those of its copies, under one bound on the comparing for the whole call.
@@ -34,6 +36,7 @@ impl Document {
     fn rigid(&self, limits: &Limits, compare: usize) -> Result<(Document, usize), Error> {
         let mut out = Document {
             unnamed_tags: self.unnamed_tags,
+            unnamed_wires: self.unnamed_wires,
             shown_hidden_faces: self.shown_hidden_faces,
             untagged_faces: self.untagged_faces,
             unread_tag_folders: self.unread_tag_folders,
@@ -215,7 +218,8 @@ fn bytes(part: &Part) -> usize {
         own.saturating_add(tags + faces.sum::<usize>() + cylinders.sum::<usize>())
     });
     let guid = part.guid.as_ref().map_or(0, String::len);
-    size_of::<Part>() + part.name.len() + guid + bodies.sum::<usize>()
+    let wires = part.wires.iter().map(Wire::bytes).sum::<usize>();
+    size_of::<Part>() + part.name.len() + guid + bodies.sum::<usize>() + wires
 }
 
 fn broken() -> Error {
@@ -269,6 +273,12 @@ fn scaled(
         return Some(part);
     };
     let moved = *rest != IDENTITY;
+    if moved {
+        let wires = std::mem::take(&mut part.wires).into_iter();
+        part.wires = wires
+            .map(|wire| wire.transformed(|p| apply(rest, p)))
+            .collect::<Option<_>>()?;
+    }
     {
         let mut bodies = Vec::with_capacity(part.bodies.len());
         let copies = std::mem::take(&mut part.bodies);
@@ -607,12 +617,14 @@ mod tests {
             name: name.into(),
             guid: None,
             bodies: vec![body.clone()],
+            wires: Vec::new(),
         };
         Document {
             parts: vec![part("a"), part("b")],
             instances,
             root: None,
             unnamed_tags: 0,
+            unnamed_wires: 0,
             shown_hidden_faces: 0,
             untagged_faces: 0,
             unread_tag_folders: false,
@@ -916,6 +928,7 @@ mod tests {
                 layer: None,
                 hidden: false,
             }],
+            wires: Vec::new(),
         });
         let limits = Limits {
             max_copied_bytes: 100_000,

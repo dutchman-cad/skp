@@ -3,11 +3,13 @@
 //! [`read`] turns the bytes of a `.skp` file into a [`Document`]: planar faces with their holes,
 //! grouped into bodies, parts (component definitions, each kept once), and placed instances.
 //! Dutchman maps a [`Document`] into its own model behind its optional `import-skp` feature; this
-//! crate knows nothing about Dutchman or SolidCraft.
+//! crate knows nothing about Dutchman or SolidCraft. [`read_with`] can also return the lines drawn
+//! without faces, as [`Wire`]s.
 //!
 //! A file that is seen to be damaged, or could only be read in part, is refused with a clear error,
-//! and so is a file without any faces. Not all damage can be seen. See the README for that, and
-//! for what is not mapped yet. [`LeftOut`] counts what a file holds that is not read.
+//! and so is a file without any faces, unless it has wires and those are asked for. Not all damage
+//! can be seen. See the README for that, and for what is not mapped yet. [`LeftOut`] counts what a
+//! file holds that is not read.
 
 #![cfg_attr(
     not(test),
@@ -34,6 +36,7 @@ mod records;
 mod rigid;
 mod small;
 mod tags;
+mod wires;
 
 use std::fmt;
 
@@ -41,6 +44,7 @@ pub use cylinders::Cylinder;
 pub use info::Unit;
 pub use left_out::LeftOut;
 pub use open::{Open, OpenReason};
+pub use wires::{Wire, WireArc};
 
 /// A point or vector in millimeters.
 pub type Point = [f64; 3];
@@ -107,7 +111,8 @@ impl Body {
 }
 
 /// A component definition (or a group's own geometry). Every instance of it shares this one copy.
-/// It has no bodies when it only holds other components. A definition placed nowhere is left out.
+/// It has no bodies when it only holds other components, or only drawn lines. A definition placed
+/// nowhere is left out.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Part {
     pub name: String,
@@ -117,6 +122,9 @@ pub struct Part {
     /// [`Document::with_rigid_placements`] made with another shape.
     pub guid: Option<String>,
     pub bodies: Vec<Body>,
+    /// The edges that no face uses, joined end to end. Empty unless asked for with
+    /// [`Options::wires`].
+    pub wires: Vec<Wire>,
 }
 
 /// A placement of a [`Part`]. `parent` is the instance it is nested in (`None` at the model
@@ -143,13 +151,16 @@ pub struct Instance {
 pub struct Document {
     pub parts: Vec<Part>,
     pub instances: Vec<Instance>,
-    /// The part whose bodies sit at the model root, outside any instance, if there is loose
-    /// geometry there.
+    /// The part whose bodies and wires sit at the model root, outside any instance, if there is
+    /// loose geometry there.
     pub root: Option<usize>,
     /// Faces with a tag that could not be named, counted once per part. Files from before
     /// SketchUp 2021 give a face only the number of its tag, and the name is known when an edge
     /// has the same tag. Such a face has no [`Body::layer`], and shows even if its tag is hidden.
     pub unnamed_tags: usize,
+    /// Wires with a tag that has no known name, counted once per part. Such a wire has no
+    /// [`Wire::layer`], and shows even if its tag is hidden.
+    pub unnamed_wires: usize,
     /// Faces that are hidden in the file, as [`Body::hidden`] says, but show here, because
     /// not every face of their shell is hidden: the outside of a body, or one cavity. Counted once
     /// per part, as the file has them, before any are joined or split. Not counted are a face too
@@ -215,10 +226,11 @@ pub enum Error {
     Incomplete { unread: usize },
     /// The file describes more than the caller allows.
     TooComplex { what: &'static str, limit: u64 },
-    /// The file has no body and nothing that is counted as left out: it is empty, or is damaged
-    /// in a way that hides its contents.
+    /// The file has no body, no wire, and nothing that is counted as left out: it is empty, or is
+    /// damaged in a way that hides its contents.
     Empty,
-    /// The file has no body, but it holds things that are left out, such as drawn lines.
+    /// The file has no body, and no wire if those are asked for, but it holds things that are left
+    /// out, such as drawn lines without [`Options::wires`].
     NoFaces(LeftOut),
 }
 
@@ -291,6 +303,9 @@ impl Default for Limits {
 pub struct Options {
     /// Report the right circular cylinders the file states, in [`Body::cylinders`].
     pub cylinders: bool,
+    /// Report the edges that no face uses, in [`Part::wires`]. A file that holds only such edges is
+    /// then read, and not refused.
+    pub wires: bool,
 }
 
 /// Read a `.skp` file. Never panics on bad input.
@@ -327,7 +342,8 @@ pub fn read_with(bytes: &[u8], limits: &Limits, options: &Options) -> Result<Doc
     drop(model);
     // OpenSKP can read a damaged file as a model with nothing in it, and says nothing that tells
     // it apart from an empty one.
-    let empty = document.parts.iter().all(|part| part.bodies.is_empty());
+    let holds_nothing = |part: &Part| part.bodies.is_empty() && part.wires.is_empty();
+    let empty = document.parts.iter().all(holds_nothing);
     if empty && document.left_out == LeftOut::default() {
         return Err(Error::Empty);
     }

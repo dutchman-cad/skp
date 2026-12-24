@@ -11,7 +11,7 @@ use std::fmt::Write as _;
 use std::io::Write as _;
 use std::process::ExitCode;
 
-use dutchman_skp::{Document, Limits, OpenReason};
+use dutchman_skp::{Document, Limits, OpenReason, Options};
 
 #[path = "common/placed.rs"]
 mod placed;
@@ -47,7 +47,11 @@ pub fn run(args: &[OsString]) -> Result<String, (u8, String)> {
     let names = !flags.is_empty();
     let bytes =
         std::fs::read(file).map_err(|why| (1_u8, format!("the file can't be read: {why}")))?;
-    let doc = dutchman_skp::read(&bytes, &Limits::default())
+    let options = Options {
+        wires: true,
+        ..Options::default()
+    };
+    let doc = dutchman_skp::read_with(&bytes, &Limits::default(), &options)
         .map_err(|why| (1_u8, refusal(&why.to_string(), names)))?;
     Ok(describe(&doc, names))
 }
@@ -76,6 +80,7 @@ pub fn refusal(why: &str, names: bool) -> String {
 struct Tag {
     placements: usize,
     bodies: usize,
+    wires: usize,
 }
 
 /// What a document holds, in lines. Names are escaped, so none can add a line of its own.
@@ -94,7 +99,7 @@ pub fn describe(doc: &Document, names: bool) -> String {
         }
     ));
     line(format_args!(
-        "Bodies and what is in them count once per part, however often it is placed."
+        "Bodies, what is in them, and wires count once per part, however often it is placed."
     ));
 
     let version = doc.version.as_deref().unwrap_or("not known");
@@ -104,7 +109,7 @@ pub fn describe(doc: &Document, names: bool) -> String {
             "Overall size: {x:.2} x {y:.2} x {z:.2} mm, hidden things included \
              (from a box around each part, so parts turned at an angle can make it too large)"
         )),
-        None => line(format_args!("Overall size: none, no faces are placed")),
+        None => line(format_args!("Overall size: none, no faces or wires are placed")),
     }
     let loose = if doc.root.is_some() {
         ", one of them the loose geometry"
@@ -137,6 +142,21 @@ pub fn describe(doc: &Document, names: bool) -> String {
         doc.thin_faces, doc.bent_faces, doc.invalid_faces, doc.unchecked_faces
     ));
 
+    let wires = || doc.parts.iter().flat_map(|part| &part.wires);
+    let closed = wires().filter(|wire| wire.closed).count();
+    let arcs = || wires().flat_map(|wire| &wire.arcs);
+    let circles = arcs().filter(|arc| arc.sweep == std::f64::consts::TAU);
+    let circles = circles.count();
+    line(format_args!(
+        "Wires, of edges that no face uses: {closed} closed, {} open",
+        wires().count() - closed
+    ));
+    line(format_args!(
+        "Arcs in wires: {}, and {}",
+        count(circles, "full circle", "full circles"),
+        count(arcs().count() - circles, "other", "others"),
+    ));
+
     let on_faces = || faces().filter_map(|face| face.color);
     let on_placements = || doc.instances.iter().filter_map(|instance| instance.color);
     let colors: HashSet<[u8; 4]> = on_faces().chain(on_placements()).collect();
@@ -149,18 +169,21 @@ pub fn describe(doc: &Document, names: bool) -> String {
 
     let tags = tags(doc);
     line(format_args!(
-        "Tags on placements and whole bodies: {}",
+        "Tags on placements, whole bodies, and wires: {}",
         tags.len()
     ));
     for (number, (name, tag)) in (1..).zip(&tags) {
         let placements = count(tag.placements, "placement", "placements");
         let bodies = count(tag.bodies, "body", "bodies");
+        let wires = count(tag.wires, "wire", "wires");
         if names {
             line(format_args!(
-                "  Tag {number}, {name:?}: {placements}, {bodies}"
+                "  Tag {number}, {name:?}: {placements}, {bodies}, {wires}"
             ));
         } else {
-            line(format_args!("  Tag {number}: {placements}, {bodies}"));
+            line(format_args!(
+                "  Tag {number}: {placements}, {bodies}, {wires}"
+            ));
         }
     }
     line(format_args!(
@@ -168,17 +191,26 @@ pub fn describe(doc: &Document, names: bool) -> String {
         doc.unnamed_tags
     ));
     line(format_args!(
+        "Wires with an unnamed tag: {}",
+        doc.unnamed_wires
+    ));
+    line(format_args!(
         "Faces with a tag that is lost, as others of the same body or cavity differ: {}",
         doc.untagged_faces
     ));
     let hidden = doc.instances.iter().filter(|instance| instance.hidden);
     line(format_args!(
-        "Hidden: {}, {}",
+        "Hidden: {}, {}, {}",
         count(hidden.count(), "placement", "placements"),
         count(
             bodies().filter(|body| body.hidden).count(),
             "body",
             "bodies"
+        ),
+        count(
+            wires().filter(|wire| wire.hidden).count(),
+            "wire",
+            "wires"
         ),
     ));
     line(format_args!(
@@ -227,8 +259,8 @@ fn count(number: usize, one: &str, many: &str) -> String {
     format!("{number} {}", if number == 1 { one } else { many })
 }
 
-/// The size of the placed model. Only the corners of the box around a part are placed, so many
-/// copies of a part with many faces stay cheap.
+/// The size of the placed model, by the corners of its faces and wires. Only the corners of the box
+/// around a part are placed, so many copies of a part with many faces stay cheap.
 fn size(doc: &Document) -> Option<[f64; 3]> {
     let boxes: Vec<Option<Bounds>> = doc
         .parts
@@ -236,7 +268,8 @@ fn size(doc: &Document) -> Option<[f64; 3]> {
         .map(|part| {
             let faces = part.bodies.iter().flat_map(|body| body.all_faces());
             let mut bounds = None;
-            for &point in faces.flat_map(|face| &face.outer) {
+            let wires = part.wires.iter().flat_map(|wire| &wire.points);
+            for &point in faces.flat_map(|face| &face.outer).chain(wires) {
                 bounds.get_or_insert(Bounds::EMPTY).add(point);
             }
             bounds
@@ -270,10 +303,17 @@ fn depth(doc: &Document) -> usize {
 fn tags(doc: &Document) -> Vec<(&str, Tag)> {
     let mut tags: Vec<(&str, Tag)> = Vec::new();
     let mut known: HashMap<&str, usize> = HashMap::new();
-    let placements = doc.instances.iter().map(|instance| (&instance.layer, true));
+    // Which count each one adds to.
+    let placement = |tag: &mut Tag| tag.placements += 1;
+    let body = |tag: &mut Tag| tag.bodies += 1;
+    let wire = |tag: &mut Tag| tag.wires += 1;
+    let placements = doc.instances.iter();
+    let placements = placements.map(|instance| (&instance.layer, placement as fn(&mut Tag)));
     let bodies = doc.parts.iter().flat_map(|part| &part.bodies);
-    let bodies = bodies.map(|body| (&body.layer, false));
-    for (layer, placement) in placements.chain(bodies) {
+    let bodies = bodies.map(|found| (&found.layer, body as fn(&mut Tag)));
+    let wires = doc.parts.iter().flat_map(|part| &part.wires);
+    let wires = wires.map(|found| (&found.layer, wire as fn(&mut Tag)));
+    for (layer, add) in placements.chain(bodies).chain(wires) {
         let Some(name) = layer.as_deref() else {
             continue;
         };
@@ -281,12 +321,7 @@ fn tags(doc: &Document) -> Vec<(&str, Tag)> {
             tags.push((name, Tag::default()));
             tags.len() - 1
         });
-        let tag = &mut tags[index].1;
-        *if placement {
-            &mut tag.placements
-        } else {
-            &mut tag.bodies
-        } += 1;
+        add(&mut tags[index].1);
     }
     tags
 }

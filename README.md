@@ -11,12 +11,12 @@ It builds on the native Rust reader of [OpenSKP](https://github.com/iamahsanmehm
 ## Status
 
 Early. `dutchman_skp::read` returns planar faces with their holes, bodies marked closed or open,
-each component once, and every placement with its transform, in millimeters. An open body says why:
-how many edges have one face or three or more, or that it is one-sided or flat, or has a face
-without a plane, and one place to look. A file that is seen to be damaged, or could only be read in part, is refused with a clear
-error. So is a file without any faces, and one that is too large, packed or unpacked. Not all damage
-can be seen: some leaves a file that reads as complete with less in it. `tests/damaged.rs` lists the
-known cases.
+each component once, and every placement with its transform, in millimeters. `read_with` also
+returns drawn lines when asked, as below. An open body says why: how many edges have one face or
+three or more, or that it is one-sided or flat, or has a face without a plane, and one place to look. A file that is seen to be damaged, or could only be read in
+part, is refused with a clear error. So is a file without any faces, unless it has lines and those
+are asked for, and one that is too large, packed or unpacked. Not all damage can be seen: some
+leaves a file that reads as complete with less in it. `tests/damaged.rs` lists the known cases.
 
 Tags (layers) come with their names, and what is hidden, directly, through its tag, or through a
 folder its tag is in, is marked: on placements, and on the outside of a body or a cavity as a whole.
@@ -31,11 +31,27 @@ tag. `Document::unnamed_tags` counts the faces where it isn't.
 Paint comes as a color with its opacity, on the side of a face that shows, or on a whole placement.
 Textures are left out, and only their base color is kept.
 
-Also left out are imported pictures, edges that no face uses, texts, dimensions, guides, section
-planes, scenes, and components that are placed nowhere. `Document::left_out` counts each kind, and
-textured materials, so that a caller can tell the user. Section planes are counted only in files
-from before SketchUp 2021. A file without any faces that has some of these is refused with
-`Error::NoFaces`, which says what it holds.
+Also left out are imported pictures, edges that no face uses (unless asked for), texts, dimensions,
+guides, section planes, scenes, and components that are placed nowhere. `Document::left_out` counts
+each kind, and textured materials, so that a caller can tell the user. Section planes are counted
+only in files from before SketchUp 2021. A file without any faces that has some of these is refused
+with `Error::NoFaces`, which says what it holds.
+
+`read_with` with `Options { wires: true, ..Options::default() }` returns the edges that no face uses,
+in `Part::wires`, and then a drawing without any faces is read too, such as outlines for a laser
+cutter. A wire is a chain of such edges, open or closed, with its points in order. It ends where
+three or more of them meet, where the tag changes, and where hidden edges begin. Hidden edges come in
+wires of their own, marked as hidden. Soft and smooth edges are in wires like any others, and are not
+marked. Edges of faces are in no wire. `Document::unnamed_wires` counts the wires whose tag has no
+known name, and `LeftOut::edges` then counts only edges with both ends in one place or without a
+usable end.
+
+Arcs and circles that the file states come in `Wire::arcs`, each with its center, radius, axis,
+start, and sweep, and the segments of the wire it stands for. The points stay as they are. Nothing is
+fitted: a corner off the circle by more than a millionth of the radius, an edge that turns more than
+30 degrees, or an angle other than the stated one leaves straight edges. Where only some edges of an
+arc are in a wire, it has that part of the arc. `Document::with_rigid_placements` scales wires as it
+does faces, and an arc that an uneven scale makes no part of a circle becomes its straight edges.
 
 The model also comes with the SketchUp version in its header, and each part has the GUID of its
 definition. Files since SketchUp 2021 name the unit they show lengths in. Every length we return is
@@ -71,10 +87,10 @@ faces whose loops cross or touch, or have a hole outside, and `Document::uncheck
 too many corners to check, or wrong in very many places. Reading a file has a bound on the
 comparing, and so has each call of `with_rigid_placements`; faces past it count as unchecked too.
 
-Round shapes come as flat faces. `read_with` with `Options { cylinders: true }` also reports right
-circular cylinders, full and partial, in `Body::cylinders`, with the faces each one stands for and
-the points of its two rims, so that the faces beside it can take the same arcs. A cylinder is
-reported only where the file states two arcs of one radius on one axis, joined by faces with soft
+Round shapes come as flat faces. `read_with` with `Options { cylinders: true, ..Options::default() }`
+also reports right circular cylinders, full and partial, in `Body::cylinders`, with the faces each
+one stands for and the points of its two rims, so that the faces beside it can take the same arcs. A
+cylinder is reported only where the file states two arcs of one radius on one axis, joined by faces with soft
 or smooth edges that turn at most 30 degrees each, with every corner on its arc, flat ends, and no
 edge of the same body between the facets and the true surface. Of two cylinders of one body with
 parallel axes, neither is reported when their true circles cross, or one enters the space between
@@ -95,10 +111,10 @@ cargo run -q --release --example describe -- file.skp
 ```
 
 This prints what the reader found: the overall size, and counts of parts, placements, bodies, faces,
-colors, tags, and hidden things. It leaves out the names of parts, placements, and tags, so you can
-put the text in a bug report in place of a private file. `--names` adds them. Without `-q`, cargo
-prints the name of the file too. If a line still names it, as after a crash, take it out. Never
-attach a private file or one from 3D Warehouse.
+wires with their arcs, colors, tags, and hidden things. A file with only lines is read too.
+It leaves out the names of parts, placements, and tags, so you can put the text in a bug report in
+place of a private file. `--names` adds them. Without `-q`, cargo prints the name of the file too.
+If a line still names it, as after a crash, take it out. Never attach a private file or one from 3D Warehouse.
 
 ## Running the tests
 

@@ -967,6 +967,7 @@ mod tests {
             name: String::new(),
             guid: None,
             bodies,
+            wires: Vec::new(),
         };
         let left = Cell::new(MOST_COMPARED);
         let (invalid, unchecked) = count(std::slice::from_ref(&part), &[], &[], &left);
@@ -1449,6 +1450,7 @@ mod tests {
                 name: String::new(),
                 guid: None,
                 bodies,
+                wires: Vec::new(),
             }],
             instances: vec![crate::Instance {
                 part: 0,

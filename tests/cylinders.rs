@@ -46,7 +46,10 @@ fn a_round_bar_from_a_file_is_a_cylinder_only_when_asked_for() {
     let bytes = round_bar();
     let limits = Limits::default();
     let plain = read(&bytes, &limits).unwrap();
-    let options = Options { cylinders: true };
+    let options = Options {
+        cylinders: true,
+        ..Options::default()
+    };
     let round = read_with(&bytes, &limits, &options).unwrap();
     let body = |doc: &dutchman_skp::Document| doc.parts[0].bodies[0].clone();
     assert!(body(&plain).cylinders.is_empty());

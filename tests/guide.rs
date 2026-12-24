@@ -136,7 +136,11 @@ fn links_lead_to_files_and_headings_that_are_there() {
 fn anchor(heading: &str) -> String {
     let heading = heading.trim_start_matches('#').trim().to_lowercase();
     let stays = |c: &char| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_');
-    heading.chars().filter(stays).map(|c| if c == ' ' { '-' } else { c }).collect()
+    heading
+        .chars()
+        .filter(stays)
+        .map(|c| if c == ' ' { '-' } else { c })
+        .collect()
 }
 
 #[test]

@@ -225,7 +225,10 @@ fn the_flat_sides_of_part_of_a_ball_get_arcs_both_ways() {
     let mut back: Vec<Point> = rims.iter().rev().map(|rim| rim[rim.len() - 1]).collect();
     back.push(center);
     let body = Body {
-        faces: [bottom, front, back].iter().map(|ring| face(ring)).collect(),
+        faces: [bottom, front, back]
+            .iter()
+            .map(|ring| face(ring))
+            .collect(),
         turned: vec![ball],
         ..Body::default()
     };

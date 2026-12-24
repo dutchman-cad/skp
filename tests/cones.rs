@@ -44,7 +44,10 @@ fn bar(top: f64, painted: bool) -> Vec<u8> {
 }
 
 fn body(bytes: &[u8], cylinders: bool) -> Body {
-    let options = Options { cylinders };
+    let options = Options {
+        cylinders,
+        ..Options::default()
+    };
     let mut doc = read_with(bytes, &Limits::default(), &options).unwrap();
     doc.parts.remove(0).bodies.remove(0)
 }

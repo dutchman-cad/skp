@@ -2,7 +2,7 @@
 //! slivers, by triangulation or by lines drawn across them.
 
 use std::cell::Cell;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::HashMap;
 
 use openskp::EntityId;
 
@@ -26,30 +26,31 @@ const MOST_TRIES: u8 = 8;
 struct Across {
     /// Where the sides of each face start in `other`.
     starts: Vec<usize>,
-    /// The face across, which is the face itself when it walks the edge twice.
-    other: Vec<Option<usize>>,
+    /// The face across, which is the face itself when it walks the edge twice, and whether both
+    /// walks go the same way.
+    other: Vec<Option<(usize, bool)>>,
 }
 
 impl Across {
     fn new(faces: &[Bounded]) -> Across {
         let mut starts = Vec::with_capacity(faces.len());
         let count = faces.iter().map(|face| face.edges.len()).sum();
-        let mut uses: Vec<(EntityId, usize, usize)> = Vec::with_capacity(count);
+        let mut uses: Vec<(EntityId, usize, usize, bool)> = Vec::with_capacity(count);
         for (index, face) in faces.iter().enumerate() {
             starts.push(uses.len());
             for side in &face.edges {
-                uses.push((side.edge, uses.len(), index));
+                uses.push((side.edge, uses.len(), index, side.forward));
             }
         }
         uses.sort_unstable();
         let mut other = vec![None; uses.len()];
         for users in uses.chunk_by(|a, b| a.0 == b.0) {
-            let &[(_, one, a), (_, two, b)] = users else {
+            let &[(_, one, a, way), (_, two, b, back)] = users else {
                 continue;
             };
             for (side, face) in [(one, b), (two, a)] {
                 if let Some(slot) = other.get_mut(side) {
-                    *slot = Some(face);
+                    *slot = Some((face, way == back));
                 }
             }
         }
@@ -57,7 +58,7 @@ impl Across {
     }
 
     /// The faces across the sides of one face, in the order of its sides.
-    fn of(&self, face: usize) -> impl Iterator<Item = Option<usize>> + '_ {
+    fn of(&self, face: usize) -> impl Iterator<Item = Option<(usize, bool)>> + '_ {
         let from = self.starts.get(face).copied();
         let others = from.and_then(|from| self.other.get(from..));
         others.unwrap_or_default().iter().copied()
@@ -78,17 +79,22 @@ pub(crate) fn coplanar(
 #[derive(Default)]
 pub(crate) struct Joins {
     joined: HashMap<usize, Bounded>,
-    gone: HashSet<usize>,
+    /// For each face, whether it goes. Nothing when no face is joined.
+    gone: Vec<bool>,
 }
 
 impl Joins {
+    fn stays(&self, index: usize) -> bool {
+        self.gone.get(index) != Some(&true)
+    }
+
     /// The faces there are once these joins are made in `faces`.
     pub(crate) fn seen<'a>(
         &'a self,
         faces: &'a [Bounded],
     ) -> impl Iterator<Item = &'a Bounded> + Clone {
         let kept = faces.iter().enumerate();
-        let kept = kept.filter(move |(index, _)| !self.gone.contains(index));
+        let kept = kept.filter(move |&(index, _)| self.stays(index));
         kept.map(move |(index, face)| self.joined.get(&index).unwrap_or(face))
     }
 
@@ -97,10 +103,13 @@ impl Joins {
         if self.joined.is_empty() {
             return faces;
         }
-        let kept = faces.into_iter().enumerate();
-        let kept = kept.filter(|(index, _)| !self.gone.contains(index));
-        kept.map(|(index, face)| self.joined.remove(&index).unwrap_or(face))
-            .collect()
+        let mut out = Vec::with_capacity(faces.len());
+        for (index, face) in faces.into_iter().enumerate() {
+            if self.stays(index) {
+                out.push(self.joined.remove(&index).unwrap_or(face));
+            }
+        }
+        out
     }
 }
 
@@ -115,27 +124,35 @@ pub(crate) fn find_joins(faces: &[Bounded], closed: bool, limit: f64, left: &Cel
     let over = Across::new(faces);
     // Largest first, as the largest face gives the steadiest plane.
     let mut order: Vec<usize> = (0..faces.len()).collect();
-    let size = |index: &usize| areas.get(*index).map_or(0.0, |&area| length(area));
+    let sizes: Vec<f64> = areas.iter().map(|&area| length(area)).collect();
+    let size = |index: &usize| sizes.get(*index).copied().unwrap_or(0.0);
     order.sort_by(|a, b| size(b).total_cmp(&size(a)));
     let mut tries = vec![(0_u8, usize::MAX); faces.len()];
-    let mut taken = vec![false; faces.len()];
+    let mut taken = vec![None; faces.len()];
     let mut joined: HashMap<usize, Bounded> = HashMap::new();
-    let mut gone: HashSet<usize> = HashSet::new();
+    let mut gone = Vec::new();
     for seed in order {
         let Some(region) = region(seed, faces, &areas, &over, closed, &mut tries, &mut taken)
         else {
             continue;
         };
         let first = region.iter().copied().min();
-        if let Some((first, face)) = first.zip(join(&region, faces, &areas, &over, (limit, left))) {
+        let face = join(&region, faces, &areas, (&over, taken.as_slice()), (limit, left));
+        if let Some((first, face)) = first.zip(face) {
             joined.insert(first, face);
-            gone.extend(region.into_iter().filter(|&index| index != first));
+            gone.resize(faces.len(), false);
+            for index in region.into_iter().filter(|&index| index != first) {
+                if let Some(gone) = gone.get_mut(index) {
+                    *gone = true;
+                }
+            }
         }
     }
     Joins { joined, gone }
 }
 
-/// The faces around `seed` that lie in its plane, or nothing when it is alone.
+/// The faces around `seed` that lie in its plane, or nothing when it is alone. `taken` gets the seed
+/// for each of them, and has that of the region of every other face that is in one.
 fn region(
     seed: usize,
     faces: &[Bounded],
@@ -143,11 +160,14 @@ fn region(
     over: &Across,
     closed: bool,
     tries: &mut [(u8, usize)],
-    taken: &mut [bool],
+    taken: &mut [Option<usize>],
 ) -> Option<Vec<usize>> {
-    let claim = |taken: &mut [bool], index: usize| {
-        let slot = taken.get_mut(index);
-        slot.is_some_and(|slot| !std::mem::replace(slot, true))
+    let claim = |taken: &mut [Option<usize>], index: usize| match taken.get_mut(index) {
+        Some(slot) if slot.is_none() => {
+            *slot = Some(seed);
+            true
+        }
+        _ => false,
     };
     let area = *areas.get(seed)?;
     let size = length(area);
@@ -158,11 +178,13 @@ fn region(
     let look = faces.get(seed)?;
     let base = *look.face.outer.first()?;
     let mut region = vec![seed];
-    let mut queue = VecDeque::from([seed]);
-    while let Some(index) = queue.pop_front() {
+    // Those from here on are not looked around yet.
+    let mut at = 0;
+    while let Some(&index) = region.get(at) {
+        at += 1;
         let sides = faces.get(index)?.edges.len();
-        for next in over.of(index).take(sides).flatten() {
-            if next == index || taken.get(next) != Some(&false) {
+        for (next, _) in over.of(index).take(sides).flatten() {
+            if next == index || taken.get(next) != Some(&None) {
                 continue;
             }
             let (Some(face), Some(&other)) = (faces.get(next), areas.get(next)) else {
@@ -185,7 +207,6 @@ fn region(
             let off = |&point: &Point| dot(minus(point, base), normal).abs() > OFF_PLANE;
             if !face.loops().flatten().any(off) && claim(taken, next) {
                 region.push(next);
-                queue.push_back(next);
             }
         }
     }
@@ -197,25 +218,24 @@ fn join(
     region: &[usize],
     faces: &[Bounded],
     areas: &[Point],
-    over: &Across,
+    (over, taken): (&Across, &[Option<usize>]),
     (limit, left): (f64, &Cell<usize>),
 ) -> Option<Bounded> {
-    let within: HashSet<usize> = region.iter().copied().collect();
+    let within = |face: usize| taken.get(face).copied().flatten() == region.first().copied();
     // Each side of the region with its face and the one across.
     let sides = region
         .iter()
         .filter_map(|&index| Some((index, faces.get(index)?)))
         .flat_map(|(index, face)| {
             let sides = face.edges.iter().zip(over.of(index));
-            sides.map(move |(side, other)| (side, other.filter(|&other| other != index)))
+            sides.map(move |(side, other)| (side, other.filter(|&(other, _)| other != index)))
         });
-    let mut crossed: HashMap<EntityId, bool> = HashMap::new();
     let mut from: HashMap<EntityId, Side> = HashMap::new();
     let mut order = Vec::new();
     for (side, other) in sides {
-        if other.is_some_and(|other| within.contains(&other)) {
+        if let Some((_, alike)) = other.filter(|&(other, _)| within(other)) {
             // Both faces must walk the edge they share in opposite directions.
-            if crossed.insert(side.edge, side.forward) == Some(side.forward) {
+            if alike {
                 return None;
             }
         } else if from.insert(side.from.0, *side).is_some() {
@@ -366,10 +386,11 @@ mod tests {
             let loops: Vec<[&[usize]; 1]> = loops.iter().map(|l| [l.as_slice()]).collect();
             let loops: Vec<_> = loops.iter().map(|l| (l.as_slice(), PLAIN)).collect();
             let faces = faces(&points, &loops);
-            let mut uses: HashMap<EntityId, Vec<usize>> = HashMap::new();
+            let mut uses: HashMap<EntityId, Vec<(usize, bool)>> = HashMap::new();
             for (index, face) in faces.iter().enumerate() {
                 for side in &face.edges {
-                    uses.entry(side.edge).or_default().push(index);
+                    let users = uses.entry(side.edge).or_default();
+                    users.push((index, side.forward));
                 }
             }
             let across = Across::new(&faces);
@@ -377,7 +398,9 @@ mod tests {
                 for (side, other) in face.edges.iter().zip(across.of(index)) {
                     let users = &uses[&side.edge];
                     let wanted = match users.as_slice() {
-                        &[a, b] => Some(if a == index { b } else { a }),
+                        &[(a, way), (b, back)] => {
+                            Some((if a == index { b } else { a }, way == back))
+                        }
                         _ => None,
                     };
                     assert_eq!(other, wanted);

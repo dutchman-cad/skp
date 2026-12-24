@@ -6,8 +6,8 @@ use std::collections::{HashMap, HashSet};
 use crate::flat::{self, copy_flaw, flaw};
 use crate::loops::{self, Check, MOST_COMPARED, SHORT};
 use crate::{
-    Body, Cavity, Cylinder, Document, Error, Face, Instance, Limits, Note, Open, OpenReason, Part,
-    Point,
+    Body, Cavity, Cylinder, Dimension, Document, Error, Face, Instance, Limits, Note, Open,
+    OpenReason, Part, Point,
 };
 
 pub(crate) type Linear = [[f64; 3]; 3];
@@ -221,7 +221,8 @@ fn bytes(part: &Part) -> usize {
     let texts = [&part.guid, &part.description].into_iter().flatten();
     let texts = part.name.len() + texts.map(String::len).sum::<usize>();
     let notes = part.notes.iter().map(Note::bytes).sum::<usize>();
-    size_of::<Part>() + texts + notes + bodies.sum::<usize>()
+    let dimensions = part.dimensions.iter().map(Dimension::bytes).sum::<usize>();
+    size_of::<Part>() + texts + notes + dimensions + bodies.sum::<usize>()
 }
 
 fn broken() -> Error {
@@ -278,6 +279,9 @@ fn scaled(
     if moved {
         for note in &mut part.notes {
             note.rescale(rest)?;
+        }
+        for dimension in &mut part.dimensions {
+            dimension.rescale(rest, scale)?;
         }
     }
     {
@@ -580,6 +584,19 @@ fn minus([a, b, c]: Point, [x, y, z]: Point, times: f64) -> Point {
 
 fn length(p: Point) -> f64 {
     dot(p, p).sqrt()
+}
+
+/// A direction at length one, or nothing for one that is not finite or has no length.
+pub(crate) fn unit_of(p: Point) -> Option<Point> {
+    let [x, y, z] = p.map(f64::abs);
+    let largest = x.max(y).max(z);
+    // Divided first, as the squares of very small and very large numbers are lost.
+    unit(p.map(|value| value / largest), 1.0)
+}
+
+/// The direction something that runs along `p` has after a scale.
+pub(crate) fn direction(scale: &Linear, p: Point) -> Option<Point> {
+    unit_of(apply(scale, p))
 }
 
 /// `p` at length one, or nothing when it is too short beside `largest` to have a direction.
@@ -886,6 +903,17 @@ mod tests {
         let stretched = [[0.5, 0.0, 0.0], [0.0, 2.0, 0.0], [0.0, 0.0, 0.5]];
         assert_eq!(spent(alike), one);
         assert!(spent(stretched) > one);
+    }
+
+    #[test]
+    fn a_direction_has_length_one_however_long_it_was() {
+        for size in [1e-300, 1.0, 1e300] {
+            let [x, y, z] = unit_of([3.0 * size, 0.0, 4.0 * size]).unwrap();
+            assert!(close(&[x, y, z], &[0.6, 0.0, 0.8]), "{size}");
+        }
+        for none in [[0.0; 3], [f64::NAN, 1.0, 0.0], [f64::INFINITY, 1.0, 0.0]] {
+            assert_eq!(unit_of(none), None, "{none:?}");
+        }
     }
 
     #[test]

@@ -7,7 +7,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use openskp::{CoEdge, Definition, EntityId, SkpModel};
 
 use crate::cylinders;
+use crate::dimensions;
 use crate::flat;
+use crate::header;
 use crate::info;
 use crate::loops;
 use crate::materials;
@@ -55,13 +57,13 @@ pub(crate) fn document(
         ..Document::default()
     };
     let tags = Tags::new(model);
-    let look = Look { model, tags: &tags };
+    let look = Look::new(model, &tags);
     let mut budget = Budget::new(limits);
     budget.cylinder_work = options.cylinders.then_some(0);
     doc.name = budget.stated(&model.name)?;
     doc.description = budget.stated(&model.description)?;
     doc.materials = materials::read(model, &mut budget)?;
-    if holds_any(model.root()) {
+    if holds_any(model.root(), look.older) {
         doc.root = Some(0);
         let root = part(model.root(), "Model", &look, &mut budget, 1.0)?;
         doc.parts.push(root);
@@ -95,8 +97,11 @@ fn unplaced_groups(model: &SkpModel) -> usize {
 }
 
 /// Whether a part made of the definition would have anything in it.
-fn holds_any(definition: &Definition) -> bool {
-    !definition.faces.is_empty() || definition.texts.iter().any(|text| notes::place(text).is_some())
+fn holds_any(definition: &Definition, older: bool) -> bool {
+    let (mut texts, mut dimensions) = (definition.texts.iter(), definition.dimensions.iter());
+    !definition.faces.is_empty()
+        || texts.any(|text| notes::place(text).is_some())
+        || dimensions.any(|dimension| dimensions::place(dimension, older).is_some())
 }
 
 /// One placement still to visit.
@@ -115,7 +120,7 @@ fn place(
     budget: &mut Budget,
     doc: &mut Document,
 ) -> Result<Vec<f64>, Error> {
-    let Look { model, tags } = *look;
+    let Look { model, tags, .. } = *look;
     // Made after the walk, when the scales they are placed at are known.
     let first = doc.parts.len();
     let mut found = Vec::new();
@@ -275,9 +280,19 @@ fn transform(matrix: &[f64]) -> Result<[f64; 16], Error> {
 struct Look<'a> {
     model: &'a SkpModel,
     tags: &'a Tags,
+    /// The file is from before SketchUp 2021.
+    older: bool,
 }
 
-impl Look<'_> {
+impl<'a> Look<'a> {
+    fn new(model: &'a SkpModel, tags: &'a Tags) -> Self {
+        Look {
+            model,
+            tags,
+            older: header::says_older(&model.version),
+        }
+    }
+
     fn paint(&self, material: Option<EntityId>) -> Option<Paint> {
         let index = self.model.material_index(material?)?;
         let color = materials::color(self.model.materials.get(index)?);
@@ -320,6 +335,7 @@ fn part(
         description: budget.stated(&definition.description)?,
         bodies: bodies(definition, faces, (&stuck, limit), look.tags, budget)?,
         notes: notes::read(definition, look.tags, budget)?,
+        dimensions: dimensions::read(definition, look.older, look.tags, budget)?,
     })
 }
 
@@ -1114,7 +1130,7 @@ pub(crate) mod tests {
     fn untagged(definition: &Definition) -> Result<Part, Error> {
         let model = &SkpModel::default();
         let tags = &Tags::new(model);
-        let look = Look { model, tags };
+        let look = Look::new(model, tags);
         let budget = &mut Budget::new(&Limits::default());
         part(definition, "", &look, budget, 1.0)
     }
@@ -1429,7 +1445,7 @@ pub(crate) mod tests {
         let definition = shape(&points, &faces);
         let model = &SkpModel::default();
         let tags = &Tags::new(model);
-        let look = Look { model, tags };
+        let look = Look::new(model, tags);
         let mut faces: Vec<Bounded> = definition
             .faces
             .values()
@@ -1502,7 +1518,7 @@ pub(crate) mod tests {
         let definition = shape(&points, &faces);
         let model = &SkpModel::default();
         let tags = &Tags::new(model);
-        let look = Look { model, tags };
+        let look = Look::new(model, tags);
         let made = definition.faces.values();
         let made = made
             .enumerate()

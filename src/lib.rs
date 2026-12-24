@@ -20,6 +20,7 @@
 )]
 
 mod cylinders;
+mod dimensions;
 mod flat;
 mod folders;
 mod header;
@@ -42,6 +43,7 @@ mod tags;
 use std::fmt;
 
 pub use cylinders::Cylinder;
+pub use dimensions::{Dimension, Offset};
 pub use info::Unit;
 pub use left_out::LeftOut;
 pub use materials::Material;
@@ -130,6 +132,8 @@ pub struct Part {
     pub bodies: Vec<Body>,
     /// The texts and labels drawn in it.
     pub notes: Vec<Note>,
+    /// The linear dimensions drawn in it.
+    pub dimensions: Vec<Dimension>,
 }
 
 /// A placement of a [`Part`]. `parent` is the instance it is nested in (`None` at the model

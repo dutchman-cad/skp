@@ -170,6 +170,14 @@ pub fn describe(doc: &Document, names: bool) -> String {
         notes().filter(|note| note.hidden).count()
     ));
 
+    let dimensions = || doc.parts.iter().flat_map(|part| &part.dimensions);
+    line(format_args!(
+        "Dimensions: {}, {} of them hidden, {} with a typed text",
+        dimensions().count(),
+        dimensions().filter(|dimension| dimension.hidden).count(),
+        dimensions().filter(|dimension| dimension.text.is_some()).count()
+    ));
+
     let tags = tags(doc);
     line(format_args!(
         "Tags on placements and whole bodies: {}",

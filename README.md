@@ -36,8 +36,13 @@ picture, and faces and placements say which one they have. The pictures themselv
 Texts and labels are in `Part::notes`, with their words, the point they are about, and where the
 words are. Which corner or face that point is on is left out.
 
-Also left out are imported pictures, edges that no face uses, dimensions, guides, section planes,
-scenes, components that are placed nowhere, and texts about a point that can't be found.
+Linear dimensions are in `Part::dimensions`, with both ends, how far the line is from them, and the
+text someone typed in place of the length, if they did. The length is computed from the ends, as the
+file doesn't state it. OpenSKP doesn't read dimensions of radius and diameter.
+
+Also left out are imported pictures, edges that no face uses, guides, section planes, scenes,
+components that are placed nowhere, texts about a point that can't be found, and dimensions with an
+end that can't be found or a line held to a direction we don't know.
 `Document::left_out` counts each kind, and textured materials, so that a caller can tell the user. A
 file without any faces that has some of all this is refused with `Error::NoFaces`, which says what it
 holds.

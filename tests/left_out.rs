@@ -6,8 +6,8 @@ mod common;
 use common::{doubles, number, pack, record, shape, Polygon, HEADER};
 use dutchman_skp::{read, Document, Error, Label, LeftOut, Limits};
 use openskp::create::{
-    create, DefinitionOptions, FaceOptions, GuideOptions, InstanceOptions, PolylineOptions,
-    SkpBuilder, TextOptions, TextureMaterialOptions,
+    create, DefinitionOptions, DimensionOptions, FaceOptions, GuideOptions, InstanceOptions,
+    PolylineOptions, SkpBuilder, TextOptions, TextureMaterialOptions,
 };
 
 const SQUARE: [[f64; 3]; 4] = [
@@ -66,13 +66,37 @@ fn each_kind_in_a_part_placed_three_times_counts_once() {
     let expected = LeftOut {
         textures: 1,
         edges: 2,
-        dimensions: 1,
         guides: 2,
         section_planes: 1,
         ..LeftOut::default()
     };
     assert_eq!(document.left_out, expected);
-    assert_eq!(document.parts[0].notes[0].text, "note");
+    let part = &document.parts[0];
+    assert_eq!(part.notes[0].text, "note");
+    let [dimension] = part.dimensions.as_slice() else {
+        panic!("{:?}", part.dimensions);
+    };
+    assert_eq!(dimension.ends, [[0.0; 3], [254.0, 0.0, 0.0]]);
+    assert!((dimension.length - 254.0).abs() < 1e-9);
+    assert_eq!((&dimension.text, dimension.hidden), (&None, false));
+}
+
+#[test]
+fn a_dimension_keeps_the_text_typed_for_it() {
+    let mut skp = create();
+    skp.add_face(&SQUARE, &FaceOptions::default()).unwrap();
+    let options = DimensionOptions {
+        hidden: true,
+        text: "about a foot".into(),
+        ..Default::default()
+    };
+    let (from, to) = ([0.0; 3], [10.0, 0.0, 0.0]);
+    skp.add_dimension_with_options(from, to, [0.0, 3.0, 0.0], &options)
+        .unwrap();
+    let document = document(skp).unwrap();
+    let found = &document.parts[document.root.unwrap()].dimensions[0];
+    assert_eq!(found.text.as_deref(), Some("about a foot"));
+    assert!(found.hidden && (found.length - 254.0).abs() < 1e-9);
 }
 
 #[test]
@@ -172,8 +196,13 @@ fn dimensions_of_packed_files_count_when_an_end_is_not_found() {
     let dimension = |b: &[u8]| record(0xCC5B, &[end(0xCD5B, &free), end(0xCE5B, b)].concat());
     let both = [dimension(&free), dimension(&lost)].concat();
     let expected = LeftOut {
-        dimensions: 2,
+        dimensions: 1,
         ..LeftOut::default()
     };
-    assert_eq!(packed(&both).unwrap().left_out, expected);
+    let document = packed(&both).unwrap();
+    assert_eq!(document.left_out, expected);
+    let [found] = document.parts[0].dimensions.as_slice() else {
+        panic!("{:?}", document.parts[0].dimensions);
+    };
+    assert_eq!((found.ends, found.length), ([[25.4; 3]; 2], 0.0));
 }

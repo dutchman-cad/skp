@@ -298,7 +298,7 @@ pub struct Options {
     /// Divide a body with walls inside into closed bodies, one for each room, which each have a copy
     /// of the walls between them. The outside does not change, and the volumes add up to what it
     /// holds. A wall that ends inside a room, with a free edge, divides nothing, and becomes a surface
-    /// body of its own. Where the faces around an edge have no certain order, a solid would touch
+    /// body of its own. Of faces that lie exactly on each other, one stays. Where the faces around an edge have no certain order, a solid would touch
     /// itself along an edge, or the outside has a gap, the body stays as it is, and so does a cavity
     /// with several rooms.
     /// [`Document::cells`] counts what was done.

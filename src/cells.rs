@@ -20,6 +20,9 @@ use crate::{Open, OpenReason, Point};
 /// order. Faces that close to one plane are joined into one elsewhere, too.
 const NEAR: f64 = 1e-4;
 
+/// How much the areas of two faces over the same edges may differ, beside the area.
+const SAME_AREA: f64 = 1e-6;
+
 /// Bounds the sides of faces looked at in a whole file. Past it, bodies stay as they are.
 const MOST_WORK: usize = 200_000_000;
 
@@ -34,6 +37,10 @@ pub struct Cells {
     /// Faces of walls that end inside a room, with a free edge, and so divide nothing. They are
     /// surface bodies now, beside the closed body around them.
     pub loose_faces: usize,
+    /// Faces that lay exactly on another one, over the same edges, and were left out, as the body
+    /// closes with one of them. The one that stays is one that shows, if any does, and then one with
+    /// paint. The tag and paint of the others are lost.
+    pub doubled_faces: usize,
 }
 
 impl Cells {
@@ -41,6 +48,7 @@ impl Cells {
         self.divided_bodies += other.divided_bodies;
         self.shared_faces += other.shared_faces;
         self.loose_faces += other.loose_faces;
+        self.doubled_faces += other.doubled_faces;
     }
 }
 
@@ -66,12 +74,14 @@ pub(crate) fn split(
         return None;
     }
     let mut edges: BTreeMap<EntityId, Vec<Walk>> = BTreeMap::new();
-    for (face, bounded) in piece.iter().enumerate() {
+    let doubles = doubles(piece);
+    let singles = piece.iter().zip(&doubles).enumerate();
+    for (face, (bounded, _)) in singles.filter(|(_, (_, of))| of.is_none()) {
         for &side in &bounded.edges {
             edges.entry(side.edge).or_default().push(Walk { face, side });
         }
     }
-    let roles = roles(piece, &edges);
+    let roles = roles(piece, &edges, &doubles);
     let kept = piece.iter().zip(&roles);
     let kept = kept.filter(|(_, role)| **role == Role::Kept);
     let mut kept = kept.map(|(face, _)| face);
@@ -124,6 +134,10 @@ pub(crate) fn split(
     let loose_faces = different(loose_faces.map(|face| face.source).collect());
     shells.extend(loose);
     let shared_faces = rooms.shared(piece);
+    let dropped = piece.iter().zip(&roles).filter(|(_, role)| {
+        matches!(role, Role::Double(of) if roles.get(*of) == Some(&Role::Kept))
+    });
+    let doubled_faces = different(dropped.map(|(face, _)| face.source).collect());
     Some(Split {
         closed,
         shells,
@@ -131,6 +145,7 @@ pub(crate) fn split(
             divided_bodies: usize::from(shared_faces > 0),
             shared_faces,
             loose_faces,
+            doubled_faces,
         },
     })
 }
@@ -142,11 +157,60 @@ enum Role {
     Kept,
     /// It has a free edge, or would have one without other loose faces.
     Loose,
+    /// It lies on this other one, which stands for both.
+    Double(usize),
+}
+
+/// For each face that lies exactly on another one, that other one.
+fn doubles(piece: &[Bounded]) -> Vec<Option<usize>> {
+    let mut over: HashMap<Vec<EntityId>, Vec<usize>> = HashMap::new();
+    for (index, face) in piece.iter().enumerate() {
+        let mut edges: Vec<EntityId> = face.edges.iter().map(|side| side.edge).collect();
+        edges.sort_unstable();
+        over.entry(edges).or_default().push(index);
+    }
+    let mut out = vec![None; piece.len()];
+    for same in over.into_values().filter(|same| same.len() > 1) {
+        // What shows and has paint tells more than what doesn't.
+        let best = same.iter().copied().min_by_key(|&index| {
+            let look = piece.get(index);
+            let plain = look.is_none_or(|face| face.front.is_none() && face.back.is_none());
+            (look.is_none_or(|face| face.hidden), plain, index)
+        });
+        let Some((best, area)) = best.and_then(|best| Some((best, whole_area(piece.get(best)?))))
+        else {
+            continue;
+        };
+        for index in same.into_iter().filter(|&index| index != best) {
+            let Some(other) = piece.get(index).map(whole_area) else {
+                continue;
+            };
+            // Flat faces over the same edges are the same but for their direction. Others may not be.
+            let apart = length(minus(area, other)).min(length(minus(area, other.map(|v| -v))));
+            if apart <= length(area) * SAME_AREA {
+                if let Some(slot) = out.get_mut(index) {
+                    *slot = Some(best);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The area of a face without its holes, along its normal.
+fn whole_area(bounded: &Bounded) -> Point {
+    let areas = bounded.loops().map(|points| area_vector(points));
+    areas.fold([0.0; 3], |[a, b, c], [x, y, z]| [a + x, b + y, c + z])
 }
 
 /// The role of each face. Leaving out one with a free edge can free an edge of the next.
-fn roles(piece: &[Bounded], edges: &BTreeMap<EntityId, Vec<Walk>>) -> Vec<Role> {
-    let mut roles = vec![Role::Kept; piece.len()];
+fn roles(
+    piece: &[Bounded],
+    edges: &BTreeMap<EntityId, Vec<Walk>>,
+    doubles: &[Option<usize>],
+) -> Vec<Role> {
+    let roles = doubles.iter().map(|of| of.map_or(Role::Kept, Role::Double));
+    let mut roles: Vec<Role> = roles.collect();
     let mut left: HashMap<EntityId, usize> = HashMap::new();
     let mut queue = Vec::new();
     for (&edge, walks) in edges {
@@ -217,9 +281,12 @@ impl Walls {
         }
         let mut walls: BTreeMap<usize, Vec<Bounded>> = BTreeMap::new();
         for (index, (face, role)) in piece.iter().zip(roles).enumerate() {
-            if *role != Role::Loose {
-                continue;
-            }
+            // One that lies on a loose face goes with it, as nothing closes with either.
+            let index = match *role {
+                Role::Loose => index,
+                Role::Double(of) if roles.get(of) == Some(&Role::Loose) => of,
+                _ => continue,
+            };
             let wall = self.groups.first(index);
             let around = solids.get(within.get(&wall)?)?.closed.as_ref().ok()?;
             let inside = |side: &Side| {

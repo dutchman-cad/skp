@@ -22,6 +22,7 @@
 )]
 
 mod attributes;
+mod by_id;
 mod cells;
 mod cones;
 mod cylinders;

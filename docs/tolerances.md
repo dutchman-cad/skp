@@ -101,8 +101,8 @@ size, which moves a corner 1 m away by up to about 0.001 mm.
 ## Is it round?
 
 These are in `cylinders.rs`. Cylinders, cones, and parts of balls and rings are held to them, and so
-are the arcs of wires (`Options::wires`) and of slab outlines (`Options::slabs`). In doubt, a surface
-stays faceted, and nothing is lost.
+are the arcs of wires (`Options::wires`) and of slab outlines (`Options::slabs`). In doubt, a
+surface stays faceted, and nothing is lost.
 
 | Constant | Value | What it decides | Why this size |
 |---|---|---|---|
@@ -166,8 +166,9 @@ These are in `scenes.rs`. Past either, a scene has no view.
 
 ## Is it a face?
 
-These are in `face_count.rs`, which counts the faces of a file from before SketchUp 2021 apart from the
-reading. They change nothing but `OlderFaces::in_file`.
+These are in `face_count.rs`, which counts the faces of a file from before SketchUp 2021 apart from
+the reading. They decide `OlderFaces::in_file`, and through it whether a file in which we found no
+body is refused as `Incomplete`.
 
 | Constant | Value | What it decides | Why this size |
 |---|---|---|---|
@@ -191,7 +192,8 @@ leaves the face to the full check, so its numbers change no result.
 
 Some things have no tolerance. Faces are neighbors only when they use the same edge of the file, and
 not when two edges lie in one place, unless `Options::sew` asks for that. An outline runs back over
-itself only where its corners are in exactly one place. In a scaled copy, corners in exactly one place are one.
+itself only where its corners are in exactly one place. In a scaled copy, corners in exactly one
+place are one.
 
 One more number is a conversion: SketchUp's inches become millimeters times 25.4 (`MM_PER_INCH` in
 `map.rs`).

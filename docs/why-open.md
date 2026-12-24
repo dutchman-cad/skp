@@ -42,8 +42,8 @@ file again: only the first reason is named, and another can be behind it.
 edge. From outside, such a shape can look sound.
 
 **Repair:** decide which two faces belong to the solid at that edge. Delete the wall or the fin. If
-the parts on both sides are meant to be solids of their own, put each in its own group, with
-its own copy of the wall. `Options { cells: true, ..Default::default() }` does that for you where it is
+the parts on both sides are meant to be solids of their own, put each in its own group, with its own
+copy of the wall. `Options { cells: true, ..Default::default() }` does that for you where it is
 certain which rooms there are. `at` is the middle of such an edge.
 
 ## `OneFace`: an edge has only one face
@@ -112,8 +112,8 @@ the file is read. `at` is only a corner of the body.
 
 **What it looks like:** a single sheet made of two or more faces that lie on one another.
 
-**Repair:** give it a thickness, or delete one of the layers if a surface was meant. `at` is a corner
-of the body.
+**Repair:** give it a thickness, or delete one of the layers if a surface was meant. `at` is a
+corner of the body.
 
 ## `ThinFace`: a face is too thin to have a plane
 

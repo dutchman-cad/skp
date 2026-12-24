@@ -13,6 +13,7 @@ use crate::loops;
 use crate::merge::{coplanar, find_joins, points};
 use crate::partly;
 use crate::tags::{Budget, Tags};
+use crate::wires;
 use crate::{
     Body, Cavity, Document, Error, Face, Instance, Limits, Open, OpenReason, Options, Part, Point,
 };
@@ -56,18 +57,25 @@ pub(crate) fn document(
     let look = Look { model, tags: &tags };
     let mut budget = Budget::new(limits);
     budget.cylinder_work = options.cylinders.then_some(0);
-    if !model.root().faces.is_empty() {
-        doc.root = Some(0);
+    budget.wires = options.wires;
+    let faces = !model.root().faces.is_empty();
+    if faces || budget.wires {
         let root = part(model.root(), "Model", &look, &mut budget, 1.0)?;
-        doc.parts.push(root);
+        if faces || !root.wires.is_empty() {
+            doc.root = Some(0);
+            doc.parts.push(root);
+        }
     }
     let short = place(&look, limits, &mut budget, &mut doc)?;
     doc.unnamed_tags = budget.unnamed_tags;
     doc.unnamed_placement_tags = budget.unnamed_placement_tags;
+    doc.unnamed_wires = budget.unnamed_wires;
     (doc.shown_hidden_faces, doc.untagged_faces) =
         (budget.shown_hidden_faces, budget.untagged_faces);
     (doc.thin_faces, doc.bent_faces) = (budget.thin_faces, budget.bent_faces);
     doc.left_out = crate::left_out::count(model);
+    // Both look at the root and at each placed definition once.
+    doc.left_out.edges = doc.left_out.edges.saturating_sub(budget.wire_edges);
     let left = &budget.compare_left;
     (doc.invalid_faces, doc.unchecked_faces) =
         loops::count(&doc.parts, &short, &budget.sound, left);
@@ -305,6 +313,7 @@ fn part(
         name: name.to_owned(),
         guid: info::guid(&definition.guid),
         bodies: bodies(definition, faces, (&stuck, limit), look.tags, budget)?,
+        wires: wires::find(definition, look.tags, budget)?,
     })
 }
 
@@ -1691,6 +1700,7 @@ pub(crate) mod tests {
                     name: String::new(),
                     guid: None,
                     bodies,
+                    wires: Vec::new(),
                 };
                 let parts = std::slice::from_ref(&part);
                 let count = |sound: &[(usize, usize)], left: &std::cell::Cell<usize>| {

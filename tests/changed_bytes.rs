@@ -15,7 +15,7 @@
 mod common;
 
 use common::{number, pack, record, shape, Entry, Polygon, HEADER};
-use dutchman_skp::{read, Document, Face, Limits, Point};
+use dutchman_skp::{read, read_with, Document, Face, Limits, Options, Point, Wire};
 use openskp::zip::ZipArchive;
 use std::collections::HashMap;
 use std::io::Write;
@@ -348,6 +348,37 @@ fn closes(faces: &[Face]) -> bool {
     walked.values().all(|&ways| ways == 0)
 }
 
+/// Whether the points of a wire are usable, and its arcs are in order and within it.
+fn check_wire(wire: &Wire) -> Result<(), String> {
+    let least = if wire.closed { 3 } else { 2 };
+    ensure(wire.points.len() >= least, "a wire with too few points")?;
+    ensure(
+        wire.points.iter().flatten().all(|value| value.is_finite()),
+        "a point of a wire that is not finite",
+    )?;
+    let segments = wire.points.len() - usize::from(!wire.closed);
+    let mut from = 0;
+    for arc in &wire.arcs {
+        let on = &arc.segments;
+        ensure(
+            from <= on.start && on.start < on.end && on.end <= segments,
+            "an arc that is not within its wire",
+        )?;
+        from = on.end;
+        let vectors = [arc.center, arc.axis, arc.start];
+        let numbers = vectors.iter().flatten().chain([&arc.radius, &arc.sweep]);
+        ensure(
+            numbers.into_iter().all(|value| value.is_finite()) && arc.radius > 0.0,
+            "an arc that is not finite",
+        )?;
+        ensure(
+            arc.sweep > 0.0 && arc.sweep <= std::f64::consts::TAU,
+            "an arc with an impossible sweep",
+        )?;
+    }
+    Ok(())
+}
+
 /// What holds for every document, with or without rigid placements.
 fn check(document: &Document, limits: &Limits) -> Result<(), String> {
     let parts = document.parts.len();
@@ -384,6 +415,9 @@ fn check(document: &Document, limits: &Limits) -> Result<(), String> {
         ensure(last_row == [0.0, 0.0, 0.0, 1.0], "not an affine transform")?;
     }
 
+    for wire in document.parts.iter().flat_map(|part| &part.wires) {
+        check_wire(wire)?;
+    }
     for body in document.parts.iter().flat_map(|part| &part.bodies) {
         ensure(!body.faces.is_empty(), "a body without faces")?;
         ensure(
@@ -433,7 +467,10 @@ fn check_both(document: &Document) -> Result<(), String> {
         let cavities = body.cavities.iter().map(|cavity| &cavity.layer);
         std::iter::once(&body.layer).chain(cavities).flatten()
     });
-    let names: usize = instance_names.chain(body_names).map(String::len).sum();
+    let wires = document.parts.iter().flat_map(|part| &part.wires);
+    let names = instance_names.chain(body_names);
+    let names = names.chain(wires.filter_map(|wire| wire.layer.as_ref()));
+    let names: usize = names.map(String::len).sum();
     ensure(names <= limits.max_name_bytes, "too many bytes of names")?;
 
     let rigid = catch_unwind(AssertUnwindSafe(|| document.with_rigid_placements(&limits)))
@@ -456,6 +493,18 @@ fn one(target: &Target, seed: u64, step: u64, trace: bool) -> Result<bool, Strin
         let _ = writeln!(std::io::stderr(), "{}:{step} {changes:?}", target.name);
     }
     let fail = |why: String| format!("{why}, after: {}", changes.join(", then "));
+    // A changed face often leaves its edges without one.
+    let options = Options {
+        wires: true,
+        ..Options::default()
+    };
+    match catch_unwind(|| read_with(&bytes, &limits(), &options)) {
+        Err(_) => return Err(fail("a panic got out of read_with wires".to_owned())),
+        Ok(Err(_)) => {}
+        Ok(Ok(document)) => {
+            check_both(&document).map_err(|why| fail(format!("with wires, {why}")))?;
+        }
+    }
     match catch_unwind(|| read(&bytes, &limits())) {
         Err(_) => Err(fail("a panic got out of read".to_owned())),
         Ok(Err(_)) => Ok(false),

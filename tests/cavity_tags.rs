@@ -39,6 +39,7 @@ fn a_cavity_keeps_its_own_tag_after_another_is_removed() {
             name: String::new(),
             guid: None,
             bodies: vec![body],
+            wires: Vec::new(),
         }],
         instances: vec![Instance {
             part: 0,

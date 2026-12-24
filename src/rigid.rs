@@ -655,6 +655,31 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_cone_moves_with_its_faces_and_goes_when_one_was_split() {
+        let cone = |faces: Vec<usize>| Cone {
+            radii: [5.0, 0.0],
+            axis: [0.0, 0.0, 1.0],
+            centers: [[0.0; 3], [0.0, 0.0, 10.0]],
+            start: [1.0, 0.0, 0.0],
+            sweep: 1.0,
+            outward: true,
+            faces,
+            rims: [Vec::new(), Vec::new()],
+            shared: [false; 2],
+        };
+        // The faces 6 to 8 of the body, of which the second became two triangles.
+        let shell = Shell {
+            faces: Vec::new(),
+            start: 6,
+            moved: vec![Some(0), None, Some(3)],
+            worst: None,
+        };
+        let all = [vec![8, 6], vec![6, 7], vec![5, 6], vec![8, 9]].map(cone);
+        let found: Vec<Cone> = shell.cones(&all, 10).collect();
+        assert_eq!(found, [cone(vec![13, 10])]);
+    }
+
     fn placed(part: usize, parent: Option<usize>, linear: Linear, origin: Point) -> Instance {
         Instance {
             part,

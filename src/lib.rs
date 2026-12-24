@@ -142,8 +142,8 @@ pub struct Part {
     pub guides: Vec<Guide>,
     pub section_planes: Vec<SectionPlane>,
     /// The attributes of the component itself, which all its placements share, if
-    /// [`Options::attributes`] asks for them. A copy at another scale keeps their values. Those of
-    /// the model are not returned, so the part [`Document::root`] has none.
+    /// [`Options::attributes`] asks for them. A copy at another scale keeps their values. The part
+    /// [`Document::root`] has none, as those of the model are in [`Document::attributes`].
     pub attributes: Vec<AttributeSet>,
 }
 
@@ -243,6 +243,10 @@ pub struct Document {
     pub name: Option<String>,
     /// The description of the model, from the same place.
     pub description: Option<String>,
+    /// The attributes of the model itself, if [`Options::attributes`] asks for them. In a file from
+    /// before SketchUp 2021 OpenSKP has to search for them, and says nothing when it can't read what
+    /// it finds.
+    pub attributes: Vec<AttributeSet>,
 }
 
 /// Why a file was not read.
@@ -314,7 +318,8 @@ pub struct Limits {
     /// Bytes of names, descriptions, and texts, those of tags and materials included, over all
     /// placed components. With [`Options::attributes`], those of attributes count here too.
     pub max_name_bytes: usize,
-    /// Attributes over all parts and placed components, when [`Options::attributes`] asks for them.
+    /// Attributes over the model, its materials, all parts, and all placed components, when
+    /// [`Options::attributes`] asks for them.
     /// Each set counts as one, and so does each value, those in lists included.
     pub max_attributes: usize,
     /// Memory for the copies [`Document::with_rigid_placements`] makes of parts at other scales.
@@ -342,9 +347,11 @@ impl Default for Limits {
 pub struct Options {
     /// Report the right circular cylinders the file states, in [`Body::cylinders`].
     pub cylinders: bool,
-    /// Report the attributes of components and placements, in [`Part::attributes`] and
+    /// Report the attributes of the model, materials, components, and placements, in
+    /// [`Document::attributes`], [`Material::attributes`], [`Part::attributes`], and
     /// [`Instance::attributes`]. Programs and people store what they like there, such as prices and
-    /// names, so they can hold private data that nothing on the screen shows.
+    /// names, so they can hold private data that nothing on the screen shows. Those of faces, edges,
+    /// and tags are not returned.
     pub attributes: bool,
 }
 

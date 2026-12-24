@@ -51,6 +51,7 @@ impl Document {
             version: self.version.clone(),
             name: self.name.clone(),
             description: self.description.clone(),
+            attributes: self.attributes.clone(),
             ..Document::default()
         };
         let mut parts: HashMap<(usize, [i64; 9]), usize> = HashMap::new();

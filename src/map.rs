@@ -65,6 +65,11 @@ pub(crate) fn document(
     budget.attributes = options.attributes;
     doc.name = budget.stated(&model.name)?;
     doc.description = budget.stated(&model.description)?;
+    doc.attributes = attributes::read(
+        &model.attribute_dictionaries,
+        &model.typed_attribute_dictionaries,
+        &mut budget,
+    )?;
     doc.materials = materials::read(model, &mut budget)?;
     if holds_any(model.root(), look.older) {
         doc.root = Some(0);

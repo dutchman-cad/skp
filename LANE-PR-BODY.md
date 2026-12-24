@@ -7,7 +7,7 @@ What a program that reads `.skp` files gets now:
 - **Texts.** `Part::notes` has the words, the point they are about, and where they are shown.
 - **Dimensions.** `Part::dimensions` has both ends of each linear dimension, how far its line is from them, and any text typed in place of the length. We compute the length from the ends, as the file doesn't state it.
 - **Guides and section planes.** Guides are points or lines, with or without ends. Section planes have a point, a normal, and a name, and say which one is active.
-- **Attributes.** The names and values that programs attach to components and placements come only with `Options::attributes`, as they can hold private data. `describe` prints how many there are and never what they say.
+- **Attributes.** The names and values that programs attach to the model, materials, components, and placements come only with `Options::attributes`, as they can hold private data. `describe` prints how many there are and never what they say.
 
 ## What changes for code that uses the crate
 
@@ -26,7 +26,8 @@ What a program that reads `.skp` files gets now:
 - OpenSKP doesn't read a text typed on a dimension in files since SketchUp 2021. Such a dimension says `DimensionText::Unknown`.
 - A placement with a tag that the file doesn't list comes without one, and is not counted.
 - An attribute that is empty, of a kind we can't read, or with a number that is not finite comes as `Value::Nothing`.
-- The attributes of the model, faces, materials, and tags are not returned.
+- The attributes of faces, edges, and tags are not returned, and OpenSKP doesn't read those of materials in files since SketchUp 2021.
+- A color in an attribute is known as one only in files from before SketchUp 2021.
 
 ## Checks
 

@@ -373,7 +373,10 @@ fn count_attributes(document: &Document) -> Result<(usize, usize), String> {
     let parts = document.parts.iter().flat_map(|part| &part.attributes);
     let placed = document.instances.iter();
     let placed = placed.flat_map(|instance| &instance.attributes);
-    for AttributeSet { name, values } in parts.chain(placed) {
+    let materials = document.materials.iter();
+    let others = materials.flat_map(|material| &material.attributes);
+    let others = others.chain(&document.attributes);
+    for AttributeSet { name, values } in parts.chain(placed).chain(others) {
         number += 1;
         bytes += name.len();
         for (name, value) in values {

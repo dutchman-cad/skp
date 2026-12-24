@@ -2,6 +2,7 @@ Return materials, descriptions, texts, dimensions, guides, section planes, and a
 
 A document now has the materials of the file, the name and description of the model, and the
 descriptions of components. Each part has its texts, linear dimensions, guides, and section planes,
-in its own millimeters. The length of a dimension is computed from its ends. Attributes of
-components and placements come only when asked for, as they can hold private data. All of it counts
-toward the limits and follows with_rigid_placements. LeftOut counts only what can't be returned.
+in its own millimeters. The length of a dimension is computed from its ends. Attributes of the
+model, materials, components, and placements come only when asked for, as they can hold private data.
+All of it counts toward the limits and follows with_rigid_placements. LeftOut counts only what can't
+be returned.

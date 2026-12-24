@@ -1,4 +1,5 @@
-//! What programs and people have attached to components and their placements, as names and values.
+//! What programs and people have attached to the model, its materials, components, and their
+//! placements, as names and values.
 
 use std::collections::HashMap;
 
@@ -298,6 +299,46 @@ mod tests {
         let doc = crate::map::document(&model(&some), &limits, &Options::default()).unwrap();
         assert!(doc.parts[0].attributes.is_empty());
         assert!(doc.instances.iter().all(|placed| placed.attributes.is_empty()));
+    }
+
+    #[test]
+    fn the_model_and_its_materials_have_their_own() {
+        let mut model = SkpModel::default();
+        model.attribute_dictionaries = sets(vec![("a", ParsedAttribute::Integer(1))]);
+        model.materials = vec![openskp::Material {
+            attribute_dictionaries: sets(vec![("b", ParsedAttribute::Integer(2))]),
+            ..Default::default()
+        }];
+        let read = |attributes, max_attributes| {
+            let options = Options {
+                attributes,
+                ..Options::default()
+            };
+            let limits = Limits {
+                max_attributes,
+                ..Limits::default()
+            };
+            crate::map::document(&model, &limits, &options)
+        };
+        let one = |name: &str, whole| {
+            vec![AttributeSet {
+                name: "Shop".into(),
+                values: vec![(name.into(), Value::Whole(whole))],
+            }]
+        };
+        // A set and a value each.
+        let doc = read(true, 4).unwrap();
+        let rigid = doc.with_rigid_placements(&Limits::default()).unwrap();
+        for doc in [&doc, &rigid] {
+            assert_eq!(doc.attributes, one("a", 1));
+            assert_eq!(doc.materials[0].attributes, one("b", 2));
+        }
+        assert!(matches!(
+            read(true, 3),
+            Err(Error::TooComplex { limit: 3, .. })
+        ));
+        let bare = read(false, 0).unwrap();
+        assert!(bare.attributes.is_empty() && bare.materials[0].attributes.is_empty());
     }
 
     #[test]

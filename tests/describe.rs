@@ -49,7 +49,7 @@ fn hidden_and_tagged_boxes_are_counted_and_not_named() {
         "Dimensions: 0, 0 of them hidden, 0 with a typed text, 0 with one that is not read",
         "Guides: 0, 0 of them points, 0 hidden",
         "Section planes: 0, 0 known to be active, 0 hidden",
-        "Attributes: ",
+        "Attributes: 0 on parts",
         "Tags on placements and whole bodies: 2",
         "  Tag 1: 1 placement, 1 body",
         "  Tag 2: 0 placements, 1 body",
@@ -156,7 +156,9 @@ fn a_name_can_not_add_a_line_or_a_control_character() {
             color: [1, 2, 3, 255],
             opacity: 1.0,
             picture: true,
+            attributes: vec![set(4)],
         }],
+        attributes: vec![set(3), set(2)],
         name: Some(name.into()),
         description: Some(name.into()),
         ..Document::default()
@@ -173,6 +175,8 @@ fn a_name_can_not_add_a_line_or_a_control_character() {
     has_line(&counts, "Section planes: 1, 1 known to be active, 0 hidden");
     let attributes = "Attributes: 3 on parts and 1 on placements, in 2 sets and 1 set";
     has_line(&counts, attributes);
+    let others = "Attributes: 5 on the model and 4 on materials, in 2 sets and 1 set";
+    has_line(&counts, others);
     assert!(!counts.contains("Secret") && !counts.contains("Price"));
     let named = describe::describe(&doc, true);
     has_line(&named, attributes);

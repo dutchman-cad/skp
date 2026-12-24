@@ -214,6 +214,18 @@ pub fn describe(doc: &Document, names: bool) -> String {
         count(on_parts().count(), "set", "sets"),
         count(on_placements().count(), "set", "sets"),
     ));
+    let on_materials = || {
+        let materials = doc.materials.iter();
+        materials.flat_map(|material| &material.attributes)
+    };
+    let on_model = &doc.attributes;
+    line(format_args!(
+        "Attributes: {} on the model and {} on materials, in {} and {}",
+        on_model.iter().map(|set| set.values.len()).sum::<usize>(),
+        on_materials().map(|set| set.values.len()).sum::<usize>(),
+        count(on_model.len(), "set", "sets"),
+        count(on_materials().count(), "set", "sets"),
+    ));
 
     let tags = tags(doc);
     line(format_args!(

@@ -206,11 +206,7 @@ mod tests {
         versioned("{25.0.575}", dimensions, matrix)
     }
 
-    fn versioned(
-        version: &str,
-        dimensions: Vec<openskp::Dimension>,
-        matrix: [f64; 9],
-    ) -> Document {
+    fn versioned(version: &str, dimensions: Vec<openskp::Dimension>, matrix: [f64; 9]) -> Document {
         let mut model = SkpModel::default();
         model.version = version.into();
         let definition = Definition {

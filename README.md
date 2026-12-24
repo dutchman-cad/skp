@@ -54,12 +54,13 @@ line held to a direction we don't know.
 file without any faces that has some of all this is refused with `Error::NoFaces`, which says what it
 holds.
 
-Attributes, the names and values that programs and people attach to components and their placements,
-come only when `read_with` is asked for them with `Options { attributes: true, ..Options::default() }`,
-as they can hold private data that SketchUp doesn't show. They are then in `Part::attributes` and
-`Instance::attributes`, and `Limits::max_attributes` bounds their number. Lists in them may nest 16
-deep, and a file with deeper ones is refused when they are asked for. Those of the model, faces,
-materials, and tags are not returned.
+Attributes, the names and values that programs and people attach to the model, materials, components,
+and placements, come only when `read_with` is asked for them with
+`Options { attributes: true, ..Options::default() }`, as they can hold private data that SketchUp
+doesn't show. They are then in the `attributes` of `Document`, `Material`, `Part`, and `Instance`, and
+`Limits::max_attributes` bounds their number. Lists in them may nest 16 deep, and a file with deeper
+ones is refused when they are asked for. Those of faces, edges, and tags are not returned. OpenSKP
+doesn't read those of materials, nor colors in any, in files since SketchUp 2021.
 
 The model also comes with its name, its description, and the SketchUp version in its header, and each
 part has the GUID and the description of its definition. We don't find who made the model. Files

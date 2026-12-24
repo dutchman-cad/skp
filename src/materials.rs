@@ -2,6 +2,7 @@
 
 use openskp::SkpModel;
 
+use crate::attributes::{self, AttributeSet};
 use crate::tags::Budget;
 use crate::Error;
 
@@ -19,6 +20,9 @@ pub struct Material {
     pub opacity: f64,
     /// It has a picture (a texture), which is not read. [`Material::color`] stands for it.
     pub picture: bool,
+    /// Its attributes, if [`Options::attributes`](crate::Options::attributes) asks for them. OpenSKP
+    /// doesn't read them in files since SketchUp 2021, so there are none then.
+    pub attributes: Vec<AttributeSet>,
 }
 
 /// All materials in the order of the model, so that its numbers for them hold here too.
@@ -29,6 +33,11 @@ pub(crate) fn read(model: &SkpModel, budget: &mut Budget) -> Result<Vec<Material
             color: color(material),
             opacity: opacity(material),
             picture: material.texture.is_some(),
+            attributes: attributes::read(
+                &material.attribute_dictionaries,
+                &material.typed_attribute_dictionaries,
+                budget,
+            )?,
         })
     });
     materials.collect()

@@ -615,7 +615,8 @@ pub(crate) fn direction(scale: &Linear, p: Point) -> Option<Point> {
 /// The direction a plane facing `p` faces after a scale. It stays square to the plane, which `p`
 /// itself, moved along, would not.
 pub(crate) fn normal(scale: &Linear, p: Point) -> Option<Point> {
-    let largest = scale.as_flattened().iter().fold(0.0, |most: f64, value| most.max(value.abs()));
+    let sizes = scale.as_flattened().iter().map(|value| value.abs());
+    let largest = sizes.fold(0.0, f64::max);
     // Its products are then no larger than one.
     let [x, y, z] = columns(&scale.map(|row| row.map(|value| value / largest)));
     unit_of(apply(&columns(&[cross(y, z), cross(z, x), cross(x, y)]), p))

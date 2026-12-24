@@ -1,11 +1,13 @@
 //! Maps the parsed file into a [`Document`]: inches to millimeters, loops to points, component
 //! definitions to parts, and placements to instances.
 
+use std::borrow::Borrow;
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use openskp::{CoEdge, Definition, EntityId, SkpModel};
 
+use crate::cells::{self, Split};
 use crate::cylinders;
 use crate::flat;
 use crate::info;
@@ -21,7 +23,7 @@ use crate::{
 pub(crate) const MM_PER_INCH: f64 = 25.4;
 
 /// The volume of a shell, beside its area times its size, below which it is flat.
-const FLAT: f64 = 1e-9;
+pub(crate) const FLAT: f64 = 1e-9;
 
 /// Bounds the search for the body around each cavity. Real files stay far below it.
 const MOST_CAVITY_WORK: usize = 200_000_000;
@@ -56,6 +58,7 @@ pub(crate) fn document(
     let look = Look { model, tags: &tags };
     let mut budget = Budget::new(limits);
     budget.cylinder_work = options.cylinders.then_some(0);
+    budget.cell_work = options.cells.then_some(0);
     if !model.root().faces.is_empty() {
         doc.root = Some(0);
         let root = part(model.root(), "Model", &look, &mut budget, 1.0)?;
@@ -66,6 +69,7 @@ pub(crate) fn document(
     (doc.shown_hidden_faces, doc.untagged_faces) =
         (budget.shown_hidden_faces, budget.untagged_faces);
     (doc.thin_faces, doc.bent_faces) = (budget.thin_faces, budget.bent_faces);
+    doc.cells = budget.cells;
     doc.left_out = crate::left_out::count(model);
     let left = &budget.compare_left;
     (doc.invalid_faces, doc.unchecked_faces) =
@@ -546,12 +550,17 @@ fn bodies(
     }
     let mut taken: Vec<Option<Bounded>> = faces.into_iter().map(Some).collect();
     let mut shells = Vec::with_capacity(pieces.len());
+    let mut splits = Vec::with_capacity(pieces.len());
     for (first, members) in pieces {
         let fault = faults.get(&first).copied().flatten();
         let mut piece: Vec<Bounded> = members
             .iter()
             .filter_map(|&index| taken.get_mut(index).and_then(Option::take))
             .collect();
+        // Every wall inside a body, and every edge where two touch, has an edge like that.
+        let many = fault.is_some_and(|open| open.many_faces > 0);
+        let work = budget.cell_work.as_mut().filter(|_| many);
+        splits.push(work.and_then(|work| cells::split(&piece, stuck, work)));
         let closed = match fault {
             Some(open) => Err(open),
             None => match turns(first, &neighbors) {
@@ -567,11 +576,11 @@ fn bodies(
     }
     // Large for a part with many faces, and not needed while the bodies are made.
     drop((taken, neighbors));
+    let (mut shells, holders) = settle(shells, splits, budget)?;
     let looks = shells.iter().map(|shell| shell.faces.as_slice());
     let (hidden, untagged) = partly::count(looks, tags);
     budget.shown_hidden_faces += hidden;
     budget.untagged_faces += untagged;
-    let holders = holders(&shells, &mut budget.cavity_work)?;
     let mut cavities: BTreeMap<usize, Vec<Vec<Bounded>>> = BTreeMap::new();
     for (shell, holder) in shells.iter_mut().zip(&holders) {
         if let Some(holder) = *holder {
@@ -590,6 +599,59 @@ fn bodies(
         finish(definition, shell, hollows, short, tags, budget, &mut out)?;
     }
     Ok(out)
+}
+
+/// The shells with those that split in place of what they were made from, and the holder of each as
+/// [`holders`] has it. What was split stays whole when one of several cells turns out to be a cavity,
+/// as cavities that share a wall are none a CAD kernel takes.
+fn settle(
+    shells: Vec<Shell>,
+    mut splits: Vec<Option<Split>>,
+    budget: &mut Budget,
+) -> Result<(Vec<Shell>, Vec<Option<usize>>), Error> {
+    // Twice at most: cavities hold nothing, so without them the others stay where they were.
+    while splits.iter().any(Option::is_some) {
+        let mut seen: Vec<&Shell> = Vec::new();
+        let mut from = Vec::new();
+        for (index, (whole, split)) in shells.iter().zip(&splits).enumerate() {
+            let one = std::slice::from_ref(whole);
+            let parts = split.as_ref().map_or(one, |split| split.shells.as_slice());
+            seen.extend(parts);
+            from.extend(parts.iter().map(|_| index));
+        }
+        let mut work = budget.cavity_work;
+        let Ok(found) = holders(&seen, &mut work) else {
+            // More shells take more steps, and a file that opens without them has to open.
+            budget.cell_work = None;
+            break;
+        };
+        let mut settled = true;
+        for (&index, holder) in from.iter().zip(&found) {
+            let Some(split) = splits.get_mut(index).filter(|_| holder.is_some()) else {
+                continue;
+            };
+            if split.as_ref().is_some_and(|split| split.closed > 1) {
+                *split = None;
+                settled = false;
+            }
+        }
+        if settled {
+            budget.cavity_work = work;
+            let mut out = Vec::with_capacity(found.len());
+            for (whole, split) in shells.into_iter().zip(splits) {
+                match split {
+                    Some(split) => {
+                        budget.cells.add(&split.found);
+                        out.extend(split.shells);
+                    }
+                    None => out.push(whole),
+                }
+            }
+            return Ok((out, found));
+        }
+    }
+    let found = holders(&shells, &mut budget.cavity_work)?;
+    Ok((shells, found))
 }
 
 /// Adds a shell with its cavities as one body. When a face without a plane, or an edge in `stuck`
@@ -750,26 +812,30 @@ fn corner(piece: &[Bounded]) -> Point {
     first.copied().unwrap_or_default()
 }
 
-struct Shell {
-    faces: Vec<Bounded>,
-    closed: Result<Closed, Open>,
+pub(crate) struct Shell {
+    pub(crate) faces: Vec<Bounded>,
+    pub(crate) closed: Result<Closed, Open>,
 }
 
-struct Closed {
-    volume: f64,
+pub(crate) struct Closed {
+    pub(crate) volume: f64,
     /// The file has most of its area facing the inside.
-    inward: bool,
-    low: Point,
-    high: Point,
+    pub(crate) inward: bool,
+    pub(crate) low: Point,
+    pub(crate) high: Point,
 }
 
 /// For each shell that is a cavity, the body it is in: the smallest one around it. In the file a
 /// cavity's faces look into it, away from the material. A shell that looks outward is a separate
 /// body, wherever it is. `work` counts over the whole file.
-fn holders(shells: &[Shell], work: &mut usize) -> Result<Vec<Option<usize>>, Error> {
+fn holders<S: Borrow<Shell>>(
+    shells: &[S],
+    work: &mut usize,
+) -> Result<Vec<Option<usize>>, Error> {
     let mut out = Vec::with_capacity(shells.len());
+    let shells = shells.iter().map(<S as Borrow<Shell>>::borrow);
     let solids: Vec<_> = shells
-        .iter()
+        .clone()
         .enumerate()
         .filter_map(|(index, shell)| Some((index, shell, shell.closed.as_ref().ok()?)))
         .filter(|(_, _, closed)| !closed.inward)
@@ -905,7 +971,7 @@ fn turns(first: usize, neighbors: &[Vec<(usize, bool)>]) -> Option<HashMap<usize
 }
 
 /// Turns the faces outward and measures the volume they enclose. A flat shell is left as it was.
-fn close(
+pub(crate) fn close(
     piece: &mut [Bounded],
     members: &[usize],
     turned: &HashMap<usize, bool>,

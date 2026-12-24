@@ -19,6 +19,7 @@
     )
 )]
 
+mod cells;
 mod cylinders;
 mod flat;
 mod folders;
@@ -37,6 +38,7 @@ mod tags;
 
 use std::fmt;
 
+pub use cells::Cells;
 pub use cylinders::Cylinder;
 pub use info::Unit;
 pub use left_out::LeftOut;
@@ -181,6 +183,8 @@ pub struct Document {
     /// 0.0254 mm. One that can't be split there keeps its body from being closed, too. However many
     /// scaled copies a part has, a face of it counts once.
     pub bent_faces: usize,
+    /// What was done to bodies with walls inside. Nothing unless asked for with [`Options::cells`].
+    pub cells: Cells,
     /// What the file holds that is not read, for the caller to tell the user.
     pub left_out: LeftOut,
     /// Faces that a CAD kernel is likely to refuse, counted once per part: a loop has two corners
@@ -286,11 +290,17 @@ impl Default for Limits {
     }
 }
 
-/// What to report beyond the flat faces. Nothing by default.
+/// What to do beyond reading the flat faces as they are. Nothing by default.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Options {
     /// Report the right circular cylinders the file states, in [`Body::cylinders`].
     pub cylinders: bool,
+    /// Divide a body with walls inside into closed bodies, one for each room, which each have a copy
+    /// of the walls between them. The outside does not change, and the volumes add up to what it
+    /// holds. Where the faces around an edge have no certain order, or a solid would touch itself
+    /// along an edge, the body stays as it is, and so does a cavity of another body.
+    /// [`Document::cells`] counts what was done.
+    pub cells: bool,
 }
 
 /// Read a `.skp` file. Never panics on bad input.

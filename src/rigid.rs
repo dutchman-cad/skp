@@ -37,6 +37,7 @@ impl Document {
             shown_hidden_faces: self.shown_hidden_faces,
             untagged_faces: self.untagged_faces,
             unread_tag_folders: self.unread_tag_folders,
+            cells: self.cells,
             left_out: self.left_out,
             thin_faces: self.thin_faces,
             bent_faces: self.bent_faces,

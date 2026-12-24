@@ -5,6 +5,7 @@ use std::collections::HashMap;
 
 use openskp::{EntityId, SkpModel};
 
+use crate::cells::Cells;
 use crate::loops::MOST_COMPARED;
 use crate::{Error, Limits};
 
@@ -92,6 +93,10 @@ pub(crate) struct Budget {
     pub(crate) cavity_work: usize,
     /// Steps spent to check cylinders, when they are asked for.
     pub(crate) cylinder_work: Option<usize>,
+    /// Sides of faces looked at to find cells, when they are asked for.
+    pub(crate) cell_work: Option<usize>,
+    /// What was done to divide bodies into cells. Counted, not limited.
+    pub(crate) cells: Cells,
     /// Faces with a tag that has no known name. Counted, not limited.
     pub(crate) unnamed_tags: usize,
     /// Faces hidden in a shell that shows, and faces with a tag in a shell without one. Counted, not
@@ -118,6 +123,8 @@ impl Budget {
             limit: limits.max_name_bytes,
             cavity_work: 0,
             cylinder_work: None,
+            cell_work: None,
+            cells: Cells::default(),
             unnamed_tags: 0,
             shown_hidden_faces: 0,
             untagged_faces: 0,

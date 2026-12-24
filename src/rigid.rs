@@ -49,6 +49,9 @@ impl Document {
             unchecked_faces: self.unchecked_faces,
             unit: self.unit,
             version: self.version.clone(),
+            // The instances stay in their places, so what a scene hides does too.
+            scenes: self.scenes.clone(),
+            view: self.view,
             ..Document::default()
         };
         let mut parts: HashMap<(usize, [i64; 9]), usize> = HashMap::new();
@@ -667,6 +670,8 @@ mod tests {
             unchecked_faces: 0,
             unit: None,
             version: None,
+            scenes: Vec::new(),
+            view: None,
         }
     }
 

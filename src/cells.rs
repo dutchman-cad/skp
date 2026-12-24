@@ -483,7 +483,7 @@ impl Walk {
     }
 
     /// The direction from the edge into the face, along its plane.
-    fn into_face(&self, planes: &[Plane]) -> Option<Point> {
+    fn toward_face(&self, planes: &[Plane]) -> Option<Point> {
         let plane = planes.get(self.face)?;
         let along = minus(self.side.to.1, self.side.from.1);
         unit(cross(plane.normal?, along))
@@ -543,7 +543,7 @@ impl Fan {
     fn new(first: &Walk, planes: &[Plane]) -> Option<Fan> {
         let (from, to) = first.ends();
         let edge = minus(to, from);
-        let right = first.into_face(planes)?;
+        let right = first.toward_face(planes)?;
         let values = from.iter().chain(&to);
         let far = values.fold(0.0_f64, |far, value| far.max(value.abs()));
         Some(Fan {
@@ -554,7 +554,7 @@ impl Fan {
     }
 
     fn angle(&self, walk: &Walk, planes: &[Plane]) -> Option<Angle> {
-        let into = walk.into_face(planes)?;
+        let into = walk.toward_face(planes)?;
         Some(Angle {
             at: dot(into, self.up).atan2(dot(into, self.right)),
             off: self.blur + planes.get(walk.face)?.tilt,
@@ -1341,6 +1341,8 @@ mod tests {
             layer: None,
             hidden: false,
             color: None,
+            material: None,
+            attributes: Vec::new(),
         });
         let rigid = doc.with_rigid_placements(&Limits::default()).unwrap();
         assert_eq!(rigid.cells, walls(1));

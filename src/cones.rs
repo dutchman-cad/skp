@@ -110,7 +110,7 @@ impl Cone {
     }
 
     /// The center and the radius of the wider end.
-    fn widest(&self) -> (Point, f64) {
+    pub(crate) fn widest(&self) -> (Point, f64) {
         let ([low, high], [a, b]) = (self.centers, self.radii);
         if a >= b {
             (low, a)
@@ -125,6 +125,16 @@ impl Cone {
         let rim = if a >= b { low } else { high };
         let full = self.sweep >= TAU - ANGLE;
         chords(rim, rim.len().saturating_sub(usize::from(!full)))
+    }
+
+    /// How far a facet is from the true surface at most.
+    pub(crate) fn gap(&self) -> f64 {
+        let (center, radius) = self.widest();
+        let turns = self.chords().map(|(a, b)| {
+            let (u, v) = (self.radial(a, center), self.radial(b, center));
+            turn(u, v, self.axis).abs()
+        });
+        radius * (1.0 - (turns.fold(0.0, f64::max) / 2.0).cos())
     }
 
     /// Where a point is from `center`, across the axis.
@@ -184,7 +194,7 @@ impl Cone {
     }
 
     /// The low and high corners of a box around the whole circles of both ends.
-    fn bounds(&self) -> (Point, Point) {
+    pub(crate) fn bounds(&self) -> (Point, Point) {
         let ([one, two], [a, b]) = (self.centers, self.radii);
         let widest = a.max(b);
         let reach = |radius: f64, i: usize| {
@@ -399,6 +409,11 @@ impl Any<'_> {
             Any::Cone(found) => Frustum::of_cone(found),
         }
     }
+}
+
+/// Whether a cylinder and a cone could cut through each other, or through each other's facets.
+pub(crate) fn may_cross(cylinder: &Cylinder, cone: &Cone) -> bool {
+    Any::Cylinder(cylinder).clashes(&Any::Cone(cone))
 }
 
 impl Surface for Any<'_> {
@@ -947,6 +962,8 @@ mod tests {
                 layer: None,
                 hidden: false,
                 color: None,
+                material: None,
+                attributes: Vec::new(),
             });
         }
         let rigid = doc.with_rigid_placements(&Limits::default()).unwrap();
@@ -1158,6 +1175,8 @@ mod tests {
                 layer: None,
                 hidden: false,
                 color: None,
+                material: None,
+                attributes: Vec::new(),
             });
         }
         let rigid = doc.with_rigid_placements(&Limits::default()).unwrap();

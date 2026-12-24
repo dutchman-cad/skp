@@ -180,8 +180,26 @@ a rim. Where it is soft or smooth, one surface goes on over it, as on a ball or 
 rings, and both sides stay faceted. A cylinder without a shared rim is never left out for the sake of
 a cone: where the two could cross, only the cone stays faceted. Cones are held against other round
 surfaces by a coarser test than two cylinders, so some that are close but apart stay faceted too.
-Spheres are not reported. SketchUp 3 files have no soft edges to go by, so neither cylinders nor
+SketchUp 3 files have no soft edges to go by, so neither cylinders nor
 cones are found in them.
+
+The same option reports balls, domes, O-rings, and rounded rims, whole or in part, in `Body::turned`:
+parts of spheres and tori, which SketchUp makes by turning an arc about an axis. Every rim has to be
+an arc of the file about that one axis, one step of at most 30 degrees along the profile from the
+next, with soft or smooth edges between, every corner on the surface, and no facet missing or cut
+into. The profile across the rims has to be an arc as well. Where the file states it on every line
+across the rims, `Turned::profile_from_file` is true. Where it does not, the profile is worked out
+from the exact corners: those of at least four rims have to lie on one circle, to a millionth of its
+radius, and with only four the steps have to be equal, as four rims of an egg can be on one circle
+too. `profile_from_file` is then false, for a caller that wants only what the file states.
+
+A rounded rim often runs into a cylinder or another rounded part with no flat face between. Those
+have the same `Turned::set`, and are used together or not at all. The cylinders among them are in
+`Turned::beside`, and not in `Body::cylinders`, where each can be used alone. When a rim runs into
+anything else that is not flat in its plane, such as a cone, nothing around that axis is reported.
+Also left out are surfaces that other edges or round surfaces of the body come close to, as the true
+surface could cross them, parts of a ball cut out like the slices of an orange, and profiles whose
+center is beyond the axis, as on a barrel.
 
 With `Options { slabs: true, ..Default::default() }`, `Body::slabs` says which closed bodies are
 outlines pushed along one direction, as most parts drawn in SketchUp are. The file does not keep how
@@ -215,12 +233,12 @@ cargo run -q --release --example describe -- file.skp
 ```
 
 This prints what the reader found: the overall size, and counts of parts, placements, bodies, faces,
-cylinders, cones, wires with their arcs, colors, materials, attributes, tags, scenes, and hidden
-things. A file with only lines is read too. It leaves out all names and descriptions, so you can put
-the text in a bug report in place of a private file. `--names` adds the names, but never those of
-attributes, nor their values. `--sew` joins pieces stored in separate groups first, and `--cells`
-divides bodies with walls inside, as above. Without `-q`, cargo prints the name of the file too. If a
-line still names it, as after a crash, take it out. Never
+cylinders, cones, parts of balls and rings, wires with their arcs, colors, materials, attributes,
+tags, scenes, and hidden things. A file with only lines is read too. It leaves out all names and
+descriptions, so you can put the text in a bug report in place of a private file. `--names` adds the
+names, but never those of attributes, nor their values. `--sew` joins pieces stored in separate
+groups first, and `--cells` divides bodies with walls inside, as above. Without `-q`, cargo prints
+the name of the file too. If a line still names it, as after a crash, take it out. Never
 attach a private file or one from 3D Warehouse.
 
 ## Running the tests

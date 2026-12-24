@@ -424,7 +424,11 @@ impl Counts {
         let less = self.parts < whole.parts
             || self.faces < whole.faces
             || self.placements < whole.placements;
-        less && self.told.iter().zip(whole.told).all(|(&now, was)| now <= was)
+        less && self
+            .told
+            .iter()
+            .zip(whole.told)
+            .all(|(&now, was)| now <= was)
     }
 }
 
@@ -499,7 +503,9 @@ fn sweep(seeds: impl IntoIterator<Item = u64>) {
             let whole = whole.unwrap_or_else(|why| panic!("{name}: {why}"));
             for step in 0..STEPS {
                 let damage = DAMAGE[step as usize % DAMAGE.len()];
-                let case = seed.wrapping_mul(1000).wrapping_add(index as u64 * STEPS + step);
+                let case = seed
+                    .wrapping_mul(1000)
+                    .wrapping_add(index as u64 * STEPS + step);
                 let (bytes, what) = target.damaged(damage, &mut Random::new(case));
                 let name = format!("{name}, step {step}: {what}");
                 if trace {

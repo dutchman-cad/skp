@@ -302,7 +302,11 @@ fn check_looks(model: &Model, document: &Document) -> Result<(), String> {
     let (mut shown_hidden, mut untagged) = (0, 0);
     for (part, definition) in document.parts.iter().zip(parts(model)) {
         let shells = definition.shells_in_order();
-        let shells = || shells.iter().map(|&index| (index, &definition.shells[index]));
+        let shells = || {
+            shells
+                .iter()
+                .map(|&index| (index, &definition.shells[index]))
+        };
         let bodies = shells().filter(|(_, shell)| shell.holder.is_none());
         for (body, (index, shell)) in part.bodies.iter().zip(bodies) {
             let name = |what: &str| format!("{what} {index} of part {}", part.name);
@@ -365,7 +369,9 @@ fn seen_in_document(document: &Document) -> Seen {
     }
     let mut looks: Vec<(Option<Paint>, bool)> = Vec::new();
     for instance in &document.instances {
-        let (paint, hidden) = instance.parent.map_or((None, false), |parent| looks[parent]);
+        let (paint, hidden) = instance
+            .parent
+            .map_or((None, false), |parent| looks[parent]);
         let look = (instance.color.or(paint), hidden || instance.hidden);
         add(instance.part, look);
         looks.push(look);
@@ -516,10 +522,7 @@ fn plain(format: &str, bytes: &[u8]) -> Result<Document, String> {
 }
 
 /// Two files read as the same document, down to the last digit and the order of everything.
-fn check_same(
-    (one, first): (&str, Vec<u8>),
-    (two, second): (&str, Vec<u8>),
-) -> Result<(), String> {
+fn check_same((one, first): (&str, Vec<u8>), (two, second): (&str, Vec<u8>)) -> Result<(), String> {
     let (first, second) = (plain(one, &first)?, plain(two, &second)?);
     ensure(first == second, || {
         let [first, second] = [first, second].map(|document| format!("{document:#?}"));

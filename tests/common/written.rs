@@ -274,12 +274,11 @@ fn contents(definition: &Definition, placed: &mut usize) -> Vec<u8> {
             let mut uses = Vec::new();
             for (&a, &b) in ends.iter().zip(ends.iter().cycle().skip(1)) {
                 let next = id(EDGES, edges.len());
-                let &mut (edge, start) =
-                    edges.entry((a.min(b), a.max(b))).or_insert_with(|| {
-                        let line = [number(0xDE05, next), number(0xB90B, a), number(0xBA0B, b)];
-                        lines.extend(record(0xB80B, &line.concat()));
-                        (next, a)
-                    });
+                let &mut (edge, start) = edges.entry((a.min(b), a.max(b))).or_insert_with(|| {
+                    let line = [number(0xDE05, next), number(0xB90B, a), number(0xBA0B, b)];
+                    lines.extend(record(0xB80B, &line.concat()));
+                    (next, a)
+                });
                 let backward = u32::from(start != a);
                 let used = [number(0xA10F, edge), number(0xA20F, backward)];
                 uses.extend(record(0xA00F, &used.concat()));

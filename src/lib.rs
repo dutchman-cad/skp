@@ -164,6 +164,10 @@ pub struct Document {
     /// several numbers. After 1,000 numbers that are not the first of their tag, or of none, faces
     /// with any other such number count here too.
     pub unnamed_tags: usize,
+    /// Placements with a tag that the file's list of tags doesn't have, counted as they are in
+    /// [`Document::instances`]. Such a placement has no [`Instance::layer`], and its tag hides
+    /// nothing.
+    pub unnamed_placement_tags: usize,
     /// Faces that are hidden in the file, as [`Body::hidden`] says, but show here, because
     /// not every face of their shell is hidden: the outside of a body, or one cavity. Counted once
     /// per part, as the file has them, before any are joined or split. Not counted are a face too
@@ -224,7 +228,8 @@ pub enum Error {
     Unreadable(String),
     /// The file is larger than the caller allows.
     TooLarge { bytes: u64, limit: u64 },
-    /// The file is packed, and could unpack to more than the caller allows.
+    /// The file is packed, and could unpack to more than the caller allows, or its model is over
+    /// 4 GiB, which can't be checked.
     TooLargeUnpacked { bytes: u64, limit: u64 },
     /// Only part of the file could be read, so opening it would lose geometry. `unread` counts
     /// what is known to be missing: top-level objects that couldn't be read, groups that the file
@@ -398,7 +403,10 @@ fn check_model(bytes: &[u8]) -> Result<Option<folders::Hidden>, Error> {
     };
     // Past 4 GiB the lengths wrap around, which this does not follow.
     if u32::try_from(model.len()).is_err() {
-        return Ok(Some(folders::Hidden::default()));
+        return Err(Error::TooLargeUnpacked {
+            bytes: model.len() as u64,
+            limit: u64::from(u32::MAX),
+        });
     }
     let fit = many_tags::check(&model)?;
     Ok(fit.then(|| folders::read(&model)))

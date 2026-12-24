@@ -117,6 +117,8 @@ pub(crate) struct Budget {
     pub(crate) cylinder_work: Option<usize>,
     /// Faces with a tag that the model doesn't have. Counted, not limited.
     pub(crate) unnamed_tags: usize,
+    /// Placements with such a tag. Counted, not limited.
+    pub(crate) unnamed_placement_tags: usize,
     /// Faces hidden in a shell that shows, and faces with a tag in a shell without one. Counted, not
     /// limited.
     pub(crate) shown_hidden_faces: usize,
@@ -142,6 +144,7 @@ impl Budget {
             cavity_work: 0,
             cylinder_work: None,
             unnamed_tags: 0,
+            unnamed_placement_tags: 0,
             shown_hidden_faces: 0,
             untagged_faces: 0,
             split_work: 0,

@@ -638,6 +638,13 @@ struct Segment {
     of: usize,
 }
 
+/// Whether the loops, which lie in one plane, stay clear of themselves and of one another and span
+/// an area. Which of them is inside which does not matter.
+pub(crate) fn apart(loops: &[&[Point]], limit: f64, left: &Cell<usize>) -> bool {
+    let check = || compare_loops(loops, (0, false), (limit, left), &mut |_| true).0;
+    seen_along(loops, limit).is_ok() && check() == Check::Valid
+}
+
 /// Checks that the loops stay clear of themselves and of one another. The first `outers` are outer
 /// boundaries, which may meet one another at corners, and the rest are holes, each inside one of
 /// them. Also returns, for each hole, the outer boundary it is in. `found` is asked about each place
@@ -645,6 +652,16 @@ struct Segment {
 fn check_loops(
     loops: &[&[Point]],
     outers: usize,
+    (limit, left): (f64, &Cell<usize>),
+    found: &mut dyn FnMut(Point) -> bool,
+) -> (Check, Vec<Option<usize>>) {
+    compare_loops(loops, (outers, true), (limit, left), found)
+}
+
+/// [`check_loops`], or without `nesting` only whether the loops stay clear.
+fn compare_loops(
+    loops: &[&[Point]],
+    (outers, nesting): (usize, bool),
     (limit, left): (f64, &Cell<usize>),
     found: &mut dyn FnMut(Point) -> bool,
 ) -> (Check, Vec<Option<usize>>) {
@@ -737,7 +754,7 @@ fn check_loops(
     if swept != Check::Valid {
         return (swept, within);
     }
-    if loops.len() < 2 {
+    if loops.len() < 2 || !nesting {
         return (Check::Valid, within);
     }
 
@@ -1095,7 +1112,7 @@ impl Ring {
     }
 }
 
-fn inside(at: [f64; 2], around: &[[f64; 2]]) -> bool {
+pub(crate) fn inside(at: [f64; 2], around: &[[f64; 2]]) -> bool {
     let next = around.iter().cycle().skip(1);
     let crossed = around.iter().zip(next);
     crossed.filter(|&(&a, &b)| passes(at, a, b)).count() % 2 == 1

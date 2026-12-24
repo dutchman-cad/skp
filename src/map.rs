@@ -13,6 +13,7 @@ use crate::loops;
 use crate::merge::{coplanar, find_joins, points};
 use crate::partly;
 use crate::scenes::{self, Hidden};
+use crate::slabs;
 use crate::tags::{Budget, Tags};
 use crate::wires;
 use crate::{
@@ -59,6 +60,7 @@ pub(crate) fn document(
     let look = Look { model, tags: &tags };
     let mut budget = Budget::new(limits);
     budget.cylinder_work = options.cylinders.then_some(0);
+    budget.slab_work = options.slabs.then(slabs::Work::new);
     budget.wires = options.wires;
     let faces = !model.root().faces.is_empty();
     if faces || budget.wires {
@@ -707,6 +709,9 @@ fn body(
     let (cylinders, cones) = work.map_or_else(Default::default, |work| {
         cylinders::find(definition, &faces, &hollows, closed, work)
     });
+    let plain = closed && hollows.is_empty();
+    let slabs = budget.slab_work.as_mut().filter(|_| plain);
+    let slabs = slabs.and_then(|work| slabs::find(definition, &faces, work));
     // In the order of `Body::all_faces`.
     for bounded in faces.iter().chain(hollows.iter().flatten()) {
         budget
@@ -737,6 +742,7 @@ fn body(
             .collect(),
         cylinders,
         cones,
+        slabs,
         closed,
         open,
     })

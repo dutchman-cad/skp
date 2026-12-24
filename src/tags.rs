@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 use openskp::{EntityId, SkpModel};
 
 use crate::loops::MOST_COMPARED;
+use crate::slabs;
 use crate::{Error, Limits};
 
 /// What SketchUp calls the tag of everything that has none.
@@ -121,6 +122,8 @@ pub(crate) struct Budget {
     /// limited.
     pub(crate) wire_edges: usize,
     pub(crate) unnamed_wires: usize,
+    /// What is left to look for slabs with, when they are asked for.
+    pub(crate) slab_work: Option<slabs::Work>,
     /// Faces with a tag that the model doesn't have. Counted, not limited.
     pub(crate) unnamed_tags: usize,
     /// Placements with such a tag. Counted, not limited.
@@ -152,6 +155,7 @@ impl Budget {
             wires: false,
             wire_edges: 0,
             unnamed_wires: 0,
+            slab_work: None,
             unnamed_tags: 0,
             unnamed_placement_tags: 0,
             shown_hidden_faces: 0,

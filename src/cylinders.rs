@@ -1199,12 +1199,15 @@ pub(crate) mod tests {
         }
 
         pub(crate) fn read(self, cylinders: bool) -> Document {
-            let mut model = SkpModel::default();
-            *model.root_mut() = self.definition;
-            let options = Options {
+            self.read_with(Options {
                 cylinders,
                 ..Options::default()
-            };
+            })
+        }
+
+        pub(crate) fn read_with(self, options: Options) -> Document {
+            let mut model = SkpModel::default();
+            *model.root_mut() = self.definition;
             crate::map::document(&model, &Limits::default(), &options).unwrap()
         }
 
@@ -1214,7 +1217,7 @@ pub(crate) mod tests {
     }
 
     /// A closed round bar standing on the origin, with its two rings.
-    fn bar(n: usize, soft: bool, top: f64) -> (Shape, Vec<usize>, Vec<usize>) {
+    pub(crate) fn bar(n: usize, soft: bool, top: f64) -> (Shape, Vec<usize>, Vec<usize>) {
         let mut shape = Shape::default();
         let low = shape.ring([0.0; 3], 10.0, n, 0.0);
         let high = shape.ring([0.0, 0.0, 20.0], top, n, 0.0);
@@ -1391,7 +1394,7 @@ pub(crate) mod tests {
 
     /// A closed quarter of a round bar. The corners of its upper arc are numbered from the other
     /// end when `renumbered`, so its edges are stored the other way around.
-    fn quarter(renumbered: bool) -> Shape {
+    pub(crate) fn quarter(renumbered: bool) -> Shape {
         let mut shape = Shape::default();
         let mut ring = |z: f64, renumbered: bool| {
             let mut steps: Vec<usize> = (0..=6).collect();
@@ -1613,12 +1616,12 @@ pub(crate) mod tests {
 
     /// A 40 mm cube with two holes of radius 5 at right angles, `apart` between their axes, and
     /// turned so that no side of it is along an axis of the part.
-    fn crossing_holes(apart: f64) -> Body {
+    pub(crate) fn crossing_holes(apart: f64) -> Shape {
         crossing(apart, 0.0)
     }
 
     /// The same, where the radius of the second hole is off by `taper` at each end, wider at first.
-    pub(crate) fn crossing(apart: f64, taper: f64) -> Body {
+    pub(crate) fn crossing(apart: f64, taper: f64) -> Shape {
         let reversed = |ring: &[usize]| ring.iter().rev().copied().collect::<Vec<_>>();
         let mut shape = Shape::default();
         let hole = |shape: &mut Shape, [x, y]: [f64; 2], taper: f64| {
@@ -1649,19 +1652,19 @@ pub(crate) mod tests {
         let ((s, c), (t, d)) = (0.6_f64.sin_cos(), 0.7_f64.sin_cos());
         shape.rotate(|[x, y, z]| [c * x - s * y, s * x + c * y, z]);
         shape.rotate(|[x, y, z]| [x, d * y - t * z, t * y + d * z]);
-        shape.body()
+        shape
     }
 
     #[test]
     fn crossing_holes_that_do_not_meet_are_both_cylinders() {
         for apart in [20.0, 10.03] {
-            let body = crossing_holes(apart);
+            let body = crossing_holes(apart).body();
             assert!(body.closed);
             assert_eq!(body.cylinders.len(), 2);
             assert!(body.cylinders.iter().all(|found| !found.outward));
         }
         // The facets are still 0.05 mm apart, and the true surfaces overlap by 0.03 mm.
-        let body = crossing_holes(9.97);
+        let body = crossing_holes(9.97).body();
         assert!(body.closed);
         assert!(body.cylinders.is_empty());
     }

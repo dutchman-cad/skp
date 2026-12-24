@@ -51,6 +51,7 @@ pub fn run(args: &[OsString]) -> Result<String, (u8, String)> {
     let options = Options {
         cylinders: true,
         wires: true,
+        slabs: true,
     };
     let doc = dutchman_skp::read_with(&bytes, &Limits::default(), &options)
         .map_err(|why| (1_u8, refusal(&why.to_string(), names)))?;
@@ -135,6 +136,12 @@ pub fn describe(doc: &Document, names: bool) -> String {
     for (reason, bodies) in reasons {
         line(format_args!("  Open, {}: {bodies}", why(reason)));
     }
+    let levels = || bodies().filter_map(|body| body.slabs.as_ref().map(|s| s.levels.len()));
+    line(format_args!(
+        "Closed bodies made of outlines pushed one way: {} in one level, {} in two or more",
+        levels().filter(|&levels| levels == 1).count(),
+        levels().filter(|&levels| levels > 1).count(),
+    ));
     line(format_args!("Faces: {}", faces().count()));
     let holes: usize = faces().map(|face| face.holes.len()).sum();
     line(format_args!("Holes in faces: {holes}"));

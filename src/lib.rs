@@ -162,8 +162,8 @@ pub struct Document {
     /// [`Document::unnamed_tags`] are not counted again.
     pub untagged_faces: usize,
     /// The file has tag folders that could not be read, so what a hidden one hides may show. They
-    /// are damaged, nest more than 100 deep, or are over a million with the tags in them, or one is
-    /// neither marked as shown nor as hidden.
+    /// are damaged, nest more than 100 deep, or are over a million with the tags in them, or one has
+    /// a mark that is neither that for shown nor that for hidden.
     pub unread_tag_folders: bool,
     /// Faces too thin to have a plane, counted once per part. One is left out where the shell is
     /// closed without it, as its outline runs back over itself. Another may be joined into a

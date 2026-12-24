@@ -21,6 +21,7 @@
 
 mod cylinders;
 mod flat;
+mod folders;
 mod info;
 mod left_out;
 mod loops;
@@ -34,6 +35,7 @@ mod rigid;
 mod small;
 mod tags;
 
+use std::collections::HashSet;
 use std::fmt;
 
 pub use cylinders::Cylinder;
@@ -90,8 +92,10 @@ pub struct Body {
     /// The SketchUp tag (layer) all faces around the outside have. `None` when they are untagged
     /// or differ, and [`Document::untagged_faces`] counts the faces whose tag is lost so.
     pub layer: Option<String>,
-    /// Every face around the outside is hidden in SketchUp, directly or through its tag. When only
-    /// some are, all of them show, and [`Document::shown_hidden_faces`] counts those.
+    /// Every face around the outside is hidden in SketchUp, directly, through its tag, or through a
+    /// folder its tag is in, at any depth. When only some are, all of them show, and
+    /// [`Document::shown_hidden_faces`] counts those. Folders that are damaged, or nest more than
+    /// 100 deep, hide nothing here.
     pub hidden: bool,
 }
 
@@ -126,8 +130,9 @@ pub struct Instance {
     pub transform: [f64; 16],
     /// The SketchUp tag (layer) of this placement, if any.
     pub layer: Option<String>,
-    /// This placement is hidden in SketchUp, directly or through its tag. What is nested in it is
-    /// then out of sight too, but is marked only if it is hidden itself.
+    /// This placement is hidden in SketchUp, directly, through its tag, or through a folder its tag
+    /// is in, as [`Body::hidden`]. What is nested in it is then out of sight too, but is marked only
+    /// if it is hidden itself.
     pub hidden: bool,
     /// The paint on this placement, as RGBA. It colors the unpainted faces of its part and of
     /// everything nested in it, unless a placement nearer to the face is painted too.
@@ -146,7 +151,7 @@ pub struct Document {
     /// SketchUp 2021 give a face only the number of its tag, and the name is known when an edge
     /// has the same tag. Such a face has no [`Body::layer`], and shows even if its tag is hidden.
     pub unnamed_tags: usize,
-    /// Faces that are hidden in the file, directly or through their tag, but show here, because
+    /// Faces that are hidden in the file, as [`Body::hidden`] says, but show here, because
     /// not every face of their shell is hidden: the outside of a body, or one cavity. Counted once
     /// per part, as the file has them, before any are joined or split. Not counted are a face too
     /// thin to have a plane that is left out, and one with a tag that could not be named, unless
@@ -306,12 +311,15 @@ pub fn read_with(bytes: &[u8], limits: &Limits, options: &Options) -> Result<Doc
     let bytes = used.as_deref().unwrap_or(bytes);
     // Checked before parsing, so that this copy of the model is freed before OpenSKP unpacks its
     // own. The answer is used further down, as the errors on the way there come first.
-    let fit = std::panic::catch_unwind(|| records_fit(bytes)).map_err(stopped);
+    let checked = std::panic::catch_unwind(|| check_model(bytes)).map_err(stopped);
     let parsed =
         std::panic::catch_unwind(|| openskp::parse_skp(bytes, &openskp::ParseOptions::default()))
             .map_err(stopped)?;
     drop(used);
-    let model = parsed.map_err(|e| Error::Unreadable(e.to_string()))?;
+    let mut model = parsed.map_err(|e| Error::Unreadable(e.to_string()))?;
+    if let Ok(Some(hidden)) = &checked {
+        folders::hide(&mut model, hidden);
+    }
     let document = map::document(&model, limits, options)?;
     drop(model);
     // OpenSKP can read a damaged file as a model with nothing in it, and says nothing that tells
@@ -322,7 +330,7 @@ pub fn read_with(bytes: &[u8], limits: &Limits, options: &Options) -> Result<Doc
     }
     // OpenSKP drops a record that runs past the one that holds it, with everything after it
     // there, and says nothing.
-    if !fit? {
+    if checked?.is_none() {
         return Err(Error::Unreadable(
             "a record in the model runs past the one that holds it".into(),
         ));
@@ -334,22 +342,26 @@ pub fn read_with(bytes: &[u8], limits: &Limits, options: &Options) -> Result<Doc
     Ok(document)
 }
 
-/// Whether the records of a packed file's model fill one another exactly. True for a file that
-/// has no such model, or that OpenSKP does not read as a packed one. False for a model that OpenSKP refuses to unpack, which isn't unpacked here
-/// either: parsing then ends in OpenSKP's own error.
-fn records_fit(bytes: &[u8]) -> bool {
+/// The tags that folders hide in a packed file's model, or `None` if its records don't fill one
+/// another exactly. No tags for a file that has no such model, or that OpenSKP does not read as a
+/// packed one. `None` for a model that OpenSKP refuses to unpack, which isn't unpacked here either:
+/// parsing then ends in OpenSKP's own error.
+fn check_model(bytes: &[u8]) -> Option<HashSet<String>> {
     use openskp::internal::{is_legacy, valid_header};
     if !valid_header(bytes) || is_legacy(bytes) {
-        return true;
+        return Some(HashSet::new());
     }
     if packed::refused(bytes) {
-        return false;
+        return None;
     }
     let Some(model) = packed::model(bytes) else {
-        return true;
+        return Some(HashSet::new());
     };
     // Past 4 GiB the lengths wrap around, which this does not follow.
-    u32::try_from(model.len()).is_err() || records::fit(&model)
+    if u32::try_from(model.len()).is_err() {
+        return Some(HashSet::new());
+    }
+    records::fit(&model).then(|| folders::hidden_tags(&model))
 }
 
 #[cfg(test)]
@@ -471,7 +483,7 @@ mod tests {
     fn the_errors_of_parsing_come_before_that_of_the_records() {
         // The record runs past the end, and the header is not that of a SketchUp file.
         let mut bytes = packed(&[("model.dat", &[0xff; 16], 16)]);
-        assert!(!records_fit(&bytes));
+        assert!(check_model(&bytes).is_none());
         bytes[0] = 0;
         let parsed = openskp::parse_skp(&bytes, &openskp::ParseOptions::default());
         let why = parsed.unwrap_err().to_string();
@@ -482,16 +494,16 @@ mod tests {
     fn only_a_file_read_as_a_packed_one_has_its_records_checked() {
         // The record runs past the end.
         let packed = packed(&[("model.dat", &[0xff; 16], 16)]);
-        assert!(!records_fit(&packed));
+        assert!(check_model(&packed).is_none());
         let version = "{17.0.0}".encode_utf16().flat_map(u16::to_le_bytes);
         let mut older = vec![0xff, 0xfe, 0xff, 0x0e, 0xff, 0xfe, 0xff, 8];
         older.extend(version);
         older.extend(&packed[4..]);
         assert!(openskp::internal::is_legacy(&older));
-        assert!(records_fit(&older));
+        assert!(check_model(&older).is_some());
         let mut other = packed;
         other[0] = 0;
-        assert!(records_fit(&other));
+        assert!(check_model(&other).is_some());
     }
 
     #[test]

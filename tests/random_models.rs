@@ -504,31 +504,49 @@ fn growth(m: &Matrix) -> f64 {
 
 // ── both formats ────────────────────────────────────────────────────────
 
-/// The two files of a model read as the same document, down to the last digit and the order of
-/// everything. Only what the file says of itself may differ.
-fn check_both_formats(model: &Model) -> Result<(), String> {
-    let plain = |format: &str, bytes: &[u8]| {
-        let read = read(bytes, &Limits::default());
-        let mut document = read.map_err(|why| format!("{format} file: {why}"))?;
-        (document.unit, document.version) = (None, None);
-        for part in &mut document.parts {
-            part.guid = None;
-        }
-        Ok::<Document, String>(document)
-    };
-    let old = plain("old", &written::old(model))?;
-    let packed = plain("packed", &written::packed(model))?;
-    ensure(old == packed, || {
-        let [old, packed] = [old, packed].map(|document| format!("{document:#?}"));
-        let mut lines = old.lines().zip(packed.lines()).enumerate();
-        match lines.find(|(_, (old, packed))| old != packed) {
-            Some((line, (old, packed))) => {
-                let (old, packed) = (old.trim(), packed.trim());
-                format!("line {line} is {old} from the old file, and {packed} from the packed one")
+/// The file as a document, without what it says only of itself.
+fn plain(format: &str, bytes: &[u8]) -> Result<Document, String> {
+    let read = read(bytes, &Limits::default());
+    let mut document = read.map_err(|why| format!("{format} file: {why}"))?;
+    (document.unit, document.version) = (None, None);
+    for part in &mut document.parts {
+        part.guid = None;
+    }
+    Ok(document)
+}
+
+/// Two files read as the same document, down to the last digit and the order of everything.
+fn check_same(
+    (one, first): (&str, Vec<u8>),
+    (two, second): (&str, Vec<u8>),
+) -> Result<(), String> {
+    let (first, second) = (plain(one, &first)?, plain(two, &second)?);
+    ensure(first == second, || {
+        let [first, second] = [first, second].map(|document| format!("{document:#?}"));
+        let mut lines = first.lines().zip(second.lines()).enumerate();
+        match lines.find(|(_, (first, second))| first != second) {
+            Some((line, (first, second))) => {
+                let (first, second) = (first.trim(), second.trim());
+                format!("line {line} is {first} in the {one} file, and {second} in the {two} one")
             }
-            None => "one of the files has more than the other".into(),
+            None => format!("one of the {one} and {two} files has more than the other"),
         }
     })
+}
+
+fn check_both_formats(model: &Model) -> Result<(), String> {
+    let old = written::old(model);
+    check_same(("old", old), ("packed", written::packed(model)))
+}
+
+/// The packed file that OpenSKP writes, which is laid out in another way than ours.
+fn check_openskp_packed(model: &Model) -> Result<(), String> {
+    let mut model = model.clone();
+    let parts = model.parts.iter_mut().chain([&mut model.root]);
+    // That writer puts the components first.
+    parts.for_each(|definition| definition.places.sort_by_key(|place| place.group));
+    let theirs = written::packed_by_openskp(&model);
+    check_same(("packed", written::packed(&model)), ("OpenSKP", theirs))
 }
 
 // ── tests ───────────────────────────────────────────────────────────────
@@ -606,6 +624,11 @@ fn both_formats_read_as_the_same_document() {
     each_model(ALL, check_both_formats);
 }
 
+#[test]
+fn a_packed_file_of_openskp_reads_as_the_same_document() {
+    each_model(ALL, check_openskp_packed);
+}
+
 /// All of the above with every seed, for as long as asked for.
 #[test]
 #[ignore = "takes minutes; see the top of the file"]
@@ -619,6 +642,7 @@ fn many_models_read_as_they_were_made() {
         check_seed(seed, TREES, check_trees);
         check_seed(seed, ALL, check_all);
         check_seed(seed, ALL, check_both_formats);
+        check_seed(seed, ALL, check_openskp_packed);
         models += 1;
     }
     println!("{models} seeds");

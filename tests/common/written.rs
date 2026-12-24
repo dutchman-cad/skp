@@ -1,5 +1,6 @@
 //! A model of `random.rs` as a file: in the format from before SketchUp 2021 with OpenSKP's writer,
-//! and in the later one record by record. Both have the same things in the same order.
+//! and in the later one record by record. Both have the same things in the same order. OpenSKP also
+//! has a writer for the later format, which lays a file out more as SketchUp does.
 
 // Each test uses only a part of this.
 #![allow(dead_code)]
@@ -10,6 +11,7 @@ use openskp::create::{
     create, DefinitionHandle, DefinitionOptions, FaceOptions, GroupInstanceOptions,
     InstanceOptions, LayerOptions, Matrix3x3,
 };
+use openskp::create_vff::{create_vff, VffCreateOptions};
 use std::collections::HashMap;
 
 /// Millimeters to the inches SketchUp stores.
@@ -17,13 +19,13 @@ fn inches(point: Point) -> Point {
     point.map(|value| value / 25.4)
 }
 
-// ── the old format ──────────────────────────────────────────────────────
+// ── OpenSKP's writers ───────────────────────────────────────────────────
 
-/// The numbers that OpenSKP's writer gave to what a model has.
+/// The numbers that OpenSKP's writer gave to the materials and tags.
+#[derive(Default)]
 struct Handles {
     materials: Vec<i32>,
     tags: Vec<i32>,
-    parts: Vec<DefinitionHandle>,
 }
 
 impl Handles {
@@ -78,6 +80,14 @@ impl Handles {
     }
 }
 
+/// The parts that are placed as groups somewhere.
+fn groups(model: &Model) -> Vec<usize> {
+    let all = model.parts.iter().chain([&model.root]);
+    let places = all.flat_map(|definition| &definition.places);
+    let groups = places.filter(|place| place.group);
+    groups.map(|place| place.part).collect()
+}
+
 fn matrix(place: &Place) -> Matrix3x3 {
     let [[a, b, c], [d, e, f], [g, h, i]] = place.linear;
     [a, b, c, d, e, f, g, h, i]
@@ -88,11 +98,8 @@ fn matrix(place: &Place) -> Matrix3x3 {
 pub fn old(model: &Model) -> Vec<u8> {
     let mut skp = create();
     skp.use_deterministic_ids(1_700_000_000);
-    let mut handles = Handles {
-        materials: Vec::new(),
-        tags: Vec::new(),
-        parts: Vec::new(),
-    };
+    let mut handles = Handles::default();
+    let mut parts: Vec<DefinitionHandle> = Vec::new();
     for (index, material) in model.materials.iter().enumerate() {
         let name = format!("Paint{index}");
         let made = skp.add_material(&name, material.color, material.opacity);
@@ -116,7 +123,7 @@ pub fn old(model: &Model) -> Vec<u8> {
             part.add_face(&points, &options).unwrap();
         }
         for place in &definition.places {
-            let held = handles.parts[place.part];
+            let held = parts[place.part];
             if place.group {
                 part.add_group_instance(held, &handles.group(place))
                     .unwrap();
@@ -125,7 +132,7 @@ pub fn old(model: &Model) -> Vec<u8> {
             }
         }
         let made = part.close().unwrap();
-        handles.parts.push(made);
+        parts.push(made);
     }
     for &(shell, face) in &model.root.order {
         let shell = &model.root.shells[shell];
@@ -133,7 +140,71 @@ pub fn old(model: &Model) -> Vec<u8> {
         skp.add_face(&points, &options).unwrap();
     }
     for place in &model.root.places {
-        let held = handles.parts[place.part];
+        let held = parts[place.part];
+        if place.group {
+            skp.add_group_instance(held, &handles.group(place)).unwrap();
+        } else {
+            skp.add_instance(held, &handles.component(place)).unwrap();
+        }
+    }
+    skp.to_bytes().unwrap()
+}
+
+/// The file in the later format with OpenSKP's writer. That puts the components of a definition
+/// before its groups, and has no folders for tags, so a tag that a folder hides is hidden itself.
+pub fn packed_by_openskp(model: &Model) -> Vec<u8> {
+    // The same bytes each time.
+    let options = VffCreateOptions {
+        guid_seed: Some(1),
+        save_time: Some(1_700_000_000),
+        definition_time: Some(1_700_000_000),
+        ..Default::default()
+    };
+    let mut skp = create_vff(options).unwrap();
+    let mut handles = Handles::default();
+    let mut parts = Vec::new();
+    for (index, material) in model.materials.iter().enumerate() {
+        let name = format!("Paint{index}");
+        let made = skp.add_material(&name, &material.color, material.opacity, &[]);
+        handles.materials.push(made.unwrap());
+    }
+    for (index, tag) in model.tags.iter().enumerate() {
+        let made = skp.add_layer(&tag.name, None, model.hides(Some(index)), &[]);
+        handles.tags.push(made.unwrap());
+    }
+    let groups = groups(model);
+    for (index, definition) in model.parts.iter().enumerate() {
+        let options = DefinitionOptions {
+            is_group: groups.contains(&index),
+            ..Default::default()
+        };
+        let mut part = skp
+            .add_component_definition(&definition.name, &options)
+            .unwrap();
+        for &(shell, face) in &definition.order {
+            let shell = &definition.shells[shell];
+            let (points, options) = handles.face(shell, &shell.faces[face]);
+            part.add_face(&points, &options).unwrap();
+        }
+        for place in &definition.places {
+            let held = &parts[place.part];
+            if place.group {
+                part.add_group_instance(held, &handles.group(place))
+                    .unwrap();
+            } else {
+                part.add_instance(held, &handles.component(place)).unwrap();
+            }
+        }
+        let made = part.close().unwrap();
+        parts.push(made);
+    }
+    for &(shell, face) in &model.root.order {
+        let shell = &model.root.shells[shell];
+        let (points, options) = handles.face(shell, &shell.faces[face]);
+        skp.add_face(&points, &options).unwrap();
+    }
+    for place in &model.root.places {
+        let held = &parts[place.part];
         if place.group {
             skp.add_group_instance(held, &handles.group(place)).unwrap();
         } else {
@@ -303,12 +374,7 @@ pub fn entries(model: &Model) -> Vec<Entry> {
         records.extend(record(0xC832, &parts.concat()));
         entries.push(xml(&name, material.color, material.opacity));
     }
-    let all = model.parts.iter().chain([&model.root]);
-    let groups: Vec<usize> = all
-        .flat_map(|definition| &definition.places)
-        .filter(|place| place.group)
-        .map(|place| place.part)
-        .collect();
+    let groups = groups(model);
     let mut placed = 0;
     for (index, definition) in model.parts.iter().enumerate() {
         let parts = [

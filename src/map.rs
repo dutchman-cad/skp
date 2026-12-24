@@ -1432,7 +1432,7 @@ pub(crate) mod tests {
     fn what_a_shell_covers_is_the_same_as_when_every_value_is_worked_out_anew() {
         let model = &SkpModel::default();
         let tags = &Tags::new(model);
-        let look = Look { model, tags };
+        let look = Look::new(model, tags);
         let mut state = 17_u64;
         let mut unit = || {
             state = state

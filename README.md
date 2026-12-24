@@ -159,8 +159,8 @@ Round shapes come as flat faces. `read_with` with `Options { cylinders: true, ..
 also reports right circular cylinders, full and partial, in `Body::cylinders`, with the faces each
 one stands for and the points of its two rims, so that the faces beside it can take the same arcs. A
 cylinder is reported only where the file states two arcs of one radius on one axis, joined by faces with soft
-or smooth edges that turn at most 30 degrees each, with every corner on its arc, flat ends, and no
-edge of the same body between the facets and the true surface. Of two cylinders of one body with
+or smooth edges that turn at most 30 degrees each, with every corner on its arc, ends that
+are flat or shared as below, and no edge of the same body between the facets and the true surface. Of two cylinders of one body with
 parallel axes, neither is reported when their true circles cross, or one enters the space between
 the other's facets and surface. So a tube with a wall thinner than that space stays faceted, as its
 true inner surface would be wrong without the outer one. With other axes, both are left out unless

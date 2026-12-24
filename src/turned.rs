@@ -139,7 +139,9 @@ impl Turned {
     /// The same surface with its faces at the places that `place` gives, or nothing when one of them
     /// has none.
     pub(crate) fn moved(&self, place: impl Fn(usize) -> Option<usize>) -> Option<Turned> {
-        let moved = |faces: &[usize]| faces.iter().map(|&face| place(face)).collect();
+        let moved = |faces: &[usize]| -> Option<Vec<usize>> {
+            faces.iter().map(|&face| place(face)).collect()
+        };
         let beside = self.beside.iter().map(|cylinder| {
             Some(Cylinder {
                 faces: moved(&cylinder.faces)?,
@@ -873,20 +875,23 @@ impl Profile {
         })
     }
 
-    fn from_center(&self, [x, y]: [f64; 2]) -> [f64; 2] {
+    fn off_center(&self, [x, y]: [f64; 2]) -> [f64; 2] {
         let [cx, cy] = self.center;
         [x - cx, y - cy]
     }
 
     fn has(&self, point: [f64; 2]) -> bool {
-        let [x, y] = self.from_center(point);
+        let [x, y] = self.off_center(point);
         (x.hypot(y) - self.radius).abs() <= self.radius * NEAR
     }
 
     fn step(&self, a: [f64; 2], b: [f64; 2]) -> f64 {
-        angle(self.from_center(a), self.from_center(b))
+        angle(self.off_center(a), self.off_center(b))
     }
 }
+
+/// Which cell of a strip lies at one of its sides, looked at from there.
+type Way<'a> = &'a dyn Fn(&[Cell]) -> Option<Cell>;
 
 /// A piece of a chain that stands for one true surface.
 enum Piece {
@@ -1211,7 +1216,7 @@ impl Grid {
                 corners.rotate_right(1);
             }
         }
-        let [x, y] = circle.from_center(start);
+        let [x, y] = circle.off_center(start);
         let widest = corners.iter().find(|rim| rim.len() > 1)?;
         let toward = flat(minus(*widest.first()?, center), self.axis);
         Some(Turned {
@@ -1379,7 +1384,7 @@ impl Grid {
         }
         let start = |cells: &[Cell]| cells.first().copied();
         let end = |cells: &[Cell]| cells.last().map(|cell| cell.backward());
-        let ways: [&dyn Fn(&[Cell]) -> Option<Cell>; 2] = [&start, &end];
+        let ways: [Way; 2] = [&start, &end];
         ways.iter().all(|way| {
             let mut checked = HashSet::new();
             strips.iter().all(|cells| {
@@ -1460,14 +1465,14 @@ impl Set {
 }
 
 /// The parts of balls and rings among the faces of one body, whose cylinders and cones are already
-/// found.
-/// `work` counts over the whole file.
+/// found. A cylinder that turns out to go with one of them is taken out of `cylinders`, as no face
+/// may be in two surfaces. `work` counts over the whole file.
 pub(crate) fn find(
     definition: &Definition,
     faces: &[Bounded],
     cavities: &[Vec<Bounded>],
     closed: bool,
-    alone: (&[Cylinder], &[Cone]),
+    (cylinders, cones): (&mut Vec<Cylinder>, &[Cone]),
     work: &mut usize,
 ) -> Vec<Turned> {
     if definition.arcs.is_empty() {
@@ -1512,10 +1517,10 @@ pub(crate) fn find(
     }
     let near: Vec<(Point, Point)> = edges.values().copied().collect();
     let edges: Vec<_> = edges.into_iter().collect();
-    let Some(clashing) = clashing(&sets, alone, work) else {
+    let Some(clashing) = clashing(&sets, (cylinders, cones), work) else {
         return Vec::new();
     };
-    let mut out = Vec::new();
+    let mut out: Vec<Turned> = Vec::new();
     let mut number = 0;
     for (set, clashes) in sets.into_iter().zip(clashing) {
         if clashes || !set.clear(&faces, &edges, &near, work) {
@@ -1539,6 +1544,9 @@ pub(crate) fn find(
         }
         number += 1;
     }
+    let beside = out.iter().flat_map(|turned| &turned.beside);
+    let taken: HashSet<usize> = beside.flat_map(|one| &one.faces).copied().collect();
+    cylinders.retain(|one| !one.faces.iter().any(|face| taken.contains(face)));
     out
 }
 
@@ -1579,7 +1587,17 @@ fn clashing(
         let pieces = set.pieces.iter().enumerate();
         items.extend(pieces.map(|(place, piece)| Item::new(Some((index, place)), piece.round())));
     }
-    let alone = cylinders.iter().map(Round::Cylinder);
+    // One that is in a set as well, as the rim between them is a hard edge, can't cross that set. The
+    // others are held against it there.
+    let pieces = sets.iter().flat_map(|set| &set.pieces);
+    let within = pieces.filter_map(|piece| match piece {
+        Piece::Turned(_) => None,
+        Piece::Cylinder(cylinder) => Some(&cylinder.faces),
+    });
+    let within: HashSet<usize> = within.flatten().copied().collect();
+    let alone = cylinders.iter();
+    let alone = alone.filter(|one| !one.faces.iter().any(|face| within.contains(face)));
+    let alone = alone.map(Round::Cylinder);
     let alone = alone.chain(cones.iter().map(Round::Cone));
     items.extend(alone.map(|round| Item::new(None, round)));
     // Only those whose boxes meet can cross. In order of the low side along x, each needs to be held
@@ -2002,6 +2020,25 @@ mod tests {
     }
 
     #[test]
+    fn a_hard_edge_at_the_cylinder_changes_nothing() {
+        let made = |hard: bool| {
+            let mut made = lathe(&rod(), USUAL);
+            made.cap(0, false);
+            made.cap(7, true);
+            let rim = made.rims[1].clone();
+            for (i, &low) in rim.iter().enumerate() {
+                made.shape.edge(low, rim[(i + 1) % rim.len()]).soft = !hard;
+            }
+            made.body()
+        };
+        let (soft, hard) = (made(false), made(true));
+        assert_eq!(soft.turned.len(), 1);
+        assert_eq!(soft.turned, hard.turned);
+        // It could stand alone there, but no face may be in two surfaces.
+        assert!(hard.cylinders.is_empty() && soft.cylinders.is_empty());
+    }
+
+    #[test]
     fn a_rod_rounded_at_both_ends_is_one_set() {
         let mut points = arc([7.0, 3.0], 3.0, -90.0, 0.0, 6);
         points.extend(arc([7.0, 15.0], 3.0, 0.0, 90.0, 6));
@@ -2348,6 +2385,7 @@ mod tests {
         assert!(!clear([10.0, -50.0, 0.0], [10.0, 50.0, 0.0]));
         assert!(!clear([0.0; 3], [50.0, 1.0, 2.0]));
         // Not when there is no work left.
-        assert!(!found.clear_of(([0.0; 3], [1.0; 3]), gap, &mut usize::MAX));
+        let mut spent = usize::MAX;
+        assert!(!found.clear_of(([0.0; 3], [1.0; 3]), gap, &mut spent));
     }
 }

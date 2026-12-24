@@ -313,10 +313,9 @@ impl Model {
             let look = |face: &Face| {
                 let sides = if shell.closed {
                     // The inside can't be seen, and the reader turns the faces outward.
-                    (self.paint(face.look.outside), None, false)
+                    (face.look.outside, None, false)
                 } else {
-                    let (front, back) = (self.paint(face.front()), self.paint(face.back()));
-                    (front, back, face.flipped)
+                    (face.front(), face.back(), face.flipped)
                 };
                 (face.plane, face.look.tag, self.is_hidden(face), sides)
             };

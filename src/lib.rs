@@ -237,7 +237,7 @@ pub struct Document {
     /// itself.
     pub unnamed_drawn_tags: usize,
     /// Placements with a tag that the file's list of tags doesn't have, counted as they are in
-    /// [`Document::instances`]. Such a placement has no [`Instance::layer`], and its tag hides
+    /// [`Document::instances`], but before [`Options::sew`] joins any. Such a placement has no [`Instance::layer`], and its tag hides
     /// nothing.
     pub unnamed_placement_tags: usize,
     /// Wires with a tag that has no known name, counted once per part. Such a wire has no

@@ -315,6 +315,7 @@ mod tests {
                 hidden: *hidden,
                 front: *front,
                 back: *back,
+                placed: None,
                 flipped: false,
                 known: Default::default(),
                 sound: None,

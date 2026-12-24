@@ -1,7 +1,7 @@
 //! Checks the text of `examples/describe.rs` on two of our own files and a document made here.
 
 use dutchman_skp::{
-    Body, Cone, Document, Instance, OlderFaces, Part, Projection, Scene, View, Wire, WireArc,
+    Body, Cone, Document, Instance, OlderFaces, Part, Projection, Scene, Sewn, View, Wire, WireArc,
 };
 use std::ffi::OsString;
 use std::path::Path;
@@ -231,6 +231,24 @@ fn scenes_are_counted_and_named_only_when_asked() {
     let named = describe::describe(&doc, true);
     has_line(&named, r#"  Scene 1: "Front", ["Notes", "Legs"]"#);
     has_line(&named, r#"  Scene 2: "Plain", []"#);
+}
+
+#[test]
+fn what_was_joined_is_told_only_when_something_was() {
+    let doc = Document {
+        sewn: Sewn {
+            pieces: 6,
+            bodies: 1,
+        },
+        ..Document::default()
+    };
+    has_line(
+        &describe::describe(&doc, false),
+        "Joined: 6 placements into 1 body",
+    );
+    let file = fixture("open-box.skp");
+    assert_eq!(run(&["--sew", &file]).unwrap(), run(&[&file]).unwrap());
+    assert!(!run(&[&file]).unwrap().contains("Joined"));
 }
 
 #[test]

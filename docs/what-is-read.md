@@ -43,6 +43,19 @@ Some things are worked out from the faces, each only when its field of `Options`
 | `sew` | Pieces stored in separate groups, joined into one body | `sew.rs` |
 | `cells` | A body with walls inside, divided into its rooms | `cells.rs` |
 
+Some faces and corners are not as in the file, so that a body can close or a CAD kernel can take it:
+
+| What | What becomes of it | Counted | Where |
+|---|---|---|---|
+| Faces too thin to have a plane | Left out, where the shell closes without them. Otherwise they stay | `thin_faces`, whether or not they stay | `flat.rs` |
+| Bent faces | Split into triangles on their own corners, where it is certain how. Otherwise they stay | `bent_faces`, whether or not they are split | `flat.rs` |
+| Neighbors in one plane that look the same | Joined into one face. The line between them is gone | No | `merge.rs` |
+| Corners less than 0.0001 mm apart on one edge | Merged into one of them, where every face can drop one | No | `loops.rs` |
+| Faces whose outline touches itself at a corner | Split there, where that is exact | No | `loops.rs` |
+| Faces whose loops cross or touch | Kept as they are | `invalid_faces`, and `unchecked_faces` for those not checked | `loops.rs` |
+
+[tolerances.md](tolerances.md) has the sizes.
+
 ## Look
 
 | What | Before 2021 | Since 2021 | Where |
@@ -67,7 +80,7 @@ SketchUp called tags layers before 2020.
 | Faces of one shell with different tags | Counted: `untagged_faces` | Same | `partly.rs` |
 | Faces with a tag that is not in the file's list | Counted: `unnamed_tags` | Same | `tags.rs` |
 | Wires, texts, dimensions, guides, and section planes with such a tag | Counted: `unnamed_wires`, `unnamed_drawn_tags` | Same | `tags.rs` |
-| `Layer0` and `Untagged` | Read as no tag | Same | `tags.rs` |
+| `Layer0`, or `Untagged` in a file without a `Layer0` | Read as no tag | Same | `tags.rs` |
 | Hidden faces, placements, and tags | Read, as marks on shells and placements | Same | `map.rs` |
 | Hidden faces in a shell that shows | Counted: `shown_hidden_faces` | Same | `partly.rs` |
 | Hidden tag folders | Not looked for | Used: they hide the tags in them | `folders.rs` |
@@ -78,25 +91,36 @@ SketchUp called tags layers before 2020.
 
 | What | Before 2021 | Since 2021 | Where |
 |---|---|---|---|
-| Texts and labels | Read, as `Part::notes` | Same | `notes.rs` |
-| Linear dimensions | Read, as `Part::dimensions`. One with an end that is not found is counted | Same | `dimensions.rs` |
+| Texts and labels | Read, as `Part::notes`. Those about a point that is not found are counted: `texts` | Same | `notes.rs` |
+| Linear dimensions | Read, as `Part::dimensions`. Those with an end that is not found, or held to a direction we don't know, are counted: `dimensions` | Same | `dimensions.rs` |
 | Dimensions of radius and diameter | Not seen | Not seen | `left_out.rs` |
-| Guide lines and guide points | Read, as `Part::guides` | Same | `guides.rs` |
-| Section planes | Read, as `Part::section_planes` | Same | `guides.rs` |
+| Guide lines and guide points | Read, as `Part::guides`. Those without a usable place or direction are counted: `guides` | Same | `guides.rs` |
+| Section planes | Read, as `Part::section_planes`. Those that are no plane are counted: `section_planes` | Same | `guides.rs` |
 | Scenes: name, view, and what each hides | Read. Those past 10,000 are counted: `scenes` | Same | `scenes.rs` |
 | The view the file was saved with | Read | Read | `scenes.rs` |
 | Name and description of the model | Read | Read | `map.rs` |
 | Attributes of the model, materials, components, and placements | Read, with `Options::attributes` | Same, but those of materials are not, and a color comes as `Value::Nothing` | `attributes.rs` |
 | Attributes of faces, edges, and tags | Not seen | Not seen | |
 | Version in the header | Read | Read | `info.rs` |
+| Which section plane is active | Not seen: `active` is `None` | Read, if just one plane has the number stated | `guides.rs` |
+| Text typed in place of a length | Read | Not read: `DimensionText::Unknown` | `dimensions.rs` |
 | Unit the file shows lengths in | Not seen | Read, if it is one of six we know | `info.rs` |
 
-Texts, dimensions, guides, and section planes without a usable place or direction are counted under
-the names they have here. The counts are in `Document::left_out`, except these, which are fields of
-the `Document`: `untagged_faces`, `shown_hidden_faces`, and all that start with `unnamed`. What is in
-a definition
-counts once, however often it is placed, and hidden things count too. What is in a component placed
-nowhere is not counted apart from it.
+The counts are in `Document::left_out`, except these, which are fields of the `Document`:
+`untagged_faces`, `shown_hidden_faces`, `thin_faces`, `bent_faces`, `invalid_faces`,
+`unchecked_faces`, `older_faces`, and all that start with `unnamed`. What is in a definition counts
+once, however often it is placed, except for `unnamed_placement_tags`, and hidden things count too.
+What is in a component placed nowhere is not counted apart from it.
+
+## What an option loses
+
+Two of the `Options` change the bodies, and what they join or leave out can lose something. The
+others only add.
+
+| Option | What is lost | Counted |
+|---|---|---|
+| `sew` | The names, GUIDs, descriptions, and attributes of the pieces and of their placements. Paint on a placement goes to its faces, and the tag and the hidden mark stay | `Document::sewn` has how many pieces were joined |
+| `cells` | The tag and paint of a face that lies exactly on another one | `Cells::doubled_faces` |
 
 Anything that is in no table is not seen. If you miss something, please open an issue.
 
@@ -108,6 +132,7 @@ Anything that is in no table is not seen. If you miss something, please open an 
 | Top-level objects that OpenSKP says it could not read | The file is refused | Same | `map.rs` |
 | Faces that are in the file and could not be read | Counted: `older_faces` has how many the file holds and how many were read. If no body was read, the file is refused as `Incomplete` | The file is refused | `face_count.rs`, `records.rs` |
 | A face without a closed loop, or with a missing edge or corner | The file is refused | Same | `map.rs` |
+| A corner, or a transform of a placement, with a number that is not finite | The file is refused | Same | `map.rs` |
 | A placement of a missing definition, or of one inside itself | The file is refused | Same | `map.rs` |
 
 Some damage can't be seen, and the file then opens with less in it. The start of

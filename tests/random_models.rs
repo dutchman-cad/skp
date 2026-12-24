@@ -444,7 +444,12 @@ fn check_wires(model: &Model, document: &Document) -> Result<(), String> {
             let mut wires = part.wires.iter();
             let wire = wires.find(|wire| is_line(&wire.points, line));
             let wire = wire.ok_or_else(|| format!("{}: {line:?}", name("no wire for a line")))?;
-            let got = (wire.closed, wire.layer.clone(), wire.hidden, wire.arcs.len());
+            let got = (
+                wire.closed,
+                wire.layer.clone(),
+                wire.hidden,
+                wire.arcs.len(),
+            );
             let hidden = line.hidden || model.hides(line.tag);
             let wanted = (line.closed, model.tag_name(line.tag), hidden, 0);
             same(&name("look of a wire"), got, wanted)?;

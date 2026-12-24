@@ -218,6 +218,8 @@ whose outlines are no longer across the direction.
 ## Guides
 
 - [From a file to triangles and solids](docs/using.md), with a runnable example
+- [Asking for more](docs/options.md): slabs, true round surfaces, drawn lines, scenes, and the rest,
+  with a runnable example
 - [What is read, counted, or not seen](docs/what-is-read.md), before SketchUp 2021 and since
 - [Why a body is open](docs/why-open.md), and how to repair it
 - [Limits](docs/limits.md), and how to choose them for a server

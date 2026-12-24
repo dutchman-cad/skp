@@ -129,6 +129,20 @@ surfaces by a coarser test than two cylinders, so some that are close but apart 
 Spheres are not reported. SketchUp 3 files have no soft edges to go by, so neither cylinders nor
 cones are found in them.
 
+With `Options { slabs: true, ..Default::default() }`, `Body::slabs` says which closed bodies are
+outlines pushed along one direction, as most parts drawn in SketchUp are. The file does not keep how
+a body was made, so this comes from its faces alone. Every face must be parallel or perpendicular to
+the direction, as nearly as a face must be to its plane. The body is cut into levels at the heights
+of the faces across it, 50 at most, and each level has its outlines with their holes, with the
+file's own corners. A plain extrusion has one level, and a pocket, a step, or a boss adds more. Of
+several directions, the one with the fewest levels is taken, and among those the one with the longest
+edge along it. The levels must fill the volume of the body and cover its sides, to 0.0001 mm on
+average over its faces and 0.01% of the whole, and the outlines of a level must not touch. Where
+corners lie on an arc the file states, with soft or smooth edges between the sides, the outline names
+the arc; all arcs of a level can be used together, and not each alone. Bodies that are open, have
+cavities, or have a face slanted to every such direction have no slabs, and neither has a scaled copy
+whose outlines are no longer across the direction.
+
 The plan is in the [spec issue](https://github.com/dutchman-cad/skp/issues/1). Help is welcome.
 
 ## When a file reads wrongly

@@ -40,6 +40,7 @@ mod records;
 mod rigid;
 mod scene_folders;
 mod scenes;
+mod slabs;
 mod small;
 mod strips;
 mod tags;
@@ -53,6 +54,7 @@ pub use info::Unit;
 pub use left_out::LeftOut;
 pub use open::{Open, OpenReason};
 pub use scenes::{Projection, Scene, View};
+pub use slabs::{Outline, OutlineArc, Slab, Slabs};
 pub use wires::{Wire, WireArc};
 
 /// A point or vector in millimeters.
@@ -100,6 +102,10 @@ pub struct Body {
     /// for together with the cylinders. Read about shared rims at [`Cone`] and [`Cylinder`] before
     /// using either.
     pub cones: Vec<Cone>,
+    /// The body as outlines pushed along one direction, in one or more levels, when that is all
+    /// it is. The faces stay as they are. `None` unless asked for with [`Options::slabs`], and for
+    /// a body that is open, has cavities, or has a face that is slanted to every such direction.
+    pub slabs: Option<Slabs>,
     /// True when the faces close into a watertight shell and each has a plane. An open body stays
     /// a surface body; holes are never patched to force a solid. The outer loops of a closed body
     /// run counterclockwise seen from outside.
@@ -346,6 +352,8 @@ pub struct Options {
     /// Report the edges that no face uses, in [`Part::wires`]. A file that holds only such edges is
     /// then read, and not refused.
     pub wires: bool,
+    /// Report which closed bodies are plain extrusions, or stacks of them, in [`Body::slabs`].
+    pub slabs: bool,
 }
 
 /// Read a `.skp` file. Never panics on bad input.

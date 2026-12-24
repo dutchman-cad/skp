@@ -104,7 +104,7 @@ fn off_plane(face: &Face) -> f64 {
     measure(face, area_vector(&face.outer), 0.0).0
 }
 
-fn full_size(face: &Face) -> f64 {
+pub(crate) fn full_size(face: &Face) -> f64 {
     let base = face.outer.first().copied().unwrap_or_default();
     with_holes(face, reach(base, &face.outer))
 }
@@ -124,7 +124,7 @@ fn reach(base: Point, corners: &[Point]) -> f64 {
 }
 
 /// How far the corners of a face of this size may be spread before it is bent.
-fn limit(size: f64) -> f64 {
+pub(crate) fn limit(size: f64) -> f64 {
     let (least, most) = OFF_PLANE_MM;
     (size * OFF_PLANE).clamp(least, most)
 }
@@ -134,7 +134,7 @@ fn normal(outer: &[Point]) -> Point {
     direction(area_vector(outer))
 }
 
-fn direction(area: Point) -> Point {
+pub(crate) fn direction(area: Point) -> Point {
     let size = length(area);
     area.map(|value| value / size)
 }

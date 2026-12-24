@@ -326,7 +326,7 @@ fn seen_in_document(document: &Document) -> Seen {
         for body in &document.parts[part].bodies {
             let outside = body.faces.iter().map(|face| (face, body.hidden));
             let hollows = body.cavities.iter();
-            let inside = hollows.flat_map(|c| c.faces.iter().map(|face| (face, c.hidden)));
+            let inside = hollows.flat_map(|c| c.faces.iter().map(move |face| (face, c.hidden)));
             for (face, own) in outside.chain(inside) {
                 let look = (face.color.or(paint), hidden || own);
                 *out.entry(look).or_default() += 1;
@@ -475,6 +475,35 @@ fn growth(m: &Matrix) -> f64 {
     determinant(&[0, 1, 2].map(|row| [m[row], m[row + 4], m[row + 8]])).abs()
 }
 
+// ── both formats ────────────────────────────────────────────────────────
+
+/// The two files of a model read as the same document, down to the last digit and the order of
+/// everything. Only what the file says of itself may differ.
+fn check_both_formats(model: &Model) -> Result<(), String> {
+    let plain = |format: &str, bytes: &[u8]| {
+        let read = read(bytes, &Limits::default());
+        let mut document = read.map_err(|why| format!("{format} file: {why}"))?;
+        (document.unit, document.version) = (None, None);
+        for part in &mut document.parts {
+            part.guid = None;
+        }
+        Ok::<Document, String>(document)
+    };
+    let old = plain("old", &written::old(model))?;
+    let packed = plain("packed", &written::packed(model))?;
+    ensure(old == packed, || {
+        let [old, packed] = [old, packed].map(|document| format!("{document:#?}"));
+        let mut lines = old.lines().zip(packed.lines()).enumerate();
+        match lines.find(|(_, (old, packed))| old != packed) {
+            Some((line, (old, packed))) => {
+                let (old, packed) = (old.trim(), packed.trim());
+                format!("line {line} is {old} from the old file, and {packed} from the packed one")
+            }
+            None => "one of the files has more than the other".into(),
+        }
+    })
+}
+
 // ── tests ───────────────────────────────────────────────────────────────
 
 /// Boxes, prisms with holes, open shells, and solids with hollows, several in one part.
@@ -533,4 +562,14 @@ fn tags_colors_and_hidden_things_read_as_they_were_made() {
             same(what, seen_in_document(&rigid), seen.clone())
         })
     });
+}
+
+#[test]
+fn both_formats_read_as_the_same_document() {
+    let wanted = Wanted {
+        trees: true,
+        looks: true,
+        cuts: true,
+    };
+    each_model(wanted, check_both_formats);
 }

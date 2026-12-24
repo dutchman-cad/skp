@@ -20,6 +20,7 @@
 )]
 
 mod cylinders;
+mod face_count;
 mod flat;
 mod folders;
 mod header;
@@ -140,6 +141,16 @@ pub struct Instance {
     pub color: Option<[u8; 4]>,
 }
 
+/// The faces of a file from before SketchUp 2021, those of components placed nowhere included.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct OlderFaces {
+    /// Faces that were read, before any are joined, split, or left out.
+    pub read: usize,
+    /// Records in the file that look like faces, counted apart from the reading. When these are
+    /// more, the rest of the design may be missing in part, though nothing else says so.
+    pub in_file: usize,
+}
+
 /// What a `.skp` file holds, in millimeters.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Document {
@@ -168,6 +179,9 @@ pub struct Document {
     /// are damaged, nest more than 100 deep, or are over a million with the tags in them, or one has
     /// a mark that is neither that for shown nor that for hidden.
     pub unread_tag_folders: bool,
+    /// How many faces a file from before SketchUp 2021 holds, and how many of them were read.
+    /// `None` for newer files, whose records are checked in another way.
+    pub older_faces: Option<OlderFaces>,
     /// Faces too thin to have a plane, counted once per part. One is left out where the shell is
     /// closed without it, as its outline runs back over itself. Another may be joined into a
     /// neighbor in its plane, and then its body can be closed. A face that stays without a plane
@@ -213,8 +227,8 @@ pub enum Error {
     /// The file is packed, and could unpack to more than the caller allows.
     TooLargeUnpacked { bytes: u64, limit: u64 },
     /// Only part of the file could be read, so opening it would lose geometry. `unread` counts
-    /// what is known to be missing: top-level objects that couldn't be read, or else groups that
-    /// the file holds but places nowhere.
+    /// what is known to be missing: top-level objects that couldn't be read, groups that the file
+    /// holds but places nowhere, or, where the faces that were read make no body, the other faces.
     Incomplete { unread: usize },
     /// The file describes more than the caller allows.
     TooComplex { what: &'static str, limit: u64 },
@@ -315,6 +329,7 @@ pub fn read_with(bytes: &[u8], limits: &Limits, options: &Options) -> Result<Doc
     let used =
         std::panic::catch_unwind(|| packed::used_entries(bytes, limit)).map_err(stopped)??;
     let bytes = used.as_deref().unwrap_or(bytes);
+    let in_file = (!header::is_packed(bytes)).then(|| face_count::in_older(bytes));
     // Checked before parsing, so that this copy of the model is freed before OpenSKP unpacks its
     // own. The answer is used further down, as the errors on the way there come first.
     let checked = std::panic::catch_unwind(|| check_model(bytes)).map_err(stopped);
@@ -331,11 +346,24 @@ pub fn read_with(bytes: &[u8], limits: &Limits, options: &Options) -> Result<Doc
     if let Ok(Some(hidden)) = &checked {
         folders::hide(&mut model, hidden);
     }
+    let older_faces = in_file.map(|in_file| OlderFaces {
+        read: std::iter::once(model.root())
+            .chain(model.definitions.values())
+            .map(|definition| definition.faces.len())
+            .sum(),
+        in_file,
+    });
     let mut document = map::document(&model, limits, options)?;
     drop(model);
+    document.older_faces = older_faces;
     // OpenSKP can read a damaged file as a model with nothing in it, and says nothing that tells
     // it apart from an empty one.
     let empty = document.parts.iter().all(|part| part.bodies.is_empty());
+    if let Some(faces) = older_faces.filter(|faces| empty && faces.read < faces.in_file) {
+        return Err(Error::Incomplete {
+            unread: faces.in_file - faces.read,
+        });
+    }
     if empty && document.left_out == LeftOut::default() {
         return Err(Error::Empty);
     }

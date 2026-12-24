@@ -18,7 +18,8 @@ error. So is a file without any faces, one that is too large, packed or unpacked
 SketchUp 2021 with more than 20,000 tags or 4 MB of
 their names. Not all damage
 can be seen: some leaves a file that reads as complete with less in it. `tests/damaged.rs` lists the
-known cases.
+known cases. In files from before SketchUp 2021, the faces in the file are also counted apart from the
+reading, and `Document::older_faces` gives both numbers.
 
 Tags (layers) come with their names, and what is hidden, directly, through its tag, or through a
 folder its tag is in, is marked: on placements, and on the outside of a body or a cavity as a whole.

@@ -1,8 +1,8 @@
 //! Text labels and guide lines in files from before SketchUp 2021, in shapes that OpenSKP's writer
 //! doesn't write but SketchUp does. The bytes of the writer are changed here into those shapes, as
-//! OpenSKP's own tests do.
+//! OpenSKP's own tests do. Also a model that ends early.
 
-use dutchman_skp::{read, Document, LeftOut, Limits};
+use dutchman_skp::{read, Document, Error, LeftOut, Limits, OlderFaces};
 use openskp::create::{create, FaceOptions, GuideOptions};
 
 fn find(bytes: &[u8], part: &[u8]) -> usize {
@@ -114,4 +114,33 @@ fn a_face_written_inside_the_text_label_on_it_is_read() {
         ..LeftOut::default()
     };
     assert_eq!(document.left_out, expected);
+}
+
+#[test]
+fn faces_that_are_in_the_file_but_not_read_are_counted() {
+    let mut skp = create();
+    skp.add_face(&square(0.0), &FaceOptions::default()).unwrap();
+    skp.add_face(&square(20.0), &FaceOptions::default())
+        .unwrap();
+    let whole = skp.to_bytes().unwrap();
+    let all = OlderFaces {
+        read: 2,
+        in_file: 2,
+    };
+    assert_eq!(document(&whole).older_faces, Some(all));
+
+    // The model says it holds less, so what comes after that is not read, and nothing is wrong.
+    let count_at = find(&whole, b"\x05\x00CEdge") - 8;
+    let count = u32::from_le_bytes(whole[count_at..count_at + 4].try_into().unwrap());
+    assert_eq!(count, 2 + 8);
+    let shortened = |count: u32| {
+        let mut bytes = whole.clone();
+        bytes[count_at..count_at + 4].copy_from_slice(&count.to_le_bytes());
+        read(&bytes, &Limits::default())
+    };
+    let part = shortened(5).unwrap();
+    assert_eq!(loose_faces(&part), 1);
+    assert_eq!(part.older_faces, Some(OlderFaces { read: 1, ..all }));
+    // Not one face is left: this is no empty file.
+    assert_eq!(shortened(0), Err(Error::Incomplete { unread: 2 }));
 }

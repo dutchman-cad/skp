@@ -9,10 +9,12 @@ use common::{doubles, number, pack, record, HEADER};
 use dutchman_skp::{read, read_with, Document, Error, LeftOut, Limits, Options, Wire};
 use openskp::create::{create, ArcOptions, LayerOptions, PolylineOptions};
 
-const WIRES: Options = Options {
-    cylinders: false,
-    wires: true,
-};
+fn wires() -> Options {
+    Options {
+        wires: true,
+        ..Options::default()
+    }
+}
 
 const SQUARE: [[f64; 3]; 4] = [
     [0.0, 0.0, 0.0],
@@ -52,7 +54,7 @@ fn a_file_with_only_lines_is_read_when_they_are_asked_for() {
         "there is nothing to convert: no faces were found in the model, only 28 edges"
     );
 
-    let document = read_with(&bytes, &limits, &WIRES).unwrap();
+    let document = read_with(&bytes, &limits, &wires()).unwrap();
     assert_eq!(document.left_out, LeftOut::default());
     assert!(document.parts[0].bodies.is_empty());
     let wires = wires(&document);
@@ -160,7 +162,7 @@ fn a_newer_file_gives_the_circle_its_tag_and_what_hides_it() {
         let bytes = packed(folder_hidden);
         let limits = Limits::default();
         assert!(matches!(read(&bytes, &limits), Err(Error::NoFaces(_))));
-        let document = read_with(&bytes, &limits, &WIRES).unwrap();
+        let document = read_with(&bytes, &limits, &wires()).unwrap();
         assert_eq!(document.left_out.edges, 0);
         assert!(!document.unread_tag_folders);
         let wires = wires(&document);

@@ -7,6 +7,7 @@ use crate::flat::{self, copy_flaw, flaw};
 use crate::loops::{self, Check, MOST_COMPARED, SHORT};
 use crate::{
     Body, Cavity, Cylinder, Document, Error, Face, Instance, Limits, Open, OpenReason, Part, Point,
+    Slabs,
 };
 
 type Linear = [[f64; 3]; 3];
@@ -50,6 +51,7 @@ impl Document {
         let mut work = Work {
             split: 0,
             compare: Cell::new(compare),
+            slabs: Cell::new(MOST_COMPARED),
         };
         let short = loops::limits(&self.instances, self.parts.len());
         // By part: how its faces were judged, and which of them copies newly fault, so that a face
@@ -142,6 +144,9 @@ impl Document {
 struct Work {
     split: usize,
     compare: Cell<usize>,
+    /// The comparisons left to check the outlines of slabs with. They have a bound of their own, so
+    /// that they take none from the checks of the faces.
+    slabs: Cell<usize>,
 }
 
 /// What was found of a face of a part as it is.
@@ -212,7 +217,9 @@ fn bytes(part: &Part) -> usize {
         let cavities = body.cavities.iter();
         let tags = cavities.map(|cavity| cavity.layer.as_ref().map_or(0, String::len));
         let tags = tag + tags.sum::<usize>();
-        own.saturating_add(tags + faces.sum::<usize>() + cylinders.sum::<usize>())
+        let slabs = body.slabs.as_ref().map_or(0, Slabs::bytes);
+        let shapes = cylinders.sum::<usize>() + slabs;
+        own.saturating_add(tags + faces.sum::<usize>() + shapes)
     });
     let guid = part.guid.as_ref().map_or(0, String::len);
     size_of::<Part>() + part.name.len() + guid + bodies.sum::<usize>()
@@ -298,8 +305,14 @@ fn scaled(
                 body.cylinders = cylinders
                     .filter_map(|c| c.transformed(|p| apply(rest, p)))
                     .collect();
+                // Slabs whose outlines are no longer across their axis are left to the faces too.
+                let slabs = body.slabs.take();
+                body.slabs = slabs.and_then(|s| s.transformed(|p| apply(rest, p), &work.slabs));
             }
             let (short, merged) = loops::rescaled(&mut body);
+            if merged {
+                body.slabs = None;
+            }
             // Judged before bent faces are split, while each is still in its place.
             let mut faces = 0;
             for (place, face) in body.all_faces().enumerate() {
@@ -396,6 +409,8 @@ fn check_planes(
         out.push(body);
         return;
     }
+    // They may no longer say what the faces do.
+    body.slabs = None;
     let mut joined = flat::joined(body.all_faces());
     let cavities = std::mem::take(&mut body.cavities).into_iter();
     let (hollows, looks): (Vec<_>, Vec<_>) = cavities
@@ -487,6 +502,7 @@ fn check_planes(
                 faces: shell.faces,
                 cavities: Vec::new(),
                 cylinders: on,
+                slabs: None,
                 closed: sound,
                 open: shell.worst.map(whole),
                 layer,
@@ -598,6 +614,7 @@ mod tests {
                 ..Cavity::default()
             }],
             cylinders: Vec::new(),
+            slabs: None,
             closed: false,
             open: None,
             layer: None,
@@ -911,6 +928,7 @@ mod tests {
                 faces: vec![face],
                 cavities: Vec::new(),
                 cylinders: Vec::new(),
+                slabs: None,
                 closed: false,
                 open: None,
                 layer: None,

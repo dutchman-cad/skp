@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 use openskp::{EntityId, SkpModel};
 
 use crate::loops::MOST_COMPARED;
+use crate::slabs;
 use crate::{Error, Limits};
 
 /// What SketchUp calls the tag of everything that has none.
@@ -115,6 +116,8 @@ pub(crate) struct Budget {
     pub(crate) cavity_work: usize,
     /// Steps spent to check cylinders, when they are asked for.
     pub(crate) cylinder_work: Option<usize>,
+    /// What is left to look for slabs with, when they are asked for.
+    pub(crate) slab_work: Option<slabs::Work>,
     /// Faces with a tag that the model doesn't have. Counted, not limited.
     pub(crate) unnamed_tags: usize,
     /// Faces hidden in a shell that shows, and faces with a tag in a shell without one. Counted, not
@@ -141,6 +144,7 @@ impl Budget {
             limit: limits.max_name_bytes,
             cavity_work: 0,
             cylinder_work: None,
+            slab_work: None,
             unnamed_tags: 0,
             shown_hidden_faces: 0,
             untagged_faces: 0,

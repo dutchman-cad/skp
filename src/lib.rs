@@ -34,6 +34,7 @@ mod packed;
 mod partly;
 mod records;
 mod rigid;
+mod slabs;
 mod small;
 mod tags;
 
@@ -43,6 +44,7 @@ pub use cylinders::Cylinder;
 pub use info::Unit;
 pub use left_out::LeftOut;
 pub use open::{Open, OpenReason};
+pub use slabs::{Outline, OutlineArc, Slab, Slabs};
 
 /// A point or vector in millimeters.
 pub type Point = [f64; 3];
@@ -84,6 +86,10 @@ pub struct Body {
     /// The round surfaces among the faces, which stay as they are. Empty unless asked for with
     /// [`Options::cylinders`].
     pub cylinders: Vec<Cylinder>,
+    /// The body as outlines pushed along one direction, in one or more levels, when that is all
+    /// it is. The faces stay as they are. `None` unless asked for with [`Options::slabs`], and for
+    /// a body that is open, has cavities, or has a face that is slanted to every such direction.
+    pub slabs: Option<Slabs>,
     /// True when the faces close into a watertight shell and each has a plane. An open body stays
     /// a surface body; holes are never patched to force a solid. The outer loops of a closed body
     /// run counterclockwise seen from outside.
@@ -294,6 +300,8 @@ impl Default for Limits {
 pub struct Options {
     /// Report the right circular cylinders the file states, in [`Body::cylinders`].
     pub cylinders: bool,
+    /// Report which closed bodies are plain extrusions, or stacks of them, in [`Body::slabs`].
+    pub slabs: bool,
 }
 
 /// Read a `.skp` file. Never panics on bad input.

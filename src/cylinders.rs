@@ -10,19 +10,19 @@ use crate::map::{area_vector, cross, dot, length, minus, Bounded, Side, MM_PER_I
 use crate::Point;
 
 /// How far a corner may be from its arc, beside the radius.
-const NEAR: f64 = 1e-6;
+pub(crate) const NEAR: f64 = 1e-6;
 
 /// How far angles may be off, in radians.
-const ANGLE: f64 = 1e-6;
+pub(crate) const ANGLE: f64 = 1e-6;
 
 /// How near the end of a sweep a crossing counts as at the end, in radians.
 const AT_END: f64 = 1e-5;
 
 /// The most one facet may turn, so that a hexagon stays a hexagon: 12 sides to a full turn.
-const MOST_TURN: f64 = PI / 6.0;
+pub(crate) const MOST_TURN: f64 = PI / 6.0;
 
 /// The least one facet may turn. Flatter ones are joined into one face elsewhere.
-const LEAST_TURN: f64 = 1e-3;
+pub(crate) const LEAST_TURN: f64 = 1e-3;
 
 /// How far a face at the end of a cylinder may be from the plane of its arc, in millimeters.
 const OFF_END: f64 = 1e-4;
@@ -496,14 +496,14 @@ fn facet(
 }
 
 /// What an arc states, in millimeters.
-struct Circle {
-    center: Point,
-    normal: Point,
-    radius: f64,
+pub(crate) struct Circle {
+    pub(crate) center: Point,
+    pub(crate) normal: Point,
+    pub(crate) radius: f64,
 }
 
 /// Nothing when the arc is not part of a circle, as after an uneven scale.
-fn circle(arc: &ArcCurve) -> Option<Circle> {
+pub(crate) fn circle(arc: &ArcCurve) -> Option<Circle> {
     let mm = |v: Point| v.map(|value| value * MM_PER_INCH);
     let (center, x, y, normal) = (mm(arc.center), mm(arc.x_axis), mm(arc.y_axis), arc.normal);
     let radius = length(x);
@@ -527,7 +527,7 @@ fn circle(arc: &ArcCurve) -> Option<Circle> {
 /// end angle, either way around: which way the surface goes is up to the corners. A full circle has
 /// the two equal in older files, and a turn apart in newer ones. Anything else is taken to say
 /// nothing.
-fn covers(arc: &ArcCurve, angle: f64, full: bool) -> bool {
+pub(crate) fn covers(arc: &ArcCurve, angle: f64, full: bool) -> bool {
     let stated = (arc.end_angle - arc.start_angle).abs();
     if full {
         return stated <= ANGLE || (stated - TAU).abs() <= ANGLE;
@@ -748,7 +748,7 @@ fn unit(v: Point) -> Point {
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
-mod tests {
+pub(crate) mod tests {
     use openskp::{CoEdge, SkpModel};
 
     use super::*;
@@ -757,14 +757,14 @@ mod tests {
     /// A definition built corner by corner, in millimeters. Edges between the same two corners
     /// are shared, as in a SketchUp file.
     #[derive(Default)]
-    struct Shape {
-        definition: Definition,
+    pub(crate) struct Shape {
+        pub(crate) definition: Definition,
         edges: HashMap<(usize, usize), EntityId>,
         corners: usize,
     }
 
     impl Shape {
-        fn corner(&mut self, point: Point) -> usize {
+        pub(crate) fn corner(&mut self, point: Point) -> usize {
             let id = self.corners as EntityId + 1;
             let [x, y, z] = point.map(|value| value / MM_PER_INCH);
             let vertex = openskp::Vertex { id, x, y, z };
@@ -773,7 +773,7 @@ mod tests {
             self.corners - 1
         }
 
-        fn edge(&mut self, a: usize, b: usize) -> &mut openskp::Edge {
+        pub(crate) fn edge(&mut self, a: usize, b: usize) -> &mut openskp::Edge {
             let next = self.edges.len() as EntityId + 1;
             let id = *self.edges.entry((a.min(b), a.max(b))).or_insert(next);
             let edge = openskp::Edge {
@@ -785,7 +785,7 @@ mod tests {
             self.definition.edges.entry(id).or_insert(edge)
         }
 
-        fn face(&mut self, loops: &[Vec<usize>]) {
+        pub(crate) fn face(&mut self, loops: &[Vec<usize>]) {
             let mut face = openskp::Face::default();
             for around in loops {
                 let mut walked = Vec::new();
@@ -803,21 +803,28 @@ mod tests {
 
         /// The sides between a ring of corners and the ring above it, facing outward when the
         /// rings go counterclockwise.
-        fn sides(&mut self, low: &[usize], high: &[usize]) {
+        pub(crate) fn sides(&mut self, low: &[usize], high: &[usize]) {
             for (i, &corner) in low.iter().enumerate() {
                 let j = (i + 1) % low.len();
                 self.face(&[vec![corner, low[j], high[j], high[i]]]);
             }
         }
 
-        fn soften(&mut self, low: &[usize], high: &[usize]) {
+        pub(crate) fn soften(&mut self, low: &[usize], high: &[usize]) {
             for (&a, &b) in low.iter().zip(high) {
                 self.edge(a, b).soft = true;
             }
         }
 
         /// Makes the edges along `path` an arc about `center`, from `from` radians.
-        fn arc(&mut self, path: &[usize], center: Point, radius: f64, from: f64, sweep: f64) {
+        pub(crate) fn arc(
+            &mut self,
+            path: &[usize],
+            center: Point,
+            radius: f64,
+            from: f64,
+            sweep: f64,
+        ) {
             let id = self.definition.arcs.len() as EntityId + 1;
             for pair in path.windows(2) {
                 self.edge(pair[0], pair[1]).curve_id = Some(id);
@@ -836,7 +843,13 @@ mod tests {
         }
 
         /// A ring of `n` corners, counterclockwise, turned by `phase` of one step.
-        fn ring(&mut self, center: Point, radius: f64, n: usize, phase: f64) -> Vec<usize> {
+        pub(crate) fn ring(
+            &mut self,
+            center: Point,
+            radius: f64,
+            n: usize,
+            phase: f64,
+        ) -> Vec<usize> {
             (0..n)
                 .map(|i| {
                     let (sin, cos) = (TAU * (i as f64 + phase) / n as f64).sin_cos();
@@ -847,14 +860,14 @@ mod tests {
         }
 
         /// Marks a ring as a full circle.
-        fn circle(&mut self, ring: &[usize], center: Point, radius: f64) {
+        pub(crate) fn circle(&mut self, ring: &[usize], center: Point, radius: f64) {
             let mut path = ring.to_vec();
             path.push(ring[0]);
             self.arc(&path, center, radius, 0.0, TAU);
         }
 
         /// Moves all there is so far by a rotation about the origin.
-        fn rotate(&mut self, moved: impl Fn(Point) -> Point) {
+        pub(crate) fn rotate(&mut self, moved: impl Fn(Point) -> Point) {
             for vertex in self.definition.vertices.values_mut() {
                 [vertex.x, vertex.y, vertex.z] = moved([vertex.x, vertex.y, vertex.z]);
             }
@@ -866,20 +879,26 @@ mod tests {
             }
         }
 
-        fn read(self, cylinders: bool) -> Document {
+        pub(crate) fn read(self, cylinders: bool) -> Document {
+            self.read_with(Options {
+                cylinders,
+                ..Options::default()
+            })
+        }
+
+        pub(crate) fn read_with(self, options: Options) -> Document {
             let mut model = SkpModel::default();
             *model.root_mut() = self.definition;
-            let options = Options { cylinders };
             crate::map::document(&model, &Limits::default(), &options).unwrap()
         }
 
-        fn body(self) -> Body {
+        pub(crate) fn body(self) -> Body {
             self.read(true).parts.remove(0).bodies.remove(0)
         }
     }
 
     /// A closed round bar standing on the origin, with its two rings.
-    fn bar(n: usize, soft: bool, top: f64) -> (Shape, Vec<usize>, Vec<usize>) {
+    pub(crate) fn bar(n: usize, soft: bool, top: f64) -> (Shape, Vec<usize>, Vec<usize>) {
         let mut shape = Shape::default();
         let low = shape.ring([0.0; 3], 10.0, n, 0.0);
         let high = shape.ring([0.0, 0.0, 20.0], top, n, 0.0);
@@ -1056,7 +1075,7 @@ mod tests {
 
     /// A closed quarter of a round bar. The corners of its upper arc are numbered from the other
     /// end when `renumbered`, so its edges are stored the other way around.
-    fn quarter(renumbered: bool) -> Shape {
+    pub(crate) fn quarter(renumbered: bool) -> Shape {
         let mut shape = Shape::default();
         let mut ring = |z: f64, renumbered: bool| {
             let mut steps: Vec<usize> = (0..=6).collect();
@@ -1278,7 +1297,7 @@ mod tests {
 
     /// A 40 mm cube with two holes of radius 5 at right angles, `apart` between their axes, and
     /// turned so that no side of it is along an axis of the part.
-    fn crossing_holes(apart: f64) -> Body {
+    pub(crate) fn crossing_holes(apart: f64) -> Shape {
         let reversed = |ring: &[usize]| ring.iter().rev().copied().collect::<Vec<_>>();
         let mut shape = Shape::default();
         let hole = |shape: &mut Shape, [x, y]: [f64; 2]| {
@@ -1309,19 +1328,19 @@ mod tests {
         let ((s, c), (t, d)) = (0.6_f64.sin_cos(), 0.7_f64.sin_cos());
         shape.rotate(|[x, y, z]| [c * x - s * y, s * x + c * y, z]);
         shape.rotate(|[x, y, z]| [x, d * y - t * z, t * y + d * z]);
-        shape.body()
+        shape
     }
 
     #[test]
     fn crossing_holes_that_do_not_meet_are_both_cylinders() {
         for apart in [20.0, 10.03] {
-            let body = crossing_holes(apart);
+            let body = crossing_holes(apart).body();
             assert!(body.closed);
             assert_eq!(body.cylinders.len(), 2);
             assert!(body.cylinders.iter().all(|found| !found.outward));
         }
         // The facets are still 0.05 mm apart, and the true surfaces overlap by 0.03 mm.
-        let body = crossing_holes(9.97);
+        let body = crossing_holes(9.97).body();
         assert!(body.closed);
         assert!(body.cylinders.is_empty());
     }

@@ -109,6 +109,7 @@ fn scenes_are_counted_and_named_only_when_asked() {
         name: "Front".into(),
         view: Some(view),
         hidden_tags: Some(vec!["Notes".into(), "Legs".into()]),
+        unread_tag_folders: true,
         hidden_instances: Some(vec![4]),
         hidden_elsewhere: 3,
         shown: true,
@@ -126,6 +127,7 @@ fn scenes_are_counted_and_named_only_when_asked() {
     for line in [
         "Scenes: 2, 1 with a view",
         "Hidden by scenes, added up over them: 2 tags, 1 placement, 3 other things",
+        "Tag folders of scenes that could not be read: tags a scene hides may be missing",
         "View the file was saved with: parallel",
     ] {
         has_line(&text, line);

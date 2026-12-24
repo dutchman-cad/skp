@@ -326,6 +326,7 @@ fn model() -> Vec<u8> {
             camera: camera.clone(),
             hidden: &[2001, 2100],
             hidden_tags: &[],
+            hidden_folders: &[],
         },
         Saved {
             id: 5001,
@@ -334,6 +335,7 @@ fn model() -> Vec<u8> {
             camera: plan,
             hidden: &[],
             hidden_tags: &[],
+            hidden_folders: &[],
         },
     ];
     let records = [

@@ -32,6 +32,7 @@ mod packed;
 mod partly;
 mod records;
 mod rigid;
+mod scene_folders;
 mod scenes;
 mod small;
 mod tags;
@@ -328,11 +329,16 @@ pub fn read_with(bytes: &[u8], limits: &Limits, options: &Options) -> Result<Doc
             .map_err(stopped)?;
     drop(used);
     let mut model = parsed.map_err(|e| Error::Unreadable(e.to_string()))?;
-    if let Ok(Some(hidden)) = &checked {
+    let mut unread = Vec::new();
+    if let Ok(Some((hidden, by_scene))) = &checked {
         folders::hide(&mut model, hidden);
+        unread = by_scene.hide(&mut model.pages, limits.max_name_bytes);
     }
     let mut document = map::document(&model, limits, options)?;
     drop(model);
+    for (scene, unread) in document.scenes.iter_mut().zip(unread) {
+        scene.unread_tag_folders = unread;
+    }
     // OpenSKP can read a damaged file as a model with nothing in it, and says nothing that tells
     // it apart from an empty one.
     let empty = document.parts.iter().all(|part| part.bodies.is_empty());
@@ -341,7 +347,7 @@ pub fn read_with(bytes: &[u8], limits: &Limits, options: &Options) -> Result<Doc
     }
     // OpenSKP drops a record that runs past the one that holds it, with everything after it
     // there, and says nothing.
-    let Some(hidden) = checked? else {
+    let Some((hidden, _)) = checked? else {
         return Err(Error::Unreadable(
             "a record in the model runs past the one that holds it".into(),
         ));
@@ -356,26 +362,26 @@ pub fn read_with(bytes: &[u8], limits: &Limits, options: &Options) -> Result<Doc
     Ok(document)
 }
 
-/// The tags that folders hide in a packed file's model, or `None` if its records don't fill one
-/// another exactly. No tags for a file that has no such model, or that OpenSKP does not read as a
-/// packed one. `None` for a model that OpenSKP refuses to unpack, which isn't unpacked here either:
-/// parsing then ends in OpenSKP's own error.
-fn check_model(bytes: &[u8]) -> Option<folders::Hidden> {
+/// The tags that folders hide in a packed file's model, as it is and in each scene, or `None` if
+/// its records don't fill one another exactly. No tags for a file that has no such model, or that
+/// OpenSKP does not read as a packed one. `None` for a model that OpenSKP refuses to unpack, which
+/// isn't unpacked here either: parsing then ends in OpenSKP's own error.
+fn check_model(bytes: &[u8]) -> Option<(folders::Hidden, scene_folders::ByScene)> {
     use openskp::internal::{is_legacy, valid_header};
     if !valid_header(bytes) || is_legacy(bytes) {
-        return Some(folders::Hidden::default());
+        return Some(Default::default());
     }
     if packed::refused(bytes) {
         return None;
     }
     let Some(model) = packed::model(bytes) else {
-        return Some(folders::Hidden::default());
+        return Some(Default::default());
     };
     // Past 4 GiB the lengths wrap around, which this does not follow.
     if u32::try_from(model.len()).is_err() {
-        return Some(folders::Hidden::default());
+        return Some(Default::default());
     }
-    records::fit(&model).then(|| folders::read(&model))
+    records::fit(&model).then(|| (folders::read(&model), scene_folders::read(&model)))
 }
 
 #[cfg(test)]

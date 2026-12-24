@@ -32,13 +32,13 @@ Paint comes as a color with its opacity, on the side of a face that shows, or on
 Textures are left out, and only their base color is kept.
 
 Scenes come as named views, in `Document::scenes`: the camera, the names of the tags the scene
-hides, and the placements it hides itself, with a count of the faces, edges, and other things it
-hides beside them. What a scene does not save is `None`. `Document::view` is the view the file was
-saved with. The angle of a perspective view is given in degrees, but not whether it is measured
-across or upright, as OpenSKP does not return that. It reads neither the tag folders a scene hides
-nor its style, shadows, axes, or active section. Files from before SketchUp 2017 don't say which
-placements a scene hides. The first 10,000 scenes are returned, and `LeftOut::scenes` counts the
-rest.
+hides, themselves or through a folder, and the placements it hides itself, with a count of the faces,
+edges, and other things it hides beside them. What a scene does not save is `None`.
+`Scene::unread_tag_folders` says when it hides folders that can't be read. The first 10,000 scenes
+are returned, and `LeftOut::scenes` counts the rest. The style, shadows, axes, and active section of
+a scene are not read, and files from before SketchUp 2017 don't say which placements it hides.
+`Document::view` is the view the file was saved with. The angle of a perspective view is given in
+degrees, but not whether it is measured across or upright, as OpenSKP does not return that.
 
 Also left out are imported pictures, edges that no face uses, texts, dimensions, guides, section
 planes, and components that are placed nowhere. `Document::left_out` counts each kind, and
@@ -106,8 +106,8 @@ cargo run -q --release --example describe -- file.skp
 This prints what the reader found: the overall size, and counts of parts, placements, bodies, faces,
 colors, tags, scenes, and hidden things. It leaves out the names of parts, placements, tags, and
 scenes, so you can put the text in a bug report in place of a private file. `--names` adds them.
-Without `-q`, cargo prints the name of the file too. If a line still names it, as after a crash, take it out. Never
-attach a private file or one from 3D Warehouse.
+Without `-q`, cargo prints the name of the file too. If a line still names it, as after a crash,
+take it out. Never attach a private file or one from 3D Warehouse.
 
 ## Running the tests
 

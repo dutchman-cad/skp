@@ -2,8 +2,9 @@
 //! `cargo run -q --release --example describe -- [--names] <file.skp>`.
 //!
 //! By default the text has counts and sizes only, and no names of parts, placements, tags, or
-//! scenes, so that it can be sent in place of a private file. `--names` adds the names. Without `-q`, cargo
-//! also prints the name of the file. A file that is refused gives the error alone, and exit code 1.
+//! scenes, so that it can be sent in place of a private file. `--names` adds the names. Without
+//! `-q`, cargo also prints the name of the file. A file that is refused gives the error alone, and
+//! exit code 1.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsString;
@@ -205,6 +206,11 @@ pub fn describe(doc: &Document, names: bool) -> String {
         count(placements.map(Vec::len).sum(), "placement", "placements"),
         count(others, "other thing", "other things"),
     ));
+    if doc.scenes.iter().any(|scene| scene.unread_tag_folders) {
+        line(format_args!(
+            "Tag folders of scenes that could not be read: tags a scene hides may be missing"
+        ));
+    }
     let view = doc.view.map(|view| view.projection);
     line(format_args!(
         "View the file was saved with: {}",

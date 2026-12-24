@@ -14,7 +14,7 @@ use crate::tags::Budget;
 use crate::{Error, Point};
 
 /// How many scenes are returned.
-const MOST_SCENES: usize = 10_000;
+pub(crate) const MOST_SCENES: usize = 10_000;
 
 /// How many different IDs are followed to placements.
 const MOST_IDS: usize = 1_000_000;
@@ -46,9 +46,9 @@ pub struct View {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Projection {
     Perspective {
-        /// In degrees, more than 0 and less than 180. The file has a mark for whether this is
-        /// measured across the picture or upright. OpenSKP does not return that mark, so which of
-        /// them it is isn't known here.
+        /// In degrees, more than 0 and less than 180. Whether it is measured across the picture or
+        /// upright isn't known here. The file has a mark for it, which OpenSKP does not return. In
+        /// the files we looked at, that mark was always the one OpenSKP's notes call upright.
         field_of_view: f64,
     },
     Parallel {
@@ -66,12 +66,17 @@ pub struct Scene {
     /// number it needs is not usable. It is also `None` in older files whose scenes OpenSKP reads
     /// only in part.
     pub view: Option<View>,
-    /// The names of the tags the scene hides, each once. `None` when the scene does not save which
+    /// The names of the tags the scene hides, each once: themselves, or through a tag folder they
+    /// are in, at any depth. [`Scene::unread_tag_folders`] says when folders are missing. `None` when the scene does not save which
     /// tags it hides, so that showing it leaves them as they are, or when that isn't known and
     /// there are none. SketchUp's own tag for what has none, `Layer0` or `Untagged`, can be among
-    /// them, and then stands for everything without a tag. Tag folders that a scene hides are not
-    /// returned, as OpenSKP does not read them.
+    /// them, and then stands for everything without a tag.
     pub hidden_tags: Option<Vec<String>>,
+    /// The scene hides tag folders that could not be read, so tags may be missing from
+    /// [`Scene::hidden_tags`]. The reasons are those of
+    /// [`Document::unread_tag_folders`](crate::Document::unread_tag_folders), or there are very
+    /// many scenes and folders.
+    pub unread_tag_folders: bool,
     /// The placements the scene hides itself, not through a tag, as places in
     /// [`Document::instances`](crate::Document::instances) in rising order. One in a component is
     /// hidden in every copy of that component. What is nested in a hidden one is out of sight too,
@@ -149,6 +154,8 @@ pub(crate) fn read(
             name: budget.keep(Some(&page.name))?.unwrap_or_default(),
             view: view_of(page),
             hidden_tags: tags(page, budget)?,
+            // Set by the caller, who has the folders.
+            unread_tag_folders: false,
             hidden_instances,
             hidden_elsewhere,
             shown: page.selected,

@@ -138,6 +138,7 @@ pub struct Saved<'a> {
     pub camera: Vec<u8>,
     pub hidden: &'a [u32],
     pub hidden_tags: &'a [u32],
+    pub hidden_folders: &'a [u32],
 }
 
 /// The scenes of a model, with the ID of the selected one.
@@ -154,6 +155,7 @@ pub fn scenes(selected: u32, scenes: &[Saved]) -> Vec<u8> {
             record(0x4A71, &scene.camera),
             record(0x4B71, &listed(scene.hidden)),
             record(0x5071, &listed(scene.hidden_tags)),
+            record(0x5971, &listed(scene.hidden_folders)),
         ];
         list.extend(record(0x4871, &parts.concat()));
     }

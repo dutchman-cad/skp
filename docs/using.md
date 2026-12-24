@@ -9,7 +9,8 @@ cargo run -q --release --example using -- file.skp
 
 It prints how many triangles show, in which colors, and how many solids are placed. The other pages:
 [what is read](what-is-read.md), [why a body is open](why-open.md), [limits](limits.md),
-[tolerances](tolerances.md), and [checking](checking.md).
+[tolerances](tolerances.md), and [checking](checking.md). How to use cylinders, slabs, wires,
+scenes, and the rest that you can ask for is in [options](options.md).
 
 ## Open a file
 
@@ -53,7 +54,7 @@ the move is in elements 12, 13, and 14. The parent comes before what is nested i
 is enough:
 
 ```rust
-fn places(doc: &Document) -> Vec<Place> {
+pub fn places(doc: &Document) -> Vec<Place> {
     let mut places: Vec<Place> = Vec::with_capacity(doc.instances.len());
     for instance in &doc.instances {
         let above = instance.parent.map_or(MODEL_ROOT, |parent| places[parent]);
@@ -88,8 +89,8 @@ Colors are RGBA, and the fourth value is the opacity. For each face, take the fi
 2. `Instance::color` of the placement of its part.
 3. That of the placement around it, and so on outward.
 
-`Face::material` and `Instance::material` say which of `doc.materials` it is, for its name. Carry them
-the same way.
+`Face::material` and `Instance::material` say which of `doc.materials` it is, for its name. Carry
+them the same way.
 
 If there is none, the face is not painted, and the color is yours to choose. The code above carries
 steps 2 and 3 down in `Place::color`, so what is left is `triangle.color.or(place.color)`.
@@ -121,7 +122,8 @@ takes a triangulation library in its place.
 Cut each part once and place the result, as `print_triangles` does.
 
 In a closed body, the outer loops run counterclockwise seen from outside, so the normals of the
-triangles point outward. In an open body, the faces run as the file has them.
+triangles point outward. In an open body, the faces run as the file has them, except that
+`Options::sew` may turn over a whole piece to join it.
 
 ## Solids
 
@@ -146,8 +148,8 @@ open, and where to look: see [why-open.md](why-open.md).
 
 ## What to ask for
 
-`read_with` takes `Options`, and all of them are off in `read`. Each of these says in its own
-documentation how to use what it gives:
+`read_with` takes `Options`, and all of them are off in `read`. [options.md](options.md) shows how
+to use what they give:
 
 | Field | For a program that wants |
 |---|---|

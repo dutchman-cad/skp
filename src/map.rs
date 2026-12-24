@@ -13,6 +13,7 @@ use crate::loops;
 use crate::merge::{coplanar, find_joins, points};
 use crate::partly;
 use crate::scenes::{self, Hidden};
+use crate::sew;
 use crate::slabs;
 use crate::tags::{Budget, Tags};
 use crate::wires;
@@ -29,7 +30,7 @@ const FLAT: f64 = 1e-9;
 /// Bounds the search for the body around each cavity. Real files stay far below it.
 const MOST_CAVITY_WORK: usize = 200_000_000;
 
-const IDENTITY: [f64; 16] = [
+pub(crate) const IDENTITY: [f64; 16] = [
     1.0, 0.0, 0.0, 0.0, //
     0.0, 1.0, 0.0, 0.0, //
     0.0, 0.0, 1.0, 0.0, //
@@ -71,9 +72,12 @@ pub(crate) fn document(
         }
     }
     let mut hidden = Hidden::new(model);
-    let short = place(&look, limits, &mut budget, &mut hidden, &mut doc)?;
+    let (mut short, found) = place(&look, limits, &mut budget, &mut hidden, &mut doc)?;
     let (scenes, scenes_past) = scenes::read(model, &hidden, &mut budget)?;
     doc.scenes = scenes;
+    if options.sew {
+        sew::sew(&look, &found, &mut short, &mut budget, &mut doc)?;
+    }
     doc.unnamed_tags = budget.unnamed_tags;
     doc.unnamed_placement_tags = budget.unnamed_placement_tags;
     doc.unnamed_wires = budget.unnamed_wires;
@@ -115,14 +119,15 @@ struct Pending<'a> {
 
 /// Walks the placements from the model root, parents before children and in file order, adding a
 /// part for each definition that is placed, in the order they are first placed. Returns the limit
-/// for short edges of each part. `hidden` is told which instances the placements became.
+/// for short edges of each part, and the definitions of the parts added here. `hidden` is told which
+/// instances the placements became.
 fn place<'a>(
     look: &Look<'a>,
     limits: &Limits,
     budget: &mut Budget,
     hidden: &mut Hidden<'a>,
     doc: &mut Document,
-) -> Result<Vec<f64>, Error> {
+) -> Result<(Vec<f64>, Vec<&'a Definition>), Error> {
     let Look { model, tags } = *look;
     // Made after the walk, when the scales they are placed at are known.
     let first = doc.parts.len();
@@ -188,11 +193,12 @@ fn place<'a>(
         )?;
     }
     let scales = loops::scales(&doc.instances, first + found.len());
-    for (definition, &scale) in found.into_iter().zip(scales.iter().skip(first)) {
+    for (&definition, &scale) in found.iter().zip(scales.iter().skip(first)) {
         let made = part(definition, &definition.name, look, budget, scale)?;
         doc.parts.push(made);
     }
-    Ok(scales.into_iter().map(loops::short_at).collect())
+    let short = scales.into_iter().map(loops::short_at).collect();
+    Ok((short, found))
 }
 
 fn push_children<'a>(
@@ -282,7 +288,7 @@ fn transform(matrix: &[f64]) -> Result<[f64; 16], Error> {
 }
 
 /// What faces and placements look up in the model by number: their tag and their paint.
-struct Look<'a> {
+pub(crate) struct Look<'a> {
     model: &'a SkpModel,
     tags: &'a Tags,
 }
@@ -307,15 +313,33 @@ fn part(
     budget: &mut Budget,
     scale: f64,
 ) -> Result<Part, Error> {
+    let faces = definition.faces.values();
+    budget.unnamed_tags += faces.filter(|face| look.tags.unnamed(face)).count();
+    part_of(definition, name, &[], look, budget, scale)
+}
+
+/// [`part`] without counting unnamed tags. `placed` has the paint that each face, by its place among
+/// them, takes from its placement where it has none of its own.
+pub(crate) fn part_of(
+    definition: &Definition,
+    name: &str,
+    placed: &[Option<Paint>],
+    look: &Look,
+    budget: &mut Budget,
+    scale: f64,
+) -> Result<Part, Error> {
     // How far a bent face may be to be split is about the shape as it is placed.
     let limit = loops::short_at(scale);
     let most_off = flat::MOST_SPLIT_OFF / scale;
     let faces = definition.faces.values();
-    budget.unnamed_tags += faces.clone().filter(|face| look.tags.unnamed(face)).count();
     let faces = faces
         .enumerate()
-        .map(|(source, face)| Bounded::new(definition, (source, face), look))
-        .collect::<Result<Vec<_>, _>>()?;
+        .map(|(source, face)| {
+            let mut bounded = Bounded::new(definition, (source, face), look)?;
+            bounded.placed = placed.get(source).copied().flatten();
+            Ok(bounded)
+        })
+        .collect::<Result<Vec<_>, Error>>()?;
     let faces = flat::drop_thin(faces, budget);
     let (faces, stuck) = loops::clean(faces, limit, &budget.compare_left);
     let faces = flat::split_bent(faces, (limit, most_off), budget);
@@ -336,6 +360,8 @@ pub(crate) struct Bounded {
     pub(crate) hidden: bool,
     pub(crate) front: Option<Paint>,
     pub(crate) back: Option<Paint>,
+    /// The paint it was placed with, for a face sewn to those of other placements.
+    pub(crate) placed: Option<Paint>,
     /// It runs the other way around than in the file.
     pub(crate) flipped: bool,
     /// What [`flat::flaw`] says of the face, once asked.
@@ -394,6 +420,7 @@ impl Bounded {
             hidden,
             front,
             back,
+            placed: None,
             flipped: false,
             known: OnceCell::new(),
             sound: None,
@@ -408,11 +435,12 @@ impl Bounded {
 
     /// The face with the paint of the side that shows. In a closed body that is its front, which
     /// looks out by now, and so it is in an open one whose fronts clearly look out. Both sides of
-    /// any other open face show, and the front counts first.
+    /// any other open face show, and the front counts first. The paint it was placed with is for
+    /// what has none.
     fn painted(self, front_only: bool) -> Face {
         let back = self.back.filter(|_| !front_only);
         Face {
-            color: self.front.or(back),
+            color: self.front.or(back).or(self.placed),
             ..self.face
         }
     }
@@ -430,7 +458,8 @@ impl Bounded {
 
     /// Whether nothing one can see tells the two faces apart.
     pub(crate) fn looks_like(&self, other: &Bounded, closed: bool) -> bool {
-        (self.tag, self.hidden, self.front) == (other.tag, other.hidden, other.front)
+        (self.tag, self.hidden, self.front, self.placed)
+            == (other.tag, other.hidden, other.front, other.placed)
             && (closed || self.back == other.back)
     }
 
@@ -1536,6 +1565,7 @@ pub(crate) mod tests {
                     hidden: false,
                     front: None,
                     back: None,
+                    placed: None,
                     flipped: false,
                     known: OnceCell::new(),
                     sound: None,

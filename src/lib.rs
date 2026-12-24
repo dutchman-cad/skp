@@ -40,6 +40,7 @@ mod records;
 mod rigid;
 mod scene_folders;
 mod scenes;
+mod sew;
 mod slabs;
 mod small;
 mod strips;
@@ -54,6 +55,7 @@ pub use info::Unit;
 pub use left_out::LeftOut;
 pub use open::{Open, OpenReason};
 pub use scenes::{Projection, Scene, View};
+pub use sew::Sewn;
 pub use slabs::{Outline, OutlineArc, Slab, Slabs};
 pub use wires::{Wire, WireArc};
 
@@ -214,6 +216,10 @@ pub struct Document {
     /// How many faces a file from before SketchUp 2021 holds, and how many of them were read.
     /// `None` for newer files, whose records are checked in another way.
     pub older_faces: Option<OlderFaces>,
+    /// What [`Options::sew`] joined. All zeros unless it was asked for and found something to join.
+    /// The counts of faces here are of the file's own faces, as they were before that, but
+    /// [`Document::invalid_faces`] and [`Document::unchecked_faces`] are of the faces as returned.
+    pub sewn: Sewn,
     /// Faces too thin to have a plane, counted once per part. One is left out where the shell is
     /// closed without it, as its outline runs back over itself. Another may be joined into a
     /// neighbor in its plane, and then its body can be closed. A face that stays without a plane
@@ -354,6 +360,31 @@ pub struct Options {
     pub wires: bool,
     /// Report which closed bodies are plain extrusions, or stacks of them, in [`Body::slabs`].
     pub slabs: bool,
+    /// Join pieces that the file stores in separate groups or components into one body, where their
+    /// border edges coincide. Some programs write one solid as hundreds of placed groups with a
+    /// face or a few each, and without this each of them is an open body.
+    ///
+    /// A border edge has one face of its piece. Two of them join when no third one lies there, their
+    /// corners are at most 0.00005 mm apart, and they run opposite ways, or do once whole pieces are
+    /// turned over. That is half the distance below which this reader takes two corners for one, so
+    /// that no two corners it keeps apart are both that near to a third. It is measured in the
+    /// model; where the group around the pieces is itself scaled down, it is that much less there.
+    /// Matched corners take a position that one of them has. Where one long edge faces several short ones,
+    /// it gets the corners between them, if each is that near to it and every stretch then joins.
+    ///
+    /// No hole is filled, and no face is added or stretched. The result is
+    /// [`closed`](Body::closed) by the same check as every other body, and otherwise says why not in
+    /// [`Body::open`].
+    ///
+    /// Only placements with the same parent, tag, and hidden state join, whose parts are placed
+    /// once, hold nothing else, and have only open bodies, all with one tag and hidden state. So a
+    /// component that is used many times stays one. What joined is one [`Part`], named after its
+    /// parent if it has one, and placed once under it without a transform. Paint on a placement goes
+    /// to its unpainted faces. Cylinders, cones, and slabs, when asked for, are looked for in the
+    /// joined body. A placement that a scene hides by itself stays one, and so does one whose part
+    /// has wires, when those are asked for.
+    /// [`Document::sewn`] counts what was joined.
+    pub sew: bool,
 }
 
 /// Read a `.skp` file. Never panics on bad input.

@@ -630,6 +630,7 @@ fn settle(
             let Some(split) = splits.get_mut(index).filter(|_| holder.is_some()) else {
                 continue;
             };
+            // A single cell is a cavity like any other, once its loose walls are out of the way.
             if split.as_ref().is_some_and(|split| split.closed > 1) {
                 *split = None;
                 settled = false;
@@ -796,7 +797,7 @@ fn shown(
 }
 
 /// The middle of an edge, found on the first face that walks it.
-fn middle(faces: &[Bounded], users: &[(usize, bool)], edge: EntityId) -> Point {
+pub(crate) fn middle(faces: &[Bounded], users: &[(usize, bool)], edge: EntityId) -> Point {
     let face = users.first().and_then(|&(index, _)| faces.get(index));
     let side = face.and_then(|face| face.edges.iter().find(|side| side.edge == edge));
     side.map_or([0.0; 3], |side| {
@@ -807,7 +808,7 @@ fn middle(faces: &[Bounded], users: &[(usize, bool)], edge: EntityId) -> Point {
 }
 
 /// The first corner of a piece.
-fn corner(piece: &[Bounded]) -> Point {
+pub(crate) fn corner(piece: &[Bounded]) -> Point {
     let first = piece.first().and_then(|bounded| bounded.face.outer.first());
     first.copied().unwrap_or_default()
 }

@@ -10,10 +10,11 @@ use openskp::EntityId;
 use crate::flat;
 use crate::loops;
 use crate::map::{
-    area_vector, close, cross, dot, length, minus, Bounded, Groups, Shell, Side, FLAT,
+    area_vector, close, corner, cross, dot, length, middle, minus, Bounded, Groups, Shell, Side,
+    FLAT,
 };
 use crate::partly::different;
-use crate::Point;
+use crate::{Open, OpenReason, Point};
 
 /// Faces that turn less than this from one another around an edge, in radians, have no certain
 /// order. Faces that close to one plane are joined into one elsewhere, too.
@@ -30,18 +31,22 @@ pub struct Cells {
     pub divided_bodies: usize,
     /// Faces between two rooms, which the bodies on both sides have a copy of.
     pub shared_faces: usize,
+    /// Faces of walls that end inside a room, with a free edge, and so divide nothing. They are
+    /// surface bodies now, beside the closed body around them.
+    pub loose_faces: usize,
 }
 
 impl Cells {
     pub(crate) fn add(&mut self, other: &Cells) {
         self.divided_bodies += other.divided_bodies;
         self.shared_faces += other.shared_faces;
+        self.loose_faces += other.loose_faces;
     }
 }
 
 /// What a body becomes.
 pub(crate) struct Split {
-    /// The closed shells, in the order of their first faces.
+    /// The closed shells, in the order of their first faces, and then the loose walls.
     pub(crate) shells: Vec<Shell>,
     /// How many of them are closed.
     pub(crate) closed: usize,
@@ -60,25 +65,48 @@ pub(crate) fn split(
     if *work > MOST_WORK {
         return None;
     }
-    // A face without a plane has no angle, and one of these would keep its cell from being solid.
-    let sound = piece.iter().all(|face| face.flaw().is_none());
-    if !sound || loops::short_edge(piece.iter(), stuck).is_some() {
-        return None;
-    }
     let mut edges: BTreeMap<EntityId, Vec<Walk>> = BTreeMap::new();
     for (face, bounded) in piece.iter().enumerate() {
         for &side in &bounded.edges {
             edges.entry(side.edge).or_default().push(Walk { face, side });
         }
     }
+    let roles = roles(piece, &edges);
+    let kept = piece.iter().zip(&roles);
+    let kept = kept.filter(|(_, role)| **role == Role::Kept);
+    let mut kept = kept.map(|(face, _)| face);
+    // A face without a plane has no angle, and one of these would keep its cell from being solid.
+    let short = loops::short_edge(kept.clone(), stuck);
+    if short.is_some() || kept.any(|face| face.flaw().is_some()) {
+        return None;
+    }
     let planes: Vec<Plane> = piece.iter().map(Plane::of).collect();
     // Two for each face: its front and its back.
     let mut cells = Groups::new(2 * piece.len());
     let mut sectors: Vec<(EntityId, usize)> = Vec::new();
+    let mut walls = Walls {
+        groups: Groups::new(piece.len()),
+        hung: Vec::new(),
+    };
     for (&edge, walks) in &edges {
-        meet(edge, walks, &planes, &mut cells, &mut sectors)?;
+        let has = |walk: &&Walk, role| roles.get(walk.face) == Some(&role);
+        let kept = walks.iter().filter(|walk| has(walk, Role::Kept));
+        let loose = walks.iter().filter(|walk| has(walk, Role::Loose));
+        let kept: Vec<Walk> = kept.copied().collect();
+        let loose: Vec<Walk> = loose.copied().collect();
+        if kept.is_empty() {
+            walls.join(loose.iter().map(|walk| (walk.face, 0)));
+            continue;
+        }
+        let wanted = !loose.is_empty();
+        let order = meet(edge, &kept, &planes, &mut cells, &mut sectors, wanted)?;
+        let space = |walk: &Walk| order.as_ref()?.space(walk, &planes);
+        let hung = loose.iter().map(|walk| Some((walk.face, space(walk)?)));
+        let hung = hung.collect::<Option<Vec<_>>>()?;
+        walls.join(hung.iter().copied());
+        walls.hung.extend(hung);
     }
-    let rooms = Rooms::new(piece, &mut cells)?;
+    let rooms = Rooms::new(piece, &roles, &mut cells)?;
     // A solid that touches itself along an edge is none that a CAD kernel takes.
     let mut met: Vec<(EntityId, usize)> = sectors
         .into_iter()
@@ -89,16 +117,146 @@ pub(crate) fn split(
     if met.windows(2).any(|pair| matches!(pair, [a, b] if a == b)) {
         return None;
     }
-    let shells = rooms.shells(piece)?;
+    let mut shells = rooms.shells(piece)?;
+    let closed = shells.len();
+    let loose = walls.shells(piece, &roles, &rooms, &shells, &mut cells)?;
+    let loose_faces = loose.iter().flat_map(|shell| &shell.faces);
+    let loose_faces = different(loose_faces.map(|face| face.source).collect());
+    shells.extend(loose);
     let shared_faces = rooms.shared(piece);
     Some(Split {
-        closed: shells.len(),
+        closed,
         shells,
         found: Cells {
             divided_bodies: usize::from(shared_faces > 0),
             shared_faces,
+            loose_faces,
         },
     })
+}
+
+/// What a face of the body is to its cells.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Role {
+    /// It is around a cell.
+    Kept,
+    /// It has a free edge, or would have one without other loose faces.
+    Loose,
+}
+
+/// The role of each face. Leaving out one with a free edge can free an edge of the next.
+fn roles(piece: &[Bounded], edges: &BTreeMap<EntityId, Vec<Walk>>) -> Vec<Role> {
+    let mut roles = vec![Role::Kept; piece.len()];
+    let mut left: HashMap<EntityId, usize> = HashMap::new();
+    let mut queue = Vec::new();
+    for (&edge, walks) in edges {
+        left.insert(edge, walks.len());
+        if let [walk] = walks.as_slice() {
+            queue.push(walk.face);
+        }
+    }
+    while let Some(index) = queue.pop() {
+        let Some(role) = roles.get_mut(index) else {
+            continue;
+        };
+        if std::mem::replace(role, Role::Loose) == Role::Loose {
+            continue;
+        }
+        for side in piece.get(index).into_iter().flat_map(|face| &face.edges) {
+            let Some(left) = left.get_mut(&side.edge) else {
+                continue;
+            };
+            *left = left.saturating_sub(1);
+            // Reached once for each edge, so its faces are gone through once.
+            if *left == 1 {
+                let walks = edges.get(&side.edge).into_iter().flatten();
+                queue.extend(walks.map(|walk| walk.face));
+            }
+        }
+    }
+    roles
+}
+
+/// The loose faces of a body.
+struct Walls {
+    /// Those that hang together, away from the faces that are kept or in one space between them.
+    groups: Groups,
+    /// Each loose face at an edge of the kept ones, with a side of one that looks into the space it
+    /// stands in.
+    hung: Vec<(usize, usize)>,
+}
+
+impl Walls {
+    /// Joins the faces at one edge that are in the same space.
+    fn join(&mut self, faces: impl Iterator<Item = (usize, usize)>) {
+        let mut first: HashMap<usize, usize> = HashMap::new();
+        for (face, space) in faces {
+            let first = *first.entry(space).or_insert(face);
+            self.groups.join(first, face);
+        }
+    }
+
+    /// The walls as surfaces, or nothing when one of them is not surely inside a room. One outside
+    /// of all rooms can be what is left around a gap.
+    fn shells(
+        mut self,
+        piece: &[Bounded],
+        roles: &[Role],
+        rooms: &Rooms,
+        solids: &[Shell],
+        cells: &mut Groups,
+    ) -> Option<Vec<Shell>> {
+        let solids: HashMap<usize, &Shell> = rooms.inner.keys().copied().zip(solids).collect();
+        let mut within: HashMap<usize, usize> = HashMap::new();
+        for &(face, side) in &self.hung {
+            let cell = cells.first(side);
+            let known = *within.entry(self.groups.first(face)).or_insert(cell);
+            if cell == rooms.outside || known != cell {
+                return None;
+            }
+        }
+        let mut walls: BTreeMap<usize, Vec<Bounded>> = BTreeMap::new();
+        for (index, (face, role)) in piece.iter().zip(roles).enumerate() {
+            if *role != Role::Loose {
+                continue;
+            }
+            let wall = self.groups.first(index);
+            let around = solids.get(within.get(&wall)?)?.closed.as_ref().ok()?;
+            let inside = |side: &Side| {
+                let near = loops::SHORT;
+                let mut spans = side.from.1.iter().zip(around.low.iter().zip(&around.high));
+                spans.all(|(at, (low, high))| low - near <= *at && *at <= high + near)
+            };
+            if !face.edges.iter().all(inside) {
+                return None;
+            }
+            walls.entry(wall).or_default().push(face.clone());
+        }
+        Some(walls.into_values().map(surface).collect())
+    }
+}
+
+/// Loose faces that hang together as an open shell.
+fn surface(faces: Vec<Bounded>) -> Shell {
+    let mut uses: BTreeMap<EntityId, Vec<(usize, bool)>> = BTreeMap::new();
+    for (index, face) in faces.iter().enumerate() {
+        for side in &face.edges {
+            let users = uses.entry(side.edge).or_default();
+            users.push((index, side.forward));
+        }
+    }
+    let mut open = None;
+    for (&edge, users) in &uses {
+        if !matches!(users.as_slice(), [a, b] if a.0 != b.0) {
+            let walks = users.iter().map(|user| user.0);
+            Open::edge(&mut open, walks, || middle(&faces, users, edge));
+        }
+    }
+    let open = open.unwrap_or_else(|| Open::whole(OpenReason::NoVolume, corner(&faces)));
+    Shell {
+        faces,
+        closed: Err(open),
+    }
 }
 
 /// A face as it walks along an edge.
@@ -211,7 +369,7 @@ impl Fan {
     }
 
     /// The faces in the order they stand around the edge, or nothing when it is not certain.
-    fn order(&self, walks: &[Walk], planes: &[Plane]) -> Option<Vec<(Angle, Walk)>> {
+    fn order(self, walks: &[Walk], planes: &[Plane]) -> Option<Order> {
         let angles = walks
             .iter()
             .map(|walk| Some((self.angle(walk, planes)?, *walk)));
@@ -222,19 +380,47 @@ impl Fan {
         let next = next.chain(order.first().map(|&(angle, _)| angle.turned(TAU)));
         let mut pairs = order.iter().zip(next);
         let certain = pairs.all(|(&(angle, _), next)| angle.before(next));
-        certain.then_some(order)
+        certain.then_some(Order {
+            fan: self,
+            walks: order,
+        })
+    }
+}
+
+/// The faces around an edge, counterclockwise.
+struct Order {
+    fan: Fan,
+    walks: Vec<(Angle, Walk)>,
+}
+
+impl Order {
+    /// A side that looks into the space between two of the faces where another face is, or nothing
+    /// when that is not certain.
+    fn space(&self, walk: &Walk, planes: &[Plane]) -> Option<usize> {
+        let angle = self.fan.angle(walk, planes)?;
+        let place = self.walks.partition_point(|(other, _)| other.at <= angle.at);
+        let ((first, _), (last, end)) = (self.walks.first()?, self.walks.last()?);
+        let (before, side) = match place.checked_sub(1).and_then(|at| self.walks.get(at)) {
+            Some((before, walk)) => (*before, walk.after()),
+            None => (last.turned(-TAU), end.after()),
+        };
+        let after = self.walks.get(place);
+        let after = after.map_or(first.turned(TAU), |(after, _)| *after);
+        (before.before(angle) && angle.before(after)).then_some(side)
     }
 }
 
 /// Joins the sides that look at each other across an edge. `sectors` gets one side for each space
-/// between two faces, where there are more than two. Nothing when the order is not certain.
+/// between two faces, where there are more than two. Returns the order, where there are more than
+/// two or it is `wanted`. Nothing when it is not certain.
 fn meet(
     edge: EntityId,
     walks: &[Walk],
     planes: &[Plane],
     cells: &mut Groups,
     sectors: &mut Vec<(EntityId, usize)>,
-) -> Option<()> {
+    wanted: bool,
+) -> Option<Option<Order>> {
     let first = walks.first()?;
     // Compared exactly, as all faces take the corners of an edge from the same place.
     if walks.iter().any(|walk| walk.ends() != first.ends()) {
@@ -246,18 +432,18 @@ fn meet(
         return None;
     }
     // Two faces have only one order.
-    if let [a, b] = walks {
+    if let ([a, b], false) = (walks, wanted) {
         cells.join(a.after(), b.before());
         cells.join(b.after(), a.before());
-        return Some(());
+        return Some(None);
     }
     let order = Fan::new(first, planes)?.order(walks, planes)?;
-    let next = order.iter().cycle().skip(1);
-    for ((_, walk), (_, next)) in order.iter().zip(next) {
+    let next = order.walks.iter().cycle().skip(1);
+    for ((_, walk), (_, next)) in order.walks.iter().zip(next) {
         cells.join(walk.after(), next.before());
         sectors.push((edge, walk.after()));
     }
-    Some(())
+    Some(Some(order))
 }
 
 /// One cell, with its volume, below nothing for the unbounded one.
@@ -276,23 +462,27 @@ struct Rooms {
     outer: Room,
     /// The others, by name.
     inner: BTreeMap<usize, Room>,
-    /// The cells in front of and behind each face.
-    beside: Vec<(usize, usize)>,
+    /// The cells in front of and behind each face that is kept.
+    beside: Vec<Option<(usize, usize)>>,
 }
 
 impl Rooms {
-    /// Nothing unless each face has another cell on either side, and all cells but one hold a
+    /// Nothing unless each face that is kept has another cell on either side, and all cells but one hold a
     /// volume.
-    fn new(piece: &[Bounded], cells: &mut Groups) -> Option<Rooms> {
+    fn new(piece: &[Bounded], roles: &[Role], cells: &mut Groups) -> Option<Rooms> {
         let base = *piece.first()?.face.outer.first()?;
         let mut inner: BTreeMap<usize, Room> = BTreeMap::new();
         let mut beside = Vec::with_capacity(piece.len());
-        for (index, bounded) in piece.iter().enumerate() {
+        for (index, (bounded, role)) in piece.iter().zip(roles).enumerate() {
+            if *role != Role::Kept {
+                beside.push(None);
+                continue;
+            }
             let (front, back) = (cells.first(2 * index), cells.first(2 * index + 1));
             if front == back {
                 return None;
             }
-            beside.push((front, back));
+            beside.push(Some((front, back)));
             let (volume, size) = swept(bounded, base);
             for (cell, looks_in) in [(front, true), (back, false)] {
                 let room = inner.entry(cell).or_default();
@@ -354,7 +544,9 @@ impl Rooms {
     /// How many faces of the file are between two bounded cells.
     fn shared(&self, piece: &[Bounded]) -> usize {
         let faces = piece.iter().zip(&self.beside);
-        let between = faces.filter(|(_, &(a, b))| a != self.outside && b != self.outside);
+        let between = faces.filter(|(_, beside)| {
+            beside.is_some_and(|(a, b)| a != self.outside && b != self.outside)
+        });
         different(between.map(|(bounded, _)| bounded.source).collect())
     }
 }

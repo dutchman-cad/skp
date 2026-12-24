@@ -9,6 +9,7 @@ use openskp::EntityId;
 
 use crate::map::{area_vector, cross, dot, length, minus, Bounded, Side};
 use crate::small;
+use crate::strips::Strips;
 use crate::{Body, Face, Instance, OpenReason, Part, Point};
 
 /// Corners nearer than this, in millimeters as placed, count as one place.
@@ -26,6 +27,12 @@ pub(crate) const MOST_COMPARED: usize = 1 << 30;
 
 /// Faces with no more corners than this are compared without looking for the better axis first.
 const FEW_CORNERS: usize = 32;
+
+/// From this many comparisons for each side, those that have to be looked at are found by strips.
+const MANY_PAIRS: usize = 16;
+
+/// How often a loop is asked what is inside it before its sides are put in strips.
+const FEW_TIMES: usize = 4;
 
 /// The comparisons any face may have, however few its corners.
 const LEAST_PAIRS: usize = 4_000_000;
@@ -721,39 +728,28 @@ fn check_loops(
     // What this face alone may take.
     let own = Cell::new(corners.saturating_mul(512).clamp(LEAST_PAIRS, MOST_PAIRS));
     let take = |steps| spend(&own, steps) && spend(left, steps);
-    for (at, one) in segments.iter().enumerate() {
-        let [right, top] = one.high;
-        let [_, bottom] = one.low;
-        for two in segments.iter().skip(at + 1) {
-            let [from, low] = two.low;
-            let [_, high] = two.high;
-            if from > right + limit {
-                break;
-            }
-            if !take(1) {
-                return (Check::Unchecked, within);
-            }
-            let level = low <= top + limit && high >= bottom - limit;
-            if level && touches(one, two, outers, limit, found) {
-                return (Check::Invalid, within);
-            }
-        }
+    let swept = match crowded(segments, limit) {
+        Some(strips) => sweep_strips(segments, &strips, (outers, limit), (&own, left), found),
+        None => sweep(segments, (outers, limit), (&own, left), found),
+    };
+    if swept != Check::Valid {
+        return (swept, within);
     }
     if loops.len() < 2 {
         return (Check::Valid, within);
     }
 
     // No two loops touch now, so one point tells whether a loop is inside another.
-    let rings: Vec<Vec<[f64; 2]>> = loops
+    let mut rings: Vec<Ring> = loops
         .iter()
-        .map(|around| around.iter().map(|&p| flat(p)).collect())
+        .map(|around| Ring::new(around.iter().map(|&p| flat(p)).collect()))
         .collect();
     let mut boxes: Vec<(usize, [f64; 2], [f64; 2])> = rings
         .iter()
         .enumerate()
         .map(|(ring, around)| {
             let start = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
-            let (low, high) = around.iter().fold(start, |(low, high), &[x, y]| {
+            let (low, high) = around.corners.iter().fold(start, |(low, high), &[x, y]| {
                 let ([a, b], [c, d]) = (low, high);
                 ([a.min(x), b.min(y)], [c.max(x), d.max(y)])
             });
@@ -778,16 +774,14 @@ fn check_loops(
                 if a < e || b < f || c > g || d > h {
                     continue;
                 }
-                let (Some(small), Some(big)) = (rings.get(inner), rings.get(outer)) else {
+                let first = rings.get(inner).map(Ring::first_middle);
+                let (Some(first), Some(big)) = (first, rings.get_mut(outer)) else {
                     continue;
                 };
-                if !take(big.len()) {
+                if !take(big.corners.len()) {
                     return (Check::Unchecked, within);
                 }
-                let &[[a, b], [c, d], ..] = small.as_slice() else {
-                    continue;
-                };
-                if inside([a / 2.0 + c / 2.0, b / 2.0 + d / 2.0], big) {
+                if first.is_some_and(|middle| big.holds(middle)) {
                     // Only a hole may be inside, only in an outer loop, and only in one.
                     let wrong = inner < outers || outer >= outers;
                     let Some(slot) = within.get_mut(inner) else {
@@ -932,12 +926,182 @@ fn touches(
     found([x + u, y + v, z + w])
 }
 
-fn inside([x, y]: [f64; 2], around: &[[f64; 2]]) -> bool {
-    let next = around.iter().cycle().skip(1);
-    let crossed = around.iter().zip(next).filter(|&(&[ax, ay], &[bx, by])| {
-        (ay > y) != (by > y) && x < ax + (y - ay) * (bx - ax) / (by - ay)
+/// Compares the sides, sorted by where they start, each with those after it that start before it
+/// ends. Each comparison is taken from both `own` and `left`. Invalid as soon as two sides meet in
+/// a place that `found` says counts, and unchecked when there is too little left.
+fn sweep(
+    segments: &[Segment],
+    (outers, limit): (usize, f64),
+    (own, left): (&Cell<usize>, &Cell<usize>),
+    found: &mut dyn FnMut(Point) -> bool,
+) -> Check {
+    for (at, one) in segments.iter().enumerate() {
+        let [right, top] = one.high;
+        let [_, bottom] = one.low;
+        for two in segments.iter().skip(at + 1) {
+            let [from, low] = two.low;
+            let [_, high] = two.high;
+            if from > right + limit {
+                break;
+            }
+            if !(spend(own, 1) && spend(left, 1)) {
+                return Check::Unchecked;
+            }
+            let level = low <= top + limit && high >= bottom - limit;
+            if level && touches(one, two, outers, limit, found) {
+                return Check::Invalid;
+            }
+        }
+    }
+    Check::Valid
+}
+
+/// Where the sides after one stop starting before it ends, as a place in `segments`.
+fn end_of_run(segments: &[Segment], at: usize, limit: f64) -> usize {
+    let Some([right, _]) = segments.get(at).map(|one| one.high) else {
+        return at + 1;
+    };
+    let after = segments.get(at + 1..).unwrap_or_default();
+    let before = |two: &Segment| {
+        let [from, _] = two.low;
+        from <= right + limit
+    };
+    at + 1 + after.partition_point(before)
+}
+
+/// The sides by where they lie across the sweep, when it has so many to compare that it is worth
+/// it to find those that are level with one another.
+fn crowded(segments: &[Segment], limit: f64) -> Option<Strips> {
+    if segments.len() <= FEW_CORNERS {
+        return None;
+    }
+    let mut ends = segments
+        .iter()
+        .flat_map(|side| side.low.iter().chain(&side.high));
+    if !ends.all(|end| end.is_finite()) {
+        return None;
+    }
+    let many = segments.len().saturating_mul(MANY_PAIRS);
+    let mut pairs = 0_usize;
+    let enough = (0..segments.len()).any(|at| {
+        pairs = pairs.saturating_add(end_of_run(segments, at, limit) - (at + 1));
+        pairs >= many
     });
-    crossed.count() % 2 == 1
+    if !enough {
+        return None;
+    }
+    let across = segments.iter().map(|side| {
+        let ([_, low], [_, high]) = (side.low, side.high);
+        (low, high)
+    });
+    Strips::new(across.collect())
+}
+
+/// [`sweep`] with the same answer, the same calls of `found` in the same order, and the same
+/// comparisons taken, looking only at the sides that are level with one another.
+fn sweep_strips(
+    segments: &[Segment],
+    strips: &Strips,
+    (outers, limit): (usize, f64),
+    (own, left): (&Cell<usize>, &Cell<usize>),
+    found: &mut dyn FnMut(Point) -> bool,
+) -> Check {
+    // As many times one step as there are, or until one of the two runs out.
+    let take = |steps: usize| {
+        let paid = steps.min(own.get()).min(left.get());
+        own.set(own.get() - paid);
+        left.set(left.get() - paid);
+        paid == steps
+    };
+    let mut level = Vec::new();
+    for (at, one) in segments.iter().enumerate() {
+        let run = at + 1..end_of_run(segments, at, limit);
+        let ([_, bottom], [_, top]) = (one.low, one.high);
+        let (bottom, top) = (bottom - limit, top + limit);
+        if !strips.overlapping((bottom, top), run.clone(), &mut level) {
+            level.clear();
+            let all = segments.iter().enumerate();
+            let all = all.take(run.end).skip(run.start);
+            level.extend(all.filter_map(|(place, two)| {
+                let ([_, low], [_, high]) = (two.low, two.high);
+                (low <= top && high >= bottom).then_some(place)
+            }));
+        }
+        let mut taken = run.start;
+        for &place in &level {
+            // `found` may take from what is left too, so all up to here is taken first.
+            if !take(place + 1 - taken) {
+                return Check::Unchecked;
+            }
+            taken = place + 1;
+            let two = segments.get(place);
+            if two.is_some_and(|two| touches(one, two, outers, limit, found)) {
+                return Check::Invalid;
+            }
+        }
+        if !take(run.end - taken) {
+            return Check::Unchecked;
+        }
+    }
+    Check::Valid
+}
+
+/// The corners of a loop as seen in the plane of the face, for asking what is inside it.
+struct Ring {
+    corners: Vec<[f64; 2]>,
+    asked: usize,
+    strips: Option<Strips>,
+}
+
+impl Ring {
+    fn new(corners: Vec<[f64; 2]>) -> Ring {
+        Ring {
+            corners,
+            asked: 0,
+            strips: None,
+        }
+    }
+
+    /// The middle of the first side.
+    fn first_middle(&self) -> Option<[f64; 2]> {
+        let &[[a, b], [c, d], ..] = self.corners.as_slice() else {
+            return None;
+        };
+        Some([a / 2.0 + c / 2.0, b / 2.0 + d / 2.0])
+    }
+
+    /// Whether a point is inside. A large loop that is asked often has its sides put in strips by
+    /// their height, as only those at the height of the point count.
+    fn holds(&mut self, at: [f64; 2]) -> bool {
+        self.asked += 1;
+        if self.asked == FEW_TIMES && self.corners.len() > FEW_CORNERS {
+            let next = self.corners.iter().cycle().skip(1);
+            let sides = self.corners.iter().zip(next);
+            let heights = sides.map(|(&[_, a], &[_, b])| (a.min(b), a.max(b)));
+            self.strips = Strips::new(heights.collect());
+        }
+        let Some(strips) = &self.strips else {
+            return inside(at, &self.corners);
+        };
+        let [_, y] = at;
+        let side = |&place: &usize| {
+            let to = self.corners.get(place + 1).or(self.corners.first());
+            Some((*self.corners.get(place)?, *to?))
+        };
+        let sides = strips.around(y).iter().filter_map(side);
+        sides.filter(|&(a, b)| passes(at, a, b)).count() % 2 == 1
+    }
+}
+
+fn inside(at: [f64; 2], around: &[[f64; 2]]) -> bool {
+    let next = around.iter().cycle().skip(1);
+    let crossed = around.iter().zip(next);
+    crossed.filter(|&(&a, &b)| passes(at, a, b)).count() % 2 == 1
+}
+
+/// Whether the level line from a point to the right crosses a side.
+fn passes([x, y]: [f64; 2], [ax, ay]: [f64; 2], [bx, by]: [f64; 2]) -> bool {
+    (ay > y) != (by > y) && x < ax + (y - ay) * (bx - ax) / (by - ay)
 }
 
 /// For an outline without holes, whether the full check finds it valid, whether it has an area, and
@@ -1294,6 +1458,145 @@ mod tests {
             }
         }
         assert!(answers.iter().all(|&count| count > 1000), "{answers:?}");
+    }
+
+    fn below(state: &mut u64, choices: usize) -> usize {
+        *state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (*state >> 33) as usize % choices
+    }
+
+    /// The sides of some small loops on a coarse grid in a field of some size, in the order they
+    /// are swept, so that some touch or cross, and in a large field few.
+    fn random_sides(state: &mut u64) -> Vec<Segment> {
+        let (wide, high) = (4 + below(state, 200), 4 + below(state, 200));
+        let mut sides = Vec::new();
+        for ring in 0..2 + below(state, 60) {
+            let (x, y) = (below(state, wide) as f64, below(state, high) as f64);
+            let reach = [2, 3, 3, 3, wide][below(state, 5)];
+            let corners: Vec<[f64; 2]> = (0..3 + below(state, 5))
+                .map(|_| {
+                    let off = [0.0, 0.25, 0.5, 3e-5][below(state, 4)];
+                    let (a, b) = (below(state, reach) as f64, below(state, 3) as f64);
+                    [x + a + off, y + b]
+                })
+                .collect();
+            let next = corners.iter().cycle().skip(1);
+            for (position, (&a, &b)) in corners.iter().zip(next).enumerate() {
+                sides.push(Segment {
+                    a: [a[0], a[1], 0.0],
+                    b: [b[0], b[1], 0.0],
+                    flat: [a, b],
+                    low: [a[0].min(b[0]), a[1].min(b[1])],
+                    high: [a[0].max(b[0]), a[1].max(b[1])],
+                    ring,
+                    position,
+                    of: corners.len(),
+                });
+            }
+        }
+        sides.sort_by(|a, b| a.low[0].total_cmp(&b.low[0]));
+        sides
+    }
+
+    #[test]
+    fn sides_in_strips_are_compared_as_those_in_a_plain_sweep() {
+        let mut state = 11;
+        // By answer: valid, invalid, and unchecked.
+        let mut answers = [0; 3];
+        for _ in 0..4000 {
+            let sides = random_sides(&mut state);
+            let spans = sides.iter().map(|side| (side.low[1], side.high[1]));
+            let Some(strips) = Strips::new(spans.collect()) else {
+                continue;
+            };
+            let outers = below(&mut state, 3);
+            let most = [usize::MAX, 10_000, 1000, 100][below(&mut state, 4)];
+            let limits = (1 + below(&mut state, most), 1 + below(&mut state, most));
+            // Which place counts, if any, and what each one takes itself, as in `adds_no_touch`.
+            let counts = [usize::MAX, 1, 5, 50][below(&mut state, 4)];
+            let extra = below(&mut state, 3);
+            let run = |in_strips: bool| {
+                let (own, left) = (Cell::new(limits.0), Cell::new(limits.1));
+                let mut places: Vec<Point> = Vec::new();
+                let mut found = |place: Point| {
+                    places.push(place);
+                    spend(&left, extra) && places.len() >= counts
+                };
+                let (bounds, lefts) = ((outers, SHORT), (&own, &left));
+                let check = if in_strips {
+                    sweep_strips(&sides, &strips, bounds, lefts, &mut found)
+                } else {
+                    sweep(&sides, bounds, lefts, &mut found)
+                };
+                (check, places, left.get())
+            };
+            let plain = run(false);
+            assert_eq!(run(true), plain);
+            answers[match plain.0 {
+                Check::Valid => 0,
+                Check::Invalid => 1,
+                Check::Unchecked => 2,
+            }] += 1;
+        }
+        assert!(answers.iter().all(|&count| count > 100), "{answers:?}");
+    }
+
+    #[test]
+    fn a_loop_in_strips_holds_the_same_points() {
+        let mut state = 13;
+        let (mut within, mut in_strips) = ([0; 2], 0);
+        for _ in 0..300 {
+            // Around a middle, so that there is an inside, with many corners at one height.
+            let count = 40 + below(&mut state, 200);
+            let corners: Vec<[f64; 2]> = (0..count)
+                .map(|i| {
+                    let angle = i as f64 * std::f64::consts::TAU / count as f64;
+                    let radius = 10.0 + below(&mut state, 30) as f64;
+                    [radius * angle.cos(), (radius * angle.sin()).round()]
+                })
+                .collect();
+            let mut ring = Ring::new(corners.clone());
+            for _ in 0..50 {
+                let at = [0, 1].map(|_| below(&mut state, 180) as f64 / 2.0 - 45.0);
+                let wanted = inside(at, &corners);
+                assert_eq!(ring.holds(at), wanted, "{at:?}");
+                within[usize::from(wanted)] += 1;
+            }
+            in_strips += usize::from(ring.strips.is_some());
+        }
+        assert!(within.iter().all(|&count| count > 1000), "{within:?}");
+        assert!(in_strips > 200, "{in_strips}");
+    }
+
+    /// A plate with a field of round holes, one of them moved.
+    fn drilled(across: usize, moved: f64) -> Face {
+        let far = across as f64 * 10.0;
+        let hole = |i: usize| {
+            let (x, y) = ((i % across) as f64, (i / across) as f64);
+            let x = x * 10.0 + 5.0 + if i == across + 1 { moved } else { 0.0 };
+            let around = (0..24).rev().map(move |k| {
+                let (sin, cos) = (f64::from(k) * std::f64::consts::TAU / 24.0).sin_cos();
+                [x + 3.0 * cos, y * 10.0 + 5.0 + 3.0 * sin, 0.0]
+            });
+            around.collect::<Vec<Point>>()
+        };
+        Face {
+            outer: flat(&[[0.0, 0.0], [far, 0.0], [far, far], [0.0, far]]),
+            holes: (0..across * across).map(hole).collect(),
+            color: None,
+        }
+    }
+
+    #[test]
+    fn a_plate_with_many_holes_is_checked_in_strips() {
+        for (moved, wanted) in [(0.0, Check::Valid), (5.0, Check::Invalid)] {
+            let left = Cell::new(MOST_COMPARED);
+            assert_eq!(check(&drilled(20, moved), SHORT, &left), wanted);
+            // Every pair the plain sweep looks at still counts.
+            assert!(MOST_COMPARED - left.get() > 100_000 || moved > 0.0);
+        }
     }
 
     #[test]

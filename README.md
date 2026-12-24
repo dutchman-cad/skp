@@ -20,8 +20,8 @@ known cases.
 
 Tags (layers) come with their names, and what is hidden, directly, through its tag, or through a
 folder its tag is in, is marked: on placements, and on the outside of a body or a cavity as a whole.
-The folders themselves are not returned, and damaged ones, or ones that nest more than 100 deep,
-hide nothing. A body or cavity counts as hidden
+The folders themselves are not returned. Ones that can't be read hide nothing, and
+`Document::unread_tag_folders` says so. A body or cavity counts as hidden
 only when all its faces are, and has a tag only when they all have the same one. Where they differ,
 hidden faces show and the names of tags are lost. `Document::shown_hidden_faces` and
 `Document::untagged_faces` count those faces, once per part. In

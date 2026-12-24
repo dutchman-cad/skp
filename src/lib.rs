@@ -35,7 +35,6 @@ mod rigid;
 mod small;
 mod tags;
 
-use std::collections::HashSet;
 use std::fmt;
 
 pub use cylinders::Cylinder;
@@ -94,8 +93,8 @@ pub struct Body {
     pub layer: Option<String>,
     /// Every face around the outside is hidden in SketchUp, directly, through its tag, or through a
     /// folder its tag is in, at any depth. When only some are, all of them show, and
-    /// [`Document::shown_hidden_faces`] counts those. Folders that are damaged, or nest more than
-    /// 100 deep, hide nothing here.
+    /// [`Document::shown_hidden_faces`] counts those. Folders that can't be read hide nothing, and
+    /// [`Document::unread_tag_folders`] says so.
     pub hidden: bool,
 }
 
@@ -162,6 +161,10 @@ pub struct Document {
     /// [`Document::shown_hidden_faces`], and a face can be in both. Those in
     /// [`Document::unnamed_tags`] are not counted again.
     pub untagged_faces: usize,
+    /// The file has tag folders that could not be read, so what a hidden one hides may show. They
+    /// are damaged, nest more than 100 deep, or are over a million with the tags in them, or one is
+    /// neither marked as shown nor as hidden.
+    pub unread_tag_folders: bool,
     /// Faces too thin to have a plane, counted once per part. One is left out where the shell is
     /// closed without it, as its outline runs back over itself. Another may be joined into a
     /// neighbor in its plane, and then its body can be closed. A face that stays without a plane
@@ -320,7 +323,7 @@ pub fn read_with(bytes: &[u8], limits: &Limits, options: &Options) -> Result<Doc
     if let Ok(Some(hidden)) = &checked {
         folders::hide(&mut model, hidden);
     }
-    let document = map::document(&model, limits, options)?;
+    let mut document = map::document(&model, limits, options)?;
     drop(model);
     // OpenSKP can read a damaged file as a model with nothing in it, and says nothing that tells
     // it apart from an empty one.
@@ -330,11 +333,12 @@ pub fn read_with(bytes: &[u8], limits: &Limits, options: &Options) -> Result<Doc
     }
     // OpenSKP drops a record that runs past the one that holds it, with everything after it
     // there, and says nothing.
-    if checked?.is_none() {
+    let Some(hidden) = checked? else {
         return Err(Error::Unreadable(
             "a record in the model runs past the one that holds it".into(),
         ));
-    }
+    };
+    document.unread_tag_folders = hidden.unread;
     // After the check above, so that a damaged file is not described by what is left of it.
     if empty {
         return Err(Error::NoFaces(document.left_out));
@@ -346,22 +350,22 @@ pub fn read_with(bytes: &[u8], limits: &Limits, options: &Options) -> Result<Doc
 /// another exactly. No tags for a file that has no such model, or that OpenSKP does not read as a
 /// packed one. `None` for a model that OpenSKP refuses to unpack, which isn't unpacked here either:
 /// parsing then ends in OpenSKP's own error.
-fn check_model(bytes: &[u8]) -> Option<HashSet<String>> {
+fn check_model(bytes: &[u8]) -> Option<folders::Hidden> {
     use openskp::internal::{is_legacy, valid_header};
     if !valid_header(bytes) || is_legacy(bytes) {
-        return Some(HashSet::new());
+        return Some(folders::Hidden::default());
     }
     if packed::refused(bytes) {
         return None;
     }
     let Some(model) = packed::model(bytes) else {
-        return Some(HashSet::new());
+        return Some(folders::Hidden::default());
     };
     // Past 4 GiB the lengths wrap around, which this does not follow.
     if u32::try_from(model.len()).is_err() {
-        return Some(HashSet::new());
+        return Some(folders::Hidden::default());
     }
-    records::fit(&model).then(|| folders::hidden_tags(&model))
+    records::fit(&model).then(|| folders::read(&model))
 }
 
 #[cfg(test)]

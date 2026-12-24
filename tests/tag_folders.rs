@@ -118,11 +118,16 @@ fn hidden(folders: Option<&[u8]>) -> Vec<String> {
     tags
 }
 
+fn unread(folders: Option<&[u8]>) -> bool {
+    document(folders).unread_tag_folders
+}
+
 #[test]
 fn without_folders_only_a_hidden_tag_hides() {
     assert_eq!(hidden(None), ["Off"]);
     assert_eq!(hidden(Some(&[])), ["Off"]);
     assert_eq!(hidden(Some(&all(&[]))), ["Off"]);
+    assert!(!unread(None) && !unread(Some(&[])) && !unread(Some(&all(&[]))));
 }
 
 #[test]
@@ -130,6 +135,7 @@ fn a_hidden_folder_hides_the_tags_in_it_and_no_others() {
     for (mark, wanted) in [(0, &["Off"][..]), (1, &["Inside", "Off"]), (2, &["Off"])] {
         let folders = all(&[folder(mark, &[], &[INSIDE])]);
         assert_eq!(hidden(Some(&folders)), wanted, "{mark}");
+        assert_eq!(unread(Some(&folders)), mark == 2);
     }
     let both = all(&[folder(0, &[], &[TAGS[1].1]), folder(1, &[], &[INSIDE])]);
     assert_eq!(hidden(Some(&both)), ["Inside", "Off"]);
@@ -170,11 +176,13 @@ fn damaged_folders_hide_nothing_and_the_file_still_opens() {
     let whole = all(std::slice::from_ref(&good));
     for length in 0..whole.len() {
         assert_eq!(hidden(Some(&whole[..length])), ["Off"], "{length}");
+        assert_eq!(unread(Some(&whole[..length])), length > 0, "{length}");
     }
     // An ID that runs past the end, one without bytes, and one too long for a number.
     for ids in [&[3, 11][..], &[0], &[9, 1, 0, 0, 0, 0, 0, 0, 0, 0]] {
         let folders = all(&[good.clone(), folder_of(1, &[], ids)]);
         assert_eq!(hidden(Some(&folders)), ["Off"], "{ids:?}");
+        assert!(unread(Some(&folders)), "{ids:?}");
     }
 }
 
@@ -187,6 +195,7 @@ fn folders_that_nest_too_deep_hide_nothing() {
     assert_eq!(hidden(Some(&nested(100))), ["Inside", "Off"]);
     assert_eq!(hidden(Some(&nested(101))), ["Off"]);
     assert_eq!(hidden(Some(&nested(2_000))), ["Off"]);
+    assert!(!unread(Some(&nested(100))) && unread(Some(&nested(101))));
 }
 
 #[test]

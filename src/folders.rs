@@ -62,19 +62,37 @@ fn number(bytes: &[u8]) -> Option<u64> {
     Some(bytes.iter().rev().fold(0, add))
 }
 
-/// The names of the tags in hidden folders, at any depth. None when the folders are damaged, nest
-/// too deep, or are too many: every tag then shows or not by itself.
-pub(crate) fn hidden_tags(model: &[u8]) -> HashSet<String> {
-    read(model).unwrap_or_default()
+/// What the folders hide.
+#[derive(Default)]
+pub(crate) struct Hidden {
+    /// The names of the tags in hidden folders, at any depth.
+    names: HashSet<String>,
+    /// The folders are damaged, nest too deep, or are too many, and then hide nothing, or one has a
+    /// mark that is not known, and shows.
+    pub(crate) unread: bool,
 }
 
-fn read(model: &[u8]) -> Option<HashSet<String>> {
-    let manager = TAG_MANAGER
-        .iter()
-        .try_fold(model, |inside, &tag| first(inside, tag))?;
-    let ids = ids_in_folders(first(first(manager, FOLDER_TREE)?, FOLDER)?)?;
+pub(crate) fn read(model: &[u8]) -> Hidden {
+    let mut inside = TAG_MANAGER.iter();
+    let manager = inside.try_fold(model, |inside, &tag| first(inside, tag));
+    let tree = manager.and_then(|manager| Some((manager, first(manager, FOLDER_TREE)?)));
+    match tree {
+        Some((manager, tree)) if !tree.is_empty() => {
+            let mut unknown = false;
+            let names = names(manager, tree, &mut unknown);
+            Hidden {
+                unread: unknown || names.is_none(),
+                names: names.unwrap_or_default(),
+            }
+        }
+        _ => Hidden::default(),
+    }
+}
+
+fn names(manager: &[u8], tree: &[u8], unknown: &mut bool) -> Option<HashSet<String>> {
+    let ids = ids_in_folders(first(tree, FOLDER)?, unknown)?;
     if !ids.values().any(|&hidden| hidden) {
-        return None;
+        return Some(HashSet::new());
     }
     // Tags are looked up by name after this, so of tags that share one, all must be hidden.
     let mut names = HashMap::new();
@@ -94,8 +112,8 @@ fn read(model: &[u8]) -> Option<HashSet<String>> {
 }
 
 /// The IDs of the tags in folders, and whether every folder that names one is hidden, by itself or
-/// through one that holds it.
-fn ids_in_folders(root: &[u8]) -> Option<HashMap<u64, bool>> {
+/// through one that holds it. A mark other than 0 and 1 is `unknown`.
+fn ids_in_folders(root: &[u8], unknown: &mut bool) -> Option<HashMap<u64, bool>> {
     let mut found = HashMap::new();
     let mut left = MOST;
     // Each with the number of folders that hold it, and whether one of those is hidden.
@@ -105,7 +123,9 @@ fn ids_in_folders(root: &[u8]) -> Option<HashMap<u64, bool>> {
             return None;
         }
         // SketchUp doesn't show the outermost folder, so a mark there has no known meaning.
-        let hidden = hidden || depth > 0 && first(folder, FOLDER_HIDDEN) == Some(&[1][..]);
+        let mark = first(folder, FOLDER_HIDDEN).filter(|_| depth > 0);
+        *unknown |= mark.is_some_and(|mark| mark != [0] && mark != [1]);
+        let hidden = hidden || mark == Some(&[1][..]);
         for record in Records(folder) {
             match record? {
                 (FOLDERS_INSIDE, inside) => {
@@ -133,8 +153,8 @@ fn ids_in_folders(root: &[u8]) -> Option<HashMap<u64, bool>> {
 }
 
 /// Marks the tags with these names as hidden, as if each were hidden itself.
-pub(crate) fn hide(model: &mut SkpModel, names: &HashSet<String>) {
+pub(crate) fn hide(model: &mut SkpModel, hidden: &Hidden) {
     for tag in &mut model.layers {
-        tag.hidden |= names.contains(&tag.name);
+        tag.hidden |= hidden.names.contains(&tag.name);
     }
 }

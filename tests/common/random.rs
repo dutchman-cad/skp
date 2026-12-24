@@ -77,6 +77,8 @@ pub struct Wanted {
     pub looks: bool,
     /// Flat areas cut into several faces, which the reader joins where they look the same.
     pub cuts: bool,
+    /// Lines that no face uses.
+    pub lines: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -211,6 +213,23 @@ impl Shell {
     }
 }
 
+/// A line of edges that no face uses. No two of them share a point.
+#[derive(Debug, Clone)]
+pub struct Line {
+    /// The corners in order, without the first one again at the end of a closed line.
+    pub points: Vec<Point>,
+    pub closed: bool,
+    pub tag: Option<usize>,
+    pub hidden: bool,
+}
+
+impl Line {
+    /// How many edges it has.
+    pub fn sides(&self) -> usize {
+        self.points.len() - usize::from(!self.closed)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Place {
     /// The part that is placed.
@@ -231,10 +250,16 @@ pub struct Definition {
     pub shells: Vec<Shell>,
     /// Every face as its shell and its place in there, in the order the file has them.
     pub order: Vec<(usize, usize)>,
+    pub lines: Vec<Line>,
     pub places: Vec<Place>,
 }
 
 impl Definition {
+    /// Whether it holds anything itself, beside what is placed in it.
+    pub fn holds_any(&self) -> bool {
+        !self.shells.is_empty() || !self.lines.is_empty()
+    }
+
     /// The shells in the order of their first faces in the file.
     pub fn shells_in_order(&self) -> Vec<usize> {
         let mut seen = Vec::new();
@@ -426,12 +451,44 @@ impl Model {
         if random.once_in(2) {
             random.shuffle(&mut order);
         }
+        // Without lines no number is drawn for them, so that the other models stay as they are.
+        let lines = if wanted.lines {
+            self.lines(random, &shells)
+        } else {
+            Vec::new()
+        };
         Definition {
             name: String::new(),
             shells,
             order,
+            lines,
             places: (0..places).map(|_| self.place(random, wanted)).collect(),
         }
+    }
+
+    /// Up to three lines. The first one may start at a corner of a shape.
+    fn lines(&self, random: &mut Random, shells: &[Shell]) -> Vec<Line> {
+        let mut out = Vec::new();
+        for index in 0..random.below(4) {
+            let closed = random.once_in(2);
+            let least = if closed { 3 } else { 2 };
+            let count = least + random.below(5);
+            let mut points: Vec<Point> = (0..count)
+                .map(|_| std::array::from_fn(|_| random.between(-300.0, 300.0)))
+                .collect();
+            if let Some(shell) = shells.first().filter(|_| index == 0) {
+                if random.once_in(2) {
+                    points[0] = shell.corners[random.below(shell.corners.len())];
+                }
+            }
+            out.push(Line {
+                points,
+                closed,
+                tag: Self::some(random, &self.tags),
+                hidden: random.once_in(4),
+            });
+        }
+        out
     }
 
     fn some<T>(random: &mut Random, of: &[T]) -> Option<usize> {

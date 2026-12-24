@@ -19,9 +19,9 @@ mod turn;
 #[path = "common/written.rs"]
 mod written;
 
-use dutchman_skp::{read, Document, Limits};
+use dutchman_skp::{read, read_with, Document, Limits, Options, Wire};
 use placed::{Bounds, Matrix};
-use random::{apply, Definition, Model, Paint, Point, Shell, Wanted, IDENTITY};
+use random::{apply, Definition, Line, Model, Paint, Point, Shell, Wanted, IDENTITY};
 use std::collections::BTreeMap;
 use std::fmt::Debug;
 use std::time::Duration;
@@ -89,7 +89,7 @@ fn in_both(model: &Model, check: impl Fn(&Document) -> Result<(), String>) -> Re
 
 /// The definitions that become parts, in the order of the document.
 fn parts(model: &Model) -> Vec<&Definition> {
-    let root = (!model.root.shells.is_empty()).then_some(&model.root);
+    let root = model.root.holds_any().then_some(&model.root);
     let mut placed: Vec<usize> = Vec::new();
     for (_, place) in model.placed() {
         if !placed.contains(&place.part) {
@@ -193,7 +193,7 @@ fn check_parts(model: &Model, document: &Document) -> Result<(), String> {
     check_nothing_wrong(document)?;
     let wanted = parts(model);
     same("parts", document.parts.len(), wanted.len())?;
-    let loose = !model.root.shells.is_empty();
+    let loose = model.root.holds_any();
     same("root", document.root, loose.then_some(0))?;
     for (index, (part, definition)) in document.parts.iter().zip(wanted).enumerate() {
         let name = if loose && index == 0 {
@@ -211,7 +211,7 @@ fn check_parts(model: &Model, document: &Document) -> Result<(), String> {
 fn check_placements(model: &Model, document: &Document) -> Result<(), String> {
     let wanted = model.placed();
     same("placements", document.instances.len(), wanted.len())?;
-    let loose = usize::from(!model.root.shells.is_empty());
+    let loose = usize::from(model.root.holds_any());
     let mut order: Vec<usize> = Vec::new();
     for (index, (instance, (parent, place))) in document.instances.iter().zip(wanted).enumerate() {
         let known = order.iter().position(|&part| part == place.part);
@@ -415,6 +415,70 @@ fn seen_in_model(model: &Model) -> Seen {
     out
 }
 
+// ── drawn lines ─────────────────────────────────────────────────────────
+
+fn near(a: Point, b: Point) -> bool {
+    a.iter().zip(b).all(|(a, b)| (a - b).abs() <= 1e-6)
+}
+
+/// Whether these are the points of the line, from either end, and from anywhere on a closed one.
+fn is_line(got: &[Point], line: &Line) -> bool {
+    let count = line.points.len();
+    let starts = if line.closed { count } else { 1 };
+    let from = |start: usize, back: bool| {
+        line.points.iter().enumerate().all(|(index, &point)| {
+            let at = (start + index) % count;
+            near(got[if back { count - 1 - at } else { at }], point)
+        })
+    };
+    got.len() == count && (0..starts).any(|start| from(start, false) || from(start, true))
+}
+
+/// The wires of every part are the lines it was made with, and with their looks.
+fn check_wires(model: &Model, document: &Document) -> Result<(), String> {
+    same("wires with an unknown tag", document.unnamed_wires, 0)?;
+    for (part, definition) in document.parts.iter().zip(parts(model)) {
+        let name = |what: &str| format!("{what} of part {}", part.name);
+        same(&name("wires"), part.wires.len(), definition.lines.len())?;
+        for line in &definition.lines {
+            let mut wires = part.wires.iter();
+            let wire = wires.find(|wire| is_line(&wire.points, line));
+            let wire = wire.ok_or_else(|| format!("{}: {line:?}", name("no wire for a line")))?;
+            let got = (wire.closed, wire.layer.clone(), wire.hidden, wire.arcs.len());
+            let hidden = line.hidden || model.hides(line.tag);
+            let wanted = (line.closed, model.tag_name(line.tag), hidden, 0);
+            same(&name("look of a wire"), got, wanted)?;
+        }
+    }
+    Ok(())
+}
+
+/// With rigid placements every wire is where it was.
+fn check_rigid_wires(document: &Document, rigid: &Document) -> Result<(), String> {
+    let at = |wire: &Wire, matrix: &Matrix| -> Vec<Point> {
+        let points = wire.points.iter();
+        points.map(|&point| placed::apply(matrix, point)).collect()
+    };
+    let pairs = placed::placed(document)
+        .into_iter()
+        .zip(placed::placed(rigid));
+    for (index, ((part, matrix), (copy, moved))) in pairs.enumerate() {
+        let (wires, copies) = (&document.parts[part].wires, &rigid.parts[copy].wires);
+        same("wires with rigid placements", copies.len(), wires.len())?;
+        for (wire, copy) in wires.iter().zip(copies) {
+            let (wanted, got) = (at(wire, &matrix), at(copy, &moved));
+            let mut pairs = got.iter().zip(&wanted);
+            let there = got.len() == wanted.len() && pairs.all(|(&a, &b)| near(a, b));
+            ensure(there, || {
+                format!("wire at place {index} with rigid placements: {got:?}, expected {wanted:?}")
+            })?;
+            let look = |wire: &Wire| (wire.closed, wire.layer.clone(), wire.hidden);
+            same("look with rigid placements", look(copy), look(wire))?;
+        }
+    }
+    Ok(())
+}
+
 // ── the placed model ────────────────────────────────────────────────────
 
 /// What there is of a model as placed.
@@ -559,12 +623,18 @@ fn check_both_formats(model: &Model) -> Result<(), String> {
     check_same(("old", old), ("packed", written::packed(model)))
 }
 
-/// The packed file that OpenSKP writes, which is laid out in another way than ours.
-fn check_openskp_packed(model: &Model) -> Result<(), String> {
+/// The model with the components of each definition before its groups, as OpenSKP's writer for the
+/// later format puts them.
+fn components_first(model: &Model) -> Model {
     let mut model = model.clone();
     let parts = model.parts.iter_mut().chain([&mut model.root]);
-    // That writer puts the components first.
     parts.for_each(|definition| definition.places.sort_by_key(|place| place.group));
+    model
+}
+
+/// The packed file that OpenSKP writes, which is laid out in another way than ours.
+fn check_openskp_packed(model: &Model) -> Result<(), String> {
+    let model = components_first(model);
     let theirs = written::packed_by_openskp(&model);
     check_same(("packed", written::packed(&model)), ("OpenSKP", theirs))
 }
@@ -575,16 +645,25 @@ const SHAPES: Wanted = Wanted {
     trees: false,
     looks: false,
     cuts: true,
+    lines: false,
 };
 const TREES: Wanted = Wanted {
     trees: true,
     looks: false,
     cuts: false,
+    lines: false,
 };
 const ALL: Wanted = Wanted {
     trees: true,
     looks: true,
     cuts: true,
+    lines: false,
+};
+const LINES: Wanted = Wanted {
+    trees: true,
+    looks: true,
+    cuts: false,
+    lines: true,
 };
 
 fn check_shapes(model: &Model) -> Result<(), String> {
@@ -620,6 +699,43 @@ fn check_all(model: &Model) -> Result<(), String> {
     })
 }
 
+/// With wires asked for every line is one, and without them its edges are counted. In both formats,
+/// and in the later one as OpenSKP writes it, too.
+fn check_lines(model: &Model) -> Result<(), String> {
+    let model = &components_first(model);
+    let placed = Measured::of_model(model);
+    let limits = Limits::default();
+    let options = Options {
+        wires: true,
+        ..Options::default()
+    };
+    let lines = parts(model).into_iter().flat_map(|part| &part.lines);
+    let edges: usize = lines.map(Line::sides).sum();
+    let check = |bytes: &[u8]| -> Result<(), String> {
+        let document = read_with(bytes, &limits, &options).map_err(|why| why.to_string())?;
+        check_parts(model, &document)?;
+        check_placements(model, &document)?;
+        Measured::of_document(&document).check(&placed)?;
+        check_looks(model, &document)?;
+        check_wires(model, &document)?;
+        let rigid = check_rigid(&document, &placed)?;
+        check_rigid_wires(&document, &rigid)?;
+
+        let plain = read(bytes, &limits).map_err(|why| why.to_string())?;
+        same("edges that no face uses", plain.left_out.edges, edges)?;
+        let wires: usize = plain.parts.iter().map(|part| part.wires.len()).sum();
+        same("wires not asked for", wires, 0)
+    };
+    for (format, bytes) in [
+        ("old", written::old(model)),
+        ("packed", written::packed(model)),
+        ("OpenSKP", written::packed_by_openskp(model)),
+    ] {
+        check(&bytes).map_err(|why| format!("{format} file: {why}"))?;
+    }
+    Ok(())
+}
+
 /// Boxes, prisms with holes, open shells, and solids with hollows, several in one part.
 #[test]
 fn shapes_read_as_they_were_made() {
@@ -637,6 +753,13 @@ fn trees_of_components_read_as_they_were_made() {
 #[test]
 fn tags_colors_and_hidden_things_read_as_they_were_made() {
     each_model(ALL, check_all);
+}
+
+/// Lines beside shapes and alone, open and closed, on tags and hidden, in parts that are turned,
+/// mirrored, and scaled.
+#[test]
+fn drawn_lines_read_as_they_were_made() {
+    each_model(LINES, check_lines);
 }
 
 #[test]
@@ -663,6 +786,7 @@ fn many_models_read_as_they_were_made() {
         check_seed(seed, ALL, check_all);
         check_seed(seed, ALL, check_both_formats);
         check_seed(seed, ALL, check_openskp_packed);
+        check_seed(seed, LINES, check_lines);
         models += 1;
     }
     println!("{models} seeds");

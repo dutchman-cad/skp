@@ -530,6 +530,8 @@ fn plain(format: &str, bytes: &[u8]) -> Result<Document, String> {
     (document.unit, document.version) = (None, None);
     // Only older files state how many faces they have.
     document.older_faces = None;
+    // Each writer has a view of its own.
+    document.view = None;
     for part in &mut document.parts {
         part.guid = None;
     }

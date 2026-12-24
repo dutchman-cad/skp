@@ -1,6 +1,9 @@
-//! What is left out is counted. The files are written here with OpenSKP's writer, which writes the
-//! format from before SketchUp 2021.
+//! What is left out is counted. Most files are written here with OpenSKP's writer for the format
+//! from before SketchUp 2021, and the later format is written record by record.
 
+mod common;
+
+use common::{doubles, number, pack, record, shape, Polygon, HEADER};
 use dutchman_skp::{read, Document, Error, LeftOut, Limits};
 use openskp::create::{
     create, DefinitionOptions, FaceOptions, GuideOptions, InstanceOptions, PolylineOptions,
@@ -87,4 +90,50 @@ fn a_file_with_only_lines_says_what_it_holds() {
         error.to_string(),
         "there is nothing to convert: no faces were found in the model, only 2 edges"
     );
+}
+
+/// A packed file with a square face at the model root, and these records beside it.
+fn packed(more: &[u8]) -> Result<Document, Error> {
+    let mut root = shape(100, 500, &SQUARE, &[Polygon::plain(&[0, 1, 2, 3])]);
+    root.extend(more);
+    let model = record(0xF401, &record(0xF601, &root));
+    let bytes = pack(&HEADER, &[(b"model.dat".to_vec(), model)]);
+    read(&bytes, &Limits::default())
+}
+
+#[test]
+fn section_planes_of_packed_files_are_counted_and_their_records_checked() {
+    let plane = [
+        number(0xDE05, 900),
+        record(0x5D44, &doubles(&[0.0, 0.0, 1.0, -5.0])),
+        record(0x5E44, b"Section"),
+        record(0x5F44, b"1"),
+    ];
+    let expected = LeftOut {
+        section_planes: 1,
+        ..LeftOut::default()
+    };
+    let whole = record(0x9313, &record(0x5C44, &plane.concat()));
+    assert_eq!(packed(&whole).unwrap().left_out, expected);
+
+    // The last record of the plane says it is longer than what holds it.
+    let mut damaged = whole;
+    let length = damaged.len() - 5;
+    damaged[length] += 1;
+    assert!(matches!(packed(&damaged), Err(Error::Unreadable(_))));
+}
+
+#[test]
+fn dimensions_of_packed_files_count_when_an_end_is_not_found() {
+    let free = [number(0x0952, 1), record(0x0A52, &doubles(&[1.0; 3]))].concat();
+    // An end on a corner, without saying which.
+    let lost = number(0x0952, 2);
+    let end = |tag, what: &[u8]| record(tag, &record(0x0852, what));
+    let dimension = |b: &[u8]| record(0xCC5B, &[end(0xCD5B, &free), end(0xCE5B, b)].concat());
+    let both = [dimension(&free), dimension(&lost)].concat();
+    let expected = LeftOut {
+        dimensions: 2,
+        ..LeftOut::default()
+    };
+    assert_eq!(packed(&both).unwrap().left_out, expected);
 }

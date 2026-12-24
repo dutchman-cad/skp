@@ -221,8 +221,8 @@ fn hollow_box() -> Vec<u8> {
 /// Four boxes: in a hidden group, in a group on a switched-off tag, with faces on a tag that is
 /// on, and with faces on the switched-off tag.
 ///
-/// A file in this format gives a face only the number of its tag. The name comes from an edge with
-/// the same tag, so each tagged box has one edge on its tag.
+/// A file in this format gives a face only the number of its tag. Each box with tagged faces also
+/// has one edge on its tag.
 fn hidden_and_tagged() -> Vec<u8> {
     let mut skp = new_file();
     let frame = skp.add_layer("Frame", &LayerOptions::default()).unwrap();

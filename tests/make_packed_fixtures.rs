@@ -1,5 +1,5 @@
-//! The test files we make in the format of SketchUp 2021 and later, which OpenSKP's writer does
-//! not write. Each one in `tests/fixtures/` must match what this code writes;
+//! The test files we make in the format of SketchUp 2021 and later, written record by record, not
+//! with OpenSKP's writer. Each one in `tests/fixtures/` must match what this code writes;
 //! `UPDATE_FIXTURES=1 cargo test --test make_packed_fixtures` writes them. The expected values
 //! beside them are worked out by hand from the dimensions here.
 

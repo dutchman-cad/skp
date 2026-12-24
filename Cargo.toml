@@ -10,7 +10,7 @@ publish = false
 
 [dependencies]
 # OpenSKP's native Rust reader (MIT), pinned to a reviewed commit. See ATTRIBUTION.md.
-openskp = { git = "https://github.com/iamahsanmehmood/openskp", rev = "8a61f6ac55562ca4d5eb3e849aee051a14a4d79b" }
+openskp = { git = "https://github.com/iamahsanmehmood/openskp", rev = "0cfa52d319db9899eb9632371bfea07938b4c9a6" }
 
 [dev-dependencies]
 serde = { version = "1", features = ["derive"] }

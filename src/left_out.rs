@@ -29,18 +29,18 @@ pub struct LeftOut {
     /// Section planes. They are counted only in files from before SketchUp 2021, as OpenSKP does
     /// not read them from newer ones.
     pub section_planes: usize,
-    /// Saved scenes.
+    /// Saved scenes past 10,000. The others are in [`Document::scenes`](crate::Document::scenes).
+    /// In [`Error::NoFaces`](crate::Error::NoFaces), which returns no document, every one of them.
+    /// Those that OpenSKP can't read are not counted.
     pub scenes: usize,
     /// Components, not groups, that are placed neither at the model root nor in anything placed
     /// there.
     pub unplaced_components: usize,
 }
 
+/// Everything but the scenes, which only [`crate::scenes`] knows about.
 pub(crate) fn count(model: &SkpModel) -> LeftOut {
-    let mut out = LeftOut {
-        scenes: model.pages.len(),
-        ..LeftOut::default()
-    };
+    let mut out = LeftOut::default();
     // Materials by their index, as several ids can name one.
     let mut textured = HashSet::new();
     let textured_index = |id: EntityId| -> Option<usize> {
@@ -197,13 +197,6 @@ mod tests {
             ..LeftOut::default()
         };
         assert_eq!(count(&model), expected);
-    }
-
-    #[test]
-    fn scenes_are_counted() {
-        let mut model = SkpModel::default();
-        model.pages = vec![openskp::Page::default(); 2];
-        assert_eq!(count(&model).scenes, 2);
     }
 
     #[test]

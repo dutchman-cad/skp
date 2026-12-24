@@ -32,6 +32,7 @@ mod packed;
 mod partly;
 mod records;
 mod rigid;
+mod scenes;
 mod small;
 mod tags;
 
@@ -41,6 +42,7 @@ pub use cylinders::Cylinder;
 pub use info::Unit;
 pub use left_out::LeftOut;
 pub use open::{Open, OpenReason};
+pub use scenes::{Projection, Scene, View};
 
 /// A point or vector in millimeters.
 pub type Point = [f64; 3];
@@ -198,6 +200,12 @@ pub struct Document {
     /// The SketchUp version in the file's header, such as `25.0.575`. A file saved for an older
     /// SketchUp has that older version.
     pub version: Option<String>,
+    /// The scenes saved in the file, in its order. Past 10,000 of them, [`LeftOut::scenes`] counts
+    /// the rest.
+    pub scenes: Vec<Scene>,
+    /// The view the file was saved with, whichever scene was selected. `None` when the file has
+    /// none, or one that is no view, as [`Scene::view`] says.
+    pub view: Option<View>,
 }
 
 /// Why a file was not read.
@@ -265,7 +273,7 @@ pub struct Limits {
     pub max_unpacked_bytes: u64,
     /// Placed components, counting each one inside every copy of what holds it.
     pub max_instances: usize,
-    /// Bytes of names over all placed components.
+    /// Bytes of names over all placed components, and those of the scenes and the tags they hide.
     pub max_name_bytes: usize,
     /// Memory for the copies [`Document::with_rigid_placements`] makes of parts at other scales.
     pub max_copied_bytes: usize,
@@ -328,7 +336,7 @@ pub fn read_with(bytes: &[u8], limits: &Limits, options: &Options) -> Result<Doc
     // OpenSKP can read a damaged file as a model with nothing in it, and says nothing that tells
     // it apart from an empty one.
     let empty = document.parts.iter().all(|part| part.bodies.is_empty());
-    if empty && document.left_out == LeftOut::default() {
+    if empty && document.left_out == LeftOut::default() && document.scenes.is_empty() {
         return Err(Error::Empty);
     }
     // OpenSKP drops a record that runs past the one that holds it, with everything after it
@@ -341,7 +349,9 @@ pub fn read_with(bytes: &[u8], limits: &Limits, options: &Options) -> Result<Doc
     document.unread_tag_folders = hidden.unread;
     // After the check above, so that a damaged file is not described by what is left of it.
     if empty {
-        return Err(Error::NoFaces(document.left_out));
+        let mut left_out = document.left_out;
+        left_out.scenes += document.scenes.len();
+        return Err(Error::NoFaces(left_out));
     }
     Ok(document)
 }

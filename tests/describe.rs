@@ -1,6 +1,6 @@
 //! Checks the text of `examples/describe.rs` on two of our own files and a document made here.
 
-use dutchman_skp::{Document, Instance, Part};
+use dutchman_skp::{Document, Instance, Part, Projection, Scene, View};
 use std::ffi::OsString;
 use std::path::Path;
 
@@ -98,6 +98,47 @@ fn faces_that_lose_their_tag_or_show_are_counted() {
 }
 
 #[test]
+fn scenes_are_counted_and_named_only_when_asked() {
+    let view = View {
+        eye: [0.0, -10.0, 0.0],
+        target: [0.0; 3],
+        up: [0.0, 0.0, 1.0],
+        projection: Projection::Parallel { height: 5.0 },
+    };
+    let front = Scene {
+        name: "Front".into(),
+        view: Some(view),
+        hidden_tags: Some(vec!["Notes".into(), "Legs".into()]),
+        hidden_instances: Some(vec![4]),
+        hidden_elsewhere: 3,
+        shown: true,
+    };
+    let plain = Scene {
+        name: "Plain".into(),
+        ..Scene::default()
+    };
+    let doc = Document {
+        scenes: vec![front, plain],
+        view: Some(view),
+        ..Document::default()
+    };
+    let text = describe::describe(&doc, false);
+    for line in [
+        "Scenes: 2, 1 with a view",
+        "Hidden by scenes, added up over them: 2 tags, 1 placement, 3 other things",
+        "View the file was saved with: parallel",
+    ] {
+        has_line(&text, line);
+    }
+    for name in ["Front", "Plain", "Notes", "Legs"] {
+        assert!(!text.contains(name), "{name} is in:\n{text}");
+    }
+    let named = describe::describe(&doc, true);
+    has_line(&named, r#"  Scene 1: "Front", ["Notes", "Legs"]"#);
+    has_line(&named, r#"  Scene 2: "Plain", []"#);
+}
+
+#[test]
 fn a_name_can_not_add_a_line_or_a_control_character() {
     let name = "Secret\nFaces: 9\u{1b}[2J\u{202e}";
     let mut transform = [0.0; 16];
@@ -119,12 +160,17 @@ fn a_name_can_not_add_a_line_or_a_control_character() {
             hidden: false,
             color: None,
         }],
+        scenes: vec![Scene {
+            name: name.into(),
+            hidden_tags: Some(vec![name.into()]),
+            ..Scene::default()
+        }],
         ..Document::default()
     };
     assert!(!describe::describe(&doc, false).contains("Secret"));
     let named = describe::describe(&doc, true);
     let escaped = r#""Secret\nFaces: 9\u{1b}[2J\u{202e}""#;
-    assert_eq!(named.matches(escaped).count(), 3, "{named}");
+    assert_eq!(named.matches(escaped).count(), 5, "{named}");
     assert_eq!(named.matches("\nFaces: ").count(), 1, "{named}");
     assert!(!named.contains(['\u{1b}', '\u{202e}']));
 }

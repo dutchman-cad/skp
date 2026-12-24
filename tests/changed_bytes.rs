@@ -14,8 +14,8 @@
 
 mod common;
 
-use common::{number, pack, record, shape, Entry, Polygon, HEADER};
-use dutchman_skp::{read, Document, Face, Limits, Point};
+use common::{number, pack, record, shape, Entry, Polygon, Saved, HEADER};
+use dutchman_skp::{read, Document, Face, Limits, Point, Projection, View};
 use openskp::zip::ZipArchive;
 use std::collections::HashMap;
 use std::io::Write;
@@ -289,7 +289,8 @@ fn placement(id: u32, definition: u32, stretch: Point, to: Point, scale: f64) ->
 }
 
 /// A box placed as it is, mirrored, stretched, and inside another component at twice the size.
-/// At the model root, a box with a hollow, its top cut into two triangles.
+/// At the model root, a box with a hollow, its top cut into two triangles. Two scenes, and the view
+/// the file was saved with.
 fn model() -> Vec<u8> {
     let faces: Vec<Vec<usize>> = BOX.iter().map(|face| face.to_vec()).collect();
     let mut outside = faces[..5].to_vec();
@@ -315,10 +316,32 @@ fn model() -> Vec<u8> {
         placement(2002, 1000, [2.0, 1.0, 0.5], [20.0, 0.0, 0.0], 1.0),
         placement(2003, 1100, [1.0; 3], [30.0, 0.0, 0.0], 2.0),
     ];
+    let camera = common::camera([0.0, -50.0, 20.0], [0.0; 3], [0.0, 0.0, 1.0], None);
+    let plan = common::camera([0.0, 0.0, 90.0], [0.0; 3], [0.0, 1.0, 0.0], Some(40.0));
+    let saved = [
+        Saved {
+            id: 5000,
+            name: "Front",
+            flags: 0x1ff,
+            camera: camera.clone(),
+            hidden: &[2001, 2100],
+            hidden_tags: &[],
+        },
+        Saved {
+            id: 5001,
+            name: "Plan",
+            flags: 0x001,
+            camera: plan,
+            hidden: &[],
+            hidden_tags: &[],
+        },
+    ];
     let records = [
         record(0x7C15, &block.concat()),
         record(0x7C15, &pair.concat()),
         record(0xF601, &root.concat()),
+        common::scenes(5001, &saved),
+        record(0xFA01, &camera),
     ];
     record(0xF401, &records.concat())
 }
@@ -346,6 +369,25 @@ fn closes(faces: &[Face]) -> bool {
         }
     }
     walked.values().all(|&ways| ways == 0)
+}
+
+fn check_view(view: &View) -> Result<(), String> {
+    let mut numbers = view.eye.iter().chain(&view.target).chain(&view.up);
+    let finite = numbers.all(|value| value.is_finite());
+    ensure(finite, "a view that is not finite")?;
+    let along: Point = std::array::from_fn(|axis| view.target[axis] - view.eye[axis]);
+    let dot = |a: Point, b: Point| -> f64 { a.iter().zip(b).map(|(a, b)| a * b).sum() };
+    // Divided first, as a square can overflow.
+    let far = along.iter().fold(0.0, |far: f64, value| far.max(value.abs()));
+    ensure(far > 0.0, "an eye on its target")?;
+    let along = along.map(|value| value / far);
+    ensure((dot(view.up, view.up) - 1.0).abs() < 1e-9, "up is no unit")?;
+    ensure(dot(view.up, along).abs() < 1e-6, "up is not perpendicular")?;
+    let usable = match view.projection {
+        Projection::Perspective { field_of_view } => field_of_view > 0.0 && field_of_view < 180.0,
+        Projection::Parallel { height } => height > 0.0 && height.is_finite(),
+    };
+    ensure(usable, "a view that shows nothing")
 }
 
 /// What holds for every document, with or without rigid placements.
@@ -382,6 +424,17 @@ fn check(document: &Document, limits: &Limits) -> Result<(), String> {
         )?;
         let last_row = [3, 7, 11, 15].map(|i| transform[i]);
         ensure(last_row == [0.0, 0.0, 0.0, 1.0], "not an affine transform")?;
+    }
+
+    let views = document.scenes.iter().filter_map(|scene| scene.view);
+    for view in views.chain(document.view) {
+        check_view(&view)?;
+    }
+    for hidden in document.scenes.iter().flat_map(|s| &s.hidden_instances) {
+        let rising = hidden.windows(2).all(|pair| pair[0] < pair[1]);
+        ensure(rising, "hidden instances out of order")?;
+        let last = hidden.last().is_none_or(|&last| last < instances.len());
+        ensure(last, "a scene that hides a missing instance")?;
     }
 
     for body in document.parts.iter().flat_map(|part| &part.bodies) {
@@ -433,7 +486,12 @@ fn check_both(document: &Document) -> Result<(), String> {
         let cavities = body.cavities.iter().map(|cavity| &cavity.layer);
         std::iter::once(&body.layer).chain(cavities).flatten()
     });
-    let names: usize = instance_names.chain(body_names).map(String::len).sum();
+    let scene_names = document.scenes.iter().flat_map(|scene| {
+        let tags = scene.hidden_tags.iter().flatten();
+        std::iter::once(&scene.name).chain(tags)
+    });
+    let names = instance_names.chain(body_names).chain(scene_names);
+    let names: usize = names.map(String::len).sum();
     ensure(names <= limits.max_name_bytes, "too many bytes of names")?;
 
     let rigid = catch_unwind(AssertUnwindSafe(|| document.with_rigid_placements(&limits)))
@@ -444,6 +502,10 @@ fn check_both(document: &Document) -> Result<(), String> {
     ensure(
         rigid.instances.len() == document.instances.len(),
         "rigid placements lost an instance",
+    )?;
+    ensure(
+        rigid.scenes == document.scenes && rigid.view == document.view,
+        "rigid placements changed a scene",
     )?;
     check(&rigid, &limits).map_err(|why| format!("with rigid placements, {why}"))
 }
@@ -481,6 +543,9 @@ fn the_files_to_change_read_and_hold_together() {
         check_both(&document).unwrap_or_else(|why| panic!("{}: {why}", target.name));
         if target.name.starts_with("made-packed") {
             assert_eq!(document.instances.len(), 5);
+            assert_eq!(document.scenes.len(), 2);
+            assert!(document.scenes.iter().all(|scene| scene.view.is_some()));
+            assert!(document.view.is_some());
             let bodies = || document.parts.iter().flat_map(|part| &part.bodies);
             assert!(bodies().all(|body| body.closed));
             assert!(bodies().any(|body| body.cavities.len() == 1));

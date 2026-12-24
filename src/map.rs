@@ -388,9 +388,10 @@ impl Bounded {
     }
 
     /// The face with the paint of the side that shows. In a closed body that is its front, which
-    /// looks out by now. Both sides of an open face show, and the front counts first.
-    fn painted(self, closed: bool) -> Face {
-        let back = self.back.filter(|_| !closed);
+    /// looks out by now, and so it is in an open one whose fronts clearly look out. Both sides of
+    /// any other open face show, and the front counts first.
+    fn painted(self, front_only: bool) -> Face {
+        let back = self.back.filter(|_| !front_only);
         Face {
             color: self.front.or(back),
             ..self.face
@@ -701,9 +702,10 @@ fn body(
             .extend(bounded.sound.map(|spent| (budget.made, spent)));
         budget.made += 1;
     }
-    let paint = |faces: Vec<Bounded>, closed| -> Vec<Face> {
+    let front_only = closed || fronts_look_out(&faces);
+    let paint = |faces: Vec<Bounded>, front_only| -> Vec<Face> {
         let faces = faces.into_iter();
-        let mut faces: Vec<Face> = faces.map(|bounded| bounded.painted(closed)).collect();
+        let mut faces: Vec<Face> = faces.map(|bounded| bounded.painted(front_only)).collect();
         // It can still have the room of the larger faces it was made from, joined ones included.
         faces.shrink_to_fit();
         faces
@@ -711,7 +713,7 @@ fn body(
     Ok(Body {
         layer,
         hidden,
-        faces: paint(faces, closed),
+        faces: paint(faces, front_only),
         cavities: hollows
             .into_iter()
             .zip(looks)
@@ -749,6 +751,64 @@ fn middle(faces: &[Bounded], users: &[(usize, bool)], edge: EntityId) -> Point {
 }
 
 /// The first corner of a piece.
+/// Whether the faces of an open body bound a space, but for some gaps, with their fronts looking
+/// out of it. Only asked for faces that need it: those with nothing but their back painted.
+///
+/// Without gaps, the volume the faces bound is the same from every point it is measured from. The
+/// answer is yes when it is above zero from every point of the box around the faces.
+fn fronts_look_out(faces: &[Bounded]) -> bool {
+    let mut needed = faces.iter();
+    if !needed.any(|face| face.front.is_none() && face.back.is_some()) {
+        return false;
+    }
+    let uses = faces.iter().flat_map(|face| &face.edges);
+    let mut walks: HashMap<EntityId, (usize, usize)> = HashMap::new();
+    for side in uses {
+        let (count, forward) = walks.entry(side.edge).or_default();
+        *count += 1;
+        *forward += usize::from(side.forward);
+    }
+    // Neighbors that look to the same side walk their edge in opposite ways.
+    let pairs = walks.values().filter(|(count, _)| *count == 2);
+    let (turned, all) = pairs.fold((0, 0), |(turned, all), &(_, forward)| {
+        (turned + usize::from(forward != 1), all + 1)
+    });
+    if turned * MOST_TURNED > all {
+        return false;
+    }
+    let mut low = [f64::INFINITY; 3];
+    let mut high = [f64::NEG_INFINITY; 3];
+    for point in faces.iter().flat_map(|face| &face.face.outer) {
+        for ((low, high), &value) in low.iter_mut().zip(&mut high).zip(point) {
+            (*low, *high) = (low.min(value), high.max(value));
+        }
+    }
+    let half = minus(high, low).map(|size| size / 2.0);
+    let middle = minus(high, half);
+    // Three times the volume from the middle, and how much of all area is left on one side.
+    let mut volume = 0.0;
+    let mut left = [0.0; 3];
+    for face in faces {
+        let Some(&at) = face.face.outer.first() else {
+            continue;
+        };
+        for area in face.loops().map(|points| area_vector(points)) {
+            volume += dot(minus(at, middle), area);
+            for (left, area) in left.iter_mut().zip(area) {
+                *left += area;
+            }
+        }
+    }
+    volume > CLEARLY * dot(half, left.map(f64::abs))
+}
+
+/// One in so many edges may have neighbors that look to different sides.
+const MOST_TURNED: usize = 100;
+
+/// How many times the bound the volume must be. Three sides of a box that meet in a corner come out
+/// at 1, and have no clear outside.
+const CLEARLY: f64 = 1.1;
+
 fn corner(piece: &[Bounded]) -> Point {
     let first = piece.first().and_then(|bounded| bounded.face.outer.first());
     first.copied().unwrap_or_default()

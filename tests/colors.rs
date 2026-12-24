@@ -86,21 +86,48 @@ fn a_closed_body_shows_the_paint_on_its_outside() {
 
 #[test]
 fn an_open_body_shows_its_front_and_then_its_back() {
+    // One face has no outside. In a box inside out, one looks at the fronts from within, as in a
+    // room.
+    for (faces, inside_out) in [(1, false), (1, true), (3, true), (5, true)] {
+        for (front, back, wanted) in [
+            (true, true, RED),
+            (true, false, RED),
+            (false, true, BLUE),
+            (false, false, None),
+        ] {
+            let doc = read(&Group {
+                faces,
+                inside_out,
+                front,
+                back,
+                whole: false,
+            });
+            assert!(!doc.parts[0].bodies[0].closed);
+            assert_eq!(color(&doc), wanted, "{faces} {inside_out} {front} {back}");
+        }
+    }
+}
+
+#[test]
+fn an_open_body_whose_fronts_look_out_does_not_show_its_backs() {
     for (front, back, wanted) in [
         (true, true, RED),
         (true, false, RED),
-        (false, true, BLUE),
+        (false, true, None),
         (false, false, None),
     ] {
-        let doc = read(&Group {
-            faces: 5,
-            inside_out: false,
-            front,
-            back,
-            whole: false,
-        });
-        assert!(!doc.parts[0].bodies[0].closed);
-        assert_eq!(color(&doc), wanted, "{front} {back}");
+        // Three sides are the bottom, the top, and one between them.
+        for faces in [3, 4, 5] {
+            let doc = read(&Group {
+                faces,
+                inside_out: false,
+                front,
+                back,
+                whole: false,
+            });
+            assert!(!doc.parts[0].bodies[0].closed);
+            assert_eq!(color(&doc), wanted, "{faces} {front} {back}");
+        }
     }
 }
 

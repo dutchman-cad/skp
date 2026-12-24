@@ -56,8 +56,9 @@ pub struct Face {
     pub holes: Vec<Vec<Point>>,
     /// Base color as RGBA, if the face itself is painted on the side that shows: the outside of a
     /// closed body, or the front of an open one. An open face painted only on its back has that
-    /// color, as faces are often drawn the wrong way around. An unpainted face takes the
-    /// [`Instance::color`] it is placed with.
+    /// color, as faces are often drawn the wrong way around, unless the fronts of its body clearly
+    /// look out, as in a box without its lid. An unpainted face takes the [`Instance::color`] it is
+    /// placed with.
     pub color: Option<[u8; 4]>,
 }
 

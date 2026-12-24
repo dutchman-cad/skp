@@ -32,7 +32,8 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
@@ -438,6 +439,24 @@ struct Answer {
     memory: usize,
 }
 
+/// Set by a panic in our own code, even when reading turns it into an error. OpenSKP is known to
+/// panic on some damaged files, and those are only listed.
+static OURS_PANICKED: AtomicBool = AtomicBool::new(false);
+
+/// Panics name their source file, and only those of this crate begin with `src`.
+fn watch_panics() {
+    let before = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |panic| {
+        if panic
+            .location()
+            .is_some_and(|at| Path::new(at.file()).starts_with("src"))
+        {
+            OURS_PANICKED.store(true, Ordering::Relaxed);
+        }
+        before(panic);
+    }));
+}
+
 /// Reads on another thread, so that a file that hangs fails here instead.
 struct Reader {
     files: Sender<Vec<u8>>,
@@ -476,6 +495,8 @@ impl Reader {
         let answer = answer.unwrap_or_else(|why| panic!("{name}: no answer ({why})"));
         let memory = answer.memory;
         assert!(memory < MOST_MEMORY, "{name}: {memory} bytes in use");
+        let ours = OURS_PANICKED.swap(false, Ordering::Relaxed);
+        assert!(!ours, "{name}: a panic in the reader's own code");
         let result = answer.result;
         result.unwrap_or_else(|| panic!("{name}: a panic got out"))
     }
@@ -491,6 +512,7 @@ fn sweep(seeds: impl IntoIterator<Item = u64>) {
         // Each face stays as it is, so that every lost one shows in the count.
         cuts: false,
     };
+    watch_panics();
     let reader = Reader::new();
     let (mut models, mut refused, mut stopped) = (0, 0, Vec::new());
     let mut losses: BTreeMap<(&str, Damage), Vec<String>> = BTreeMap::new();

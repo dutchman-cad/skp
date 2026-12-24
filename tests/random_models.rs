@@ -165,6 +165,16 @@ fn check_bodies(
 fn check_nothing_wrong(document: &Document) -> Result<(), String> {
     let faults = [
         ("faces with an unnamed tag", document.unnamed_tags),
+        (
+            "placements with an unnamed tag",
+            document.unnamed_placement_tags,
+        ),
+        (
+            "faces not read",
+            document
+                .older_faces
+                .map_or(0, |faces| faces.in_file.abs_diff(faces.read)),
+        ),
         ("thin faces", document.thin_faces),
         ("bent faces", document.bent_faces),
         ("invalid faces", document.invalid_faces),
@@ -518,6 +528,8 @@ fn plain(format: &str, bytes: &[u8]) -> Result<Document, String> {
     let read = read(bytes, &Limits::default());
     let mut document = read.map_err(|why| format!("{format} file: {why}"))?;
     (document.unit, document.version) = (None, None);
+    // Only older files state how many faces they have.
+    document.older_faces = None;
     for part in &mut document.parts {
         part.guid = None;
     }

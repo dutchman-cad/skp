@@ -257,7 +257,7 @@ fn crosses(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2]) -> bool {
 /// only a rotation, which may be mirrored, and a move.
 fn print_solids(doc: &Document, limits: &Limits) -> Result<(), Error> {
     let rigid = doc.with_rigid_placements(limits)?;
-    let (mut solids, mut open, mut volume) = (0, 0, 0.0);
+    let (mut solids, mut open, mut volume) = (0, 0, 0.0_f64);
     let placed = rigid.instances.iter().map(|instance| instance.part);
     for part in rigid.root.into_iter().chain(placed) {
         for body in &rigid.parts[part].bodies {

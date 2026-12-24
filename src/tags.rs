@@ -1,7 +1,7 @@
 //! SketchUp's tags, called layers before 2020: their names, and which are switched off.
 
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use openskp::{EntityId, SkpModel};
 
@@ -10,6 +10,10 @@ use crate::{Error, Limits};
 
 /// What SketchUp calls the tag of everything that has none.
 const UNTAGGED: [&str; 2] = ["Layer0", "Untagged"];
+
+/// The most further numbers of tags to look up. Faces with any other count as
+/// [`Budget::unnamed_tags`].
+const MOST_OTHER_NUMBERS: usize = 1000;
 
 struct Tag {
     name: String,
@@ -34,13 +38,32 @@ impl Tags {
         for (index, tag) in tags.iter().enumerate() {
             by_name.entry(tag.name.clone()).or_insert(index);
         }
-        // Faces in files from before SketchUp 2021 give only the number of their tag. This is
-        // asked once, because OpenSKP searches its list of tags for every number.
-        let by_id = model
-            .layers_by_id()
-            .into_iter()
-            .filter_map(|(id, layer)| Some((id, *by_name.get(&layer.name)?)))
+        // Faces in files from before SketchUp 2021 give only the number of their tag. A tag comes
+        // with one number, and can have more.
+        let mut by_id: HashMap<_, _> = model
+            .layers
+            .iter()
+            .enumerate()
+            .filter_map(|(index, layer)| Some((layer.id?, index)))
             .collect();
+        let definitions = std::iter::once(model.root()).chain(model.definitions.values());
+        let numbers = definitions
+            .flat_map(|definition| definition.faces.values())
+            .filter(|face| face.layer.is_empty())
+            .filter_map(|face| face.layer_id);
+        let mut others = HashSet::new();
+        for id in numbers {
+            if others.len() == MOST_OTHER_NUMBERS {
+                break;
+            }
+            if by_id.contains_key(&id) || !others.insert(id) {
+                continue;
+            }
+            let named = model.layer_by_id(id);
+            if let Some(&index) = named.and_then(|layer| by_name.get(&layer.name)) {
+                by_id.insert(id, index);
+            }
+        }
         let untagged = UNTAGGED.iter().find_map(|name| by_name.get(*name).copied());
         Self {
             tags,
@@ -143,5 +166,47 @@ impl Budget {
             });
         }
         Ok(Some(name.to_owned()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use openskp::{Face, Layer};
+
+    /// A model with a tag of the number 7, and faces with only these numbers.
+    fn numbered(numbers: impl Iterator<Item = EntityId>) -> SkpModel {
+        let mut model = SkpModel::default();
+        let mut tag = Layer::default();
+        tag.name = "Roof".into();
+        tag.id = Some(7);
+        model.layers.push(tag);
+        let mut definition = openskp::Definition::default();
+        for (at, number) in numbers.enumerate() {
+            let mut face = Face::default();
+            face.layer_id = Some(number);
+            definition.faces.insert(at as EntityId, face);
+        }
+        model.definitions.insert(1, definition);
+        model
+    }
+
+    #[test]
+    fn a_face_with_only_a_number_has_the_tag_of_that_number() {
+        let model = numbered([7, 8].into_iter());
+        let tags = Tags::new(&model);
+        let mut names = model.definitions[&1].faces.values();
+        assert_eq!(tags.name(tags.of_face(names.next().unwrap())), Some("Roof"));
+        let other = names.next().unwrap();
+        assert_eq!(tags.of_face(other), None);
+        assert!(tags.unnamed(other));
+    }
+
+    #[test]
+    fn many_unknown_numbers_leave_the_known_one() {
+        let model = numbered((100..5000).chain([7]));
+        let tags = Tags::new(&model);
+        let last = model.definitions[&1].faces.values().last().unwrap();
+        assert_eq!(tags.name(tags.of_face(last)), Some("Roof"));
     }
 }

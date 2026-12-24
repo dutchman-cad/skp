@@ -14,7 +14,9 @@ Early. `dutchman_skp::read` returns planar faces with their holes, bodies marked
 each component once, and every placement with its transform, in millimeters. An open body says why:
 how many edges have one face or three or more, or that it is one-sided or flat, or has a face
 without a plane, and one place to look. A file that is seen to be damaged, or could only be read in part, is refused with a clear
-error. So is a file without any faces, and one that is too large, packed or unpacked. Not all damage
+error. So is a file without any faces, one that is too large, packed or unpacked, and one since
+SketchUp 2021 with more than 20,000 tags or 4 MB of
+their names. Not all damage
 can be seen: some leaves a file that reads as complete with less in it. `tests/damaged.rs` lists the
 known cases.
 

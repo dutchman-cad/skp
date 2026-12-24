@@ -17,8 +17,8 @@ const TAG_MANAGER: [u16; 3] = [0xF401, 0xF801, 0x983A];
 const TAG_LIST: u16 = 0x993A;
 const FOLDER_TREE: u16 = 0x9B3A;
 
-const TAG: u16 = 0x8C3C;
-const TAG_NAME: u16 = 0x8D3C;
+pub(crate) const TAG: u16 = 0x8C3C;
+pub(crate) const TAG_NAME: u16 = 0x8D3C;
 const IDS: u16 = 0xDC05;
 const ID: u16 = 0xDE05;
 

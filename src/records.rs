@@ -21,19 +21,26 @@ pub(crate) fn split(records: &[u8]) -> Option<(u16, &[u8], &[u8])> {
     Some((u16::from_be_bytes([a, b]), inside, next))
 }
 
-/// Whether every record ends where the next one starts, or where the one holding it ends.
-pub(crate) fn fit(model: &[u8]) -> bool {
-    let mut open = vec![model];
-    while let Some(mut rest) = open.pop() {
+/// The record that holds a name. OpenSKP also looks for records in it.
+const NAME: u16 = 0x8D3C;
+
+/// Shows every record's tag and what it holds. Returns whether each ends where the next one starts,
+/// or where the one holding it ends. Of records that hold one that doesn't, those before it are
+/// shown. What looks like records in a name is shown too, and never counts as damage.
+pub(crate) fn walk(model: &[u8], mut show: impl FnMut(u16, &[u8])) -> bool {
+    let (mut open, mut fit) = (vec![(model, false)], true);
+    while let Some((mut rest, in_name)) = open.pop() {
         while !rest.is_empty() {
             let Some((tag, inside, next)) = split(rest) else {
-                return false;
+                fit &= in_name;
+                break;
             };
-            if HOLDERS.contains(&tag) {
-                open.push(inside);
+            show(tag, inside);
+            if tag == NAME || HOLDERS.contains(&tag) {
+                open.push((inside, in_name || tag == NAME));
             }
             rest = next;
         }
     }
-    true
+    fit
 }

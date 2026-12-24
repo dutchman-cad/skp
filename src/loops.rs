@@ -1602,6 +1602,7 @@ mod tests {
             outer: flat(&[[0.0, 0.0], [far, 0.0], [far, far], [0.0, far]]),
             holes: (0..across * across).map(hole).collect(),
             color: None,
+            material: None,
         }
     }
 

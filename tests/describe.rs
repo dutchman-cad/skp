@@ -145,6 +145,7 @@ fn wires_are_counted_and_sized() {
             guid: None,
             bodies: Vec::new(),
             wires: vec![round, tagged],
+            ..Part::default()
         }],
         root: Some(0),
         unnamed_wires: 1,
@@ -192,7 +193,7 @@ fn cones_are_counted() {
                 cones: vec![cone],
                 ..Body::default()
             }],
-            wires: Vec::new(),
+            ..Part::default()
         }],
         ..Document::default()
     };

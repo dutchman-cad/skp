@@ -12,11 +12,13 @@
 //! - `CHANGED_BYTES_ONLY=name:step` runs one case, with the seed that failed.
 //! - `CHANGED_BYTES_TRACE=1` names each case before it runs, for a crash that ends the process.
 
+#[path = "common/bar.rs"]
+mod bar;
 mod common;
 
 use common::{number, pack, record, shape, Entry, Polygon, Saved, HEADER};
 use dutchman_skp::{
-    read, read_with, AttributeSet, DimensionText, Document, Face, GuideShape, Label, Limits,
+    read_with, AttributeSet, Body, DimensionText, Document, Error, Face, GuideShape, Label, Limits,
     Offset, Options, Point, Projection, Value, View, Wire,
 };
 use openskp::zip::ZipArchive;
@@ -44,6 +46,15 @@ fn limits() -> Limits {
         max_copied_bytes: 1 << 20,
         max_depth: 8,
     }
+}
+
+/// Reads with the round surfaces.
+fn read(bytes: &[u8], limits: &Limits) -> Result<Document, Error> {
+    let options = Options {
+        cylinders: true,
+        ..Options::default()
+    };
+    read_with(bytes, limits, &options)
 }
 
 // ── changes ─────────────────────────────────────────────────────────────
@@ -236,7 +247,8 @@ fn targets_of(name: &str, file: Vec<u8>, out: &mut Vec<Target>) {
     });
 }
 
-/// Every fixture, and a packed file made here with more kinds of placement than they have.
+/// Every fixture, a packed file made here with more kinds of placement than they have, and a bar
+/// with round sides.
 fn targets() -> Vec<Target> {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
     let mut paths: Vec<_> = std::fs::read_dir(folder)
@@ -254,6 +266,7 @@ fn targets() -> Vec<Target> {
     let entries = [(b"model.dat".to_vec(), model())];
     let made = pack(&HEADER, &entries);
     targets_of("made-packed", made, &mut out);
+    targets_of("made-bent-bar", bar::bent_bar(), &mut out);
     out
 }
 
@@ -404,6 +417,40 @@ fn check_wire(wire: &Wire) -> Result<(), String> {
             arc.sweep > 0.0 && arc.sweep <= std::f64::consts::TAU,
             "an arc with an impossible sweep",
         )?;
+    }
+    Ok(())
+}
+
+/// What holds for the round surfaces of a body.
+fn check_round(body: &Body) -> Result<(), String> {
+    let count = body.all_faces().count();
+    let mut standing = vec![false; count];
+    let beside = body.turned.iter().flat_map(|turned| &turned.beside);
+    let cylinders = body.cylinders.iter().chain(beside);
+    let faces = cylinders.clone().map(|cylinder| &cylinder.faces);
+    let faces = faces.chain(body.turned.iter().map(|turned| &turned.faces));
+    for &face in faces.flatten() {
+        ensure(face < count, "a round surface of a missing face")?;
+        ensure(!standing[face], "a face on two round surfaces")?;
+        standing[face] = true;
+    }
+    let round = |radius: f64| radius.is_finite() && radius > 0.0;
+    for cylinder in cylinders {
+        ensure(round(cylinder.radius), "a cylinder without a radius")?;
+    }
+    for turned in &body.turned {
+        ensure(round(turned.profile_radius), "a profile without a radius")?;
+        let ring = turned.ring_radius;
+        ensure(ring == 0.0 || round(ring), "a ring without a radius")?;
+        let vectors = [turned.center, turned.axis, turned.start];
+        let numbers = vectors.iter().flatten();
+        ensure(
+            numbers
+                .chain([&turned.sweep])
+                .all(|value| value.is_finite()),
+            "a surface that is not finite",
+        )?;
+        ensure(turned.rims.len() >= 3, "a surface with too few rims")?;
     }
     Ok(())
 }
@@ -583,6 +630,7 @@ fn check(document: &Document, limits: &Limits) -> Result<(), String> {
     )?;
 
     for body in document.parts.iter().flat_map(|part| &part.bodies) {
+        check_round(body)?;
         ensure(!body.faces.is_empty(), "a body without faces")?;
         ensure(
             body.closed == body.open.is_none(),
@@ -676,6 +724,7 @@ fn check_both(document: &Document) -> Result<(), String> {
 fn check_sewn(bytes: &[u8], plain: &Document) -> Result<(), String> {
     let options = Options {
         sew: true,
+        cylinders: true,
         ..Options::default()
     };
     let sewn = catch_unwind(|| read_with(bytes, &limits(), &options))

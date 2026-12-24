@@ -1,8 +1,9 @@
 //! Checks the text of `examples/describe.rs` on two of our own files and a document made here.
 
 use dutchman_skp::{
-    AttributeSet, Body, Cells, Cone, Dimension, DimensionText, Document, Instance, Material, Note,
-    OlderFaces, Part, Projection, Scene, SectionPlane, Sewn, Value, View, Wire, WireArc,
+    AttributeSet, Body, Cells, Cone, Cylinder, Dimension, DimensionText, Document, Instance,
+    Material, Note, OlderFaces, Part, Projection, Scene, SectionPlane, Sewn, Turned, Value, View,
+    Wire, WireArc,
 };
 use std::ffi::OsString;
 use std::path::Path;
@@ -44,7 +45,7 @@ fn hidden_and_tagged_boxes_are_counted_and_not_named() {
         "Faces: 24",
         "Holes in faces: 0",
         "Cavities: 0",
-        "Round surfaces among the faces: 0 cylinders, 0 cones",
+        "Round surfaces among the faces: 0 cylinders, 0 cones, 0 parts of balls, 0 parts of rings",
         "Faces with a fault in the file: 0 too thin, 0 bent, 0 with invalid loops, 0 not checked",
         "Colors: 0 (on 0 faces and 0 placements)",
         "Materials: 0, 0 of them with a picture",
@@ -198,7 +199,10 @@ fn cones_are_counted() {
         ..Document::default()
     };
     let text = describe::describe(&doc, false);
-    has_line(&text, "Round surfaces among the faces: 0 cylinders, 1 cone");
+    has_line(
+        &text,
+        "Round surfaces among the faces: 0 cylinders, 1 cone, 0 parts of balls, 0 parts of rings",
+    );
 }
 
 #[test]
@@ -282,6 +286,60 @@ fn what_was_done_to_bodies_with_walls_inside_is_counted() {
     }
     let file = fixture("open-box.skp");
     assert_eq!(run(&["--cells", &file]), run(&[&file]));
+}
+
+#[test]
+fn round_surfaces_are_counted() {
+    let cylinder = Cylinder {
+        radius: 1.0,
+        axis: [0.0, 0.0, 1.0],
+        centers: [[0.0; 3], [0.0, 0.0, 1.0]],
+        start: [1.0, 0.0, 0.0],
+        sweep: 1.0,
+        outward: true,
+        faces: Vec::new(),
+        rims: [Vec::new(), Vec::new()],
+        shared: [false; 2],
+    };
+    let turned = |ring_radius, profile_from_file, beside| Turned {
+        center: [0.0; 3],
+        axis: [0.0, 0.0, 1.0],
+        ring_radius,
+        profile_radius: 1.0,
+        start: [1.0, 0.0, 0.0],
+        sweep: 1.0,
+        profile_start: 0.0,
+        profile_sweep: 1.0,
+        outward: true,
+        profile_from_file,
+        faces: Vec::new(),
+        rims: Vec::new(),
+        set: 0,
+        beside,
+    };
+    let body = Body {
+        cylinders: vec![cylinder.clone()],
+        turned: vec![
+            turned(0.0, true, Vec::new()),
+            turned(5.0, true, vec![cylinder]),
+            turned(6.0, false, Vec::new()),
+        ],
+        ..Body::default()
+    };
+    let doc = Document {
+        parts: vec![Part {
+            bodies: vec![body],
+            ..Part::default()
+        }],
+        ..Document::default()
+    };
+    let text = describe::describe(&doc, false);
+    for line in [
+        "Round surfaces among the faces: 2 cylinders, 0 cones, 1 part of a ball, 2 parts of rings",
+        "  Parts of balls and rings whose profile is worked out from corners: 1",
+    ] {
+        has_line(&text, line);
+    }
 }
 
 #[test]

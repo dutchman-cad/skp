@@ -137,6 +137,9 @@ pub(crate) struct Budget {
     pub(crate) cavity_work: usize,
     /// Steps spent to check cylinders and cones, when they are asked for.
     pub(crate) cylinder_work: Option<usize>,
+    /// Steps spent to check parts of balls and rings. Counted apart, so that they never keep a
+    /// cylinder from being found.
+    pub(crate) turned_work: Option<usize>,
     /// Whether wires are asked for.
     pub(crate) wires: bool,
     /// Edges that are in a wire, and wires with a tag that the model doesn't have. Counted, not
@@ -188,6 +191,7 @@ impl Budget {
             slab_work: None,
             cell_work: None,
             cells: Cells::default(),
+            turned_work: None,
             unnamed_tags: 0,
             unnamed_drawn_tags: 0,
             unnamed_placement_tags: 0,

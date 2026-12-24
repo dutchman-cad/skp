@@ -10,22 +10,22 @@ use crate::map::{area_vector, cross, dot, length, minus, Bounded, Side, MM_PER_I
 use crate::Point;
 
 /// How far a corner may be from its arc, beside the radius.
-const NEAR: f64 = 1e-6;
+pub(crate) const NEAR: f64 = 1e-6;
 
 /// How far angles may be off, in radians.
-const ANGLE: f64 = 1e-6;
+pub(crate) const ANGLE: f64 = 1e-6;
 
 /// How near the end of a sweep a crossing counts as at the end, in radians.
-const AT_END: f64 = 1e-5;
+pub(crate) const AT_END: f64 = 1e-5;
 
 /// The most one facet may turn, so that a hexagon stays a hexagon: 12 sides to a full turn.
-const MOST_TURN: f64 = PI / 6.0;
+pub(crate) const MOST_TURN: f64 = PI / 6.0;
 
 /// The least one facet may turn. Flatter ones are joined into one face elsewhere.
-const LEAST_TURN: f64 = 1e-3;
+pub(crate) const LEAST_TURN: f64 = 1e-3;
 
 /// How far a face at the end of a cylinder may be from the plane of its arc, in millimeters.
-const OFF_END: f64 = 1e-4;
+pub(crate) const OFF_END: f64 = 1e-4;
 
 /// Bounds the checks around the cylinders of a whole file. Past it, the rest stay faceted.
 const MOST_WORK: usize = 200_000_000;
@@ -38,7 +38,9 @@ const MOST_WORK: usize = 200_000_000;
 /// of a rim then follow the same curve, and a closed body stays watertight. The straight lines at
 /// the two ends of a partial cylinder do not change. Each cylinder can be used or left on its own.
 /// That is why a tube with a wall thinner than the gap between its outer facets and the true surface
-/// has none: its true inner surface would cut through the outer facets if it were used alone.
+/// has none: its true inner surface would cut through the outer facets if it were used alone. It is
+/// also why a cylinder that shares a rim with part of a ball or a ring is not in
+/// [`Body::cylinders`](crate::Body::cylinders), but in [`Turned::beside`](crate::Turned::beside).
 ///
 /// The corners lie on the circle, so the facets lie inside it: by at most 3.4% of the radius
 /// between two corners, and 0.86% at SketchUp's usual 24 sides to a circle. See
@@ -101,6 +103,13 @@ impl Cylinder {
             .take(self.faces.len())
     }
 
+    /// How far a facet is from the true surface at most.
+    pub(crate) fn gap(&self) -> f64 {
+        let turns = self.chords();
+        let turns = turns.map(|(a, b)| turn(self.radial(a), self.radial(b), self.axis).abs());
+        self.radius * (1.0 - (turns.fold(0.0, f64::max) / 2.0).cos())
+    }
+
     /// Where a point on the first rim is from the axis.
     fn radial(&self, point: Point) -> Point {
         let [center, _] = self.centers;
@@ -108,7 +117,7 @@ impl Cylinder {
     }
 
     /// Whether no edge comes between the facets and the true surface, where it would cross it.
-    fn clear_of(&self, segments: &[(Point, Point)], work: &mut usize) -> bool {
+    pub(crate) fn clear_of(&self, segments: &[(Point, Point)], work: &mut usize) -> bool {
         if !spend(work, self.faces.len().saturating_mul(segments.len())) {
             return false;
         }
@@ -162,7 +171,7 @@ impl Cylinder {
 
     /// Whether the two surfaces may cross, or one may cross the other's facets. Exact for parallel
     /// axes. Any others must be surely apart or nested.
-    fn clashes(&self, other: &Cylinder) -> bool {
+    pub(crate) fn clashes(&self, other: &Cylinder) -> bool {
         if length(cross(self.axis, other.axis)) > ANGLE {
             return !(self.apart(other) || self.holds(other) || other.holds(self));
         }
@@ -286,7 +295,7 @@ impl Cylinder {
     }
 
     /// The low and high corners of a box around the whole circles of both ends.
-    fn bounds(&self) -> (Point, Point) {
+    pub(crate) fn bounds(&self) -> (Point, Point) {
         let [one, two] = self.centers;
         let reach = self
             .axis
@@ -334,11 +343,11 @@ impl Cylinder {
 }
 
 /// A flat face that may be a side of a cylinder.
-struct Facet {
-    face: usize,
+pub(crate) struct Facet {
+    pub(crate) face: usize,
     /// Its sides along the two arcs, in the order of the arcs' numbers.
-    chords: [Side; 2],
-    generators: [EntityId; 2],
+    pub(crate) chords: [Side; 2],
+    pub(crate) generators: [EntityId; 2],
 }
 
 /// The cylinders among the faces of one body. `work` counts over the whole file.
@@ -372,7 +381,10 @@ pub(crate) fn find(
     }
     let found: Vec<Cylinder> = groups
         .iter()
-        .filter_map(|(&arcs, facets)| cylinder(definition, arcs, facets, &all, &uses, closed, work))
+        .filter_map(|(&arcs, facets)| {
+            let alone = (closed, [false; 2]);
+            cylinder(definition, arcs, facets, &all, &uses, alone, work)
+        })
         .collect();
     let near: Vec<(Point, Point)> = edges.into_values().collect();
     let Some(clashing) = clashing(&found, work) else {
@@ -496,14 +508,15 @@ fn facet(
 }
 
 /// What an arc states, in millimeters.
-struct Circle {
-    center: Point,
-    normal: Point,
-    radius: f64,
+#[derive(Clone, Copy)]
+pub(crate) struct Circle {
+    pub(crate) center: Point,
+    pub(crate) normal: Point,
+    pub(crate) radius: f64,
 }
 
 /// Nothing when the arc is not part of a circle, as after an uneven scale.
-fn circle(arc: &ArcCurve) -> Option<Circle> {
+pub(crate) fn circle(arc: &ArcCurve) -> Option<Circle> {
     let mm = |v: Point| v.map(|value| value * MM_PER_INCH);
     let (center, x, y, normal) = (mm(arc.center), mm(arc.x_axis), mm(arc.y_axis), arc.normal);
     let radius = length(x);
@@ -527,7 +540,7 @@ fn circle(arc: &ArcCurve) -> Option<Circle> {
 /// end angle, either way around: which way the surface goes is up to the corners. A full circle has
 /// the two equal in older files, and a turn apart in newer ones. Anything else is taken to say
 /// nothing.
-fn covers(arc: &ArcCurve, angle: f64, full: bool) -> bool {
+pub(crate) fn covers(arc: &ArcCurve, angle: f64, full: bool) -> bool {
     let stated = (arc.end_angle - arc.start_angle).abs();
     if full {
         return stated <= ANGLE || (stated - TAU).abs() <= ANGLE;
@@ -535,16 +548,19 @@ fn covers(arc: &ArcCurve, angle: f64, full: bool) -> bool {
     angle > ANGLE && (stated - angle).abs() <= ANGLE
 }
 
-/// One facet along a cylinder: its position in the group, and the generators it is entered and
+/// One facet along a strip: its position in the group, and the generators it is entered and
 /// left through.
-type Step = (usize, EntityId, EntityId);
+pub(crate) type Step = (usize, EntityId, EntityId);
 
-/// The facets in order, and whether they go all the way around. Nothing when they are not one
-/// strip.
-fn walk(facets: &[Facet], uses: &HashMap<EntityId, Vec<usize>>) -> Option<(Vec<Step>, bool)> {
+/// The facets, each given by its generators, in order, and whether they go all the way around.
+/// Nothing when they are not one strip.
+pub(crate) fn walk(
+    facets: &[[EntityId; 2]],
+    uses: &HashMap<EntityId, Vec<usize>>,
+) -> Option<(Vec<Step>, bool)> {
     let mut on: HashMap<EntityId, Vec<usize>> = HashMap::new();
-    for (index, facet) in facets.iter().enumerate() {
-        for generator in facet.generators {
+    for (index, generators) in facets.iter().enumerate() {
+        for &generator in generators {
             // A third face on this line, such as a wall inside.
             if uses.get(&generator)?.len() > 2 {
                 return None;
@@ -552,17 +568,17 @@ fn walk(facets: &[Facet], uses: &HashMap<EntityId, Vec<usize>>) -> Option<(Vec<S
             on.entry(generator).or_default().push(index);
         }
     }
-    let end = facets.iter().enumerate().find_map(|(index, facet)| {
-        let mut ends = facet.generators.into_iter();
+    let end = facets.iter().enumerate().find_map(|(index, generators)| {
+        let mut ends = generators.iter().copied();
         let end = ends.find(|g| on.get(g).is_some_and(|facets| facets.len() == 1));
         end.map(|end| (index, end))
     });
-    let [any, _] = facets.first()?.generators;
+    let &[any, _] = facets.first()?;
     let (mut at, mut entry) = end.unwrap_or((0, any));
     let start = at;
     let mut order = Vec::with_capacity(facets.len());
     while order.len() < facets.len() {
-        let [g, h] = facets.get(at)?.generators;
+        let &[g, h] = facets.get(at)?;
         let exit = if g == entry { h } else { g };
         order.push((at, entry, exit));
         match on.get(&exit)?.iter().find(|&&next| next != at) {
@@ -573,14 +589,40 @@ fn walk(facets: &[Facet], uses: &HashMap<EntityId, Vec<usize>>) -> Option<(Vec<S
     (order.len() == facets.len()).then_some((order, end.is_none()))
 }
 
-/// The cylinder these facets make, when every one of them and every face at its ends agree.
-fn cylinder(
+/// Whether the side `edge` of the faces `own` has one other face at most, or exactly one in a closed
+/// body, and no corner of that one is `off`. `checked` has the faces that were looked at.
+pub(crate) fn fits_beside(
+    (all, uses): (&[&Bounded], &HashMap<EntityId, Vec<usize>>),
+    (own, edge): ([usize; 2], EntityId),
+    closed: bool,
+    off: impl Fn(Point) -> bool,
+    checked: &mut HashSet<usize>,
+    work: &mut usize,
+) -> bool {
+    let Some(users) = uses.get(&edge) else {
+        return false;
+    };
+    if users.len() > 2 || (closed && users.len() != 2) {
+        return false;
+    }
+    let mut others = users.iter().filter(|user| !own.contains(user));
+    others.all(|&other| {
+        !checked.insert(other)
+            || all.get(other).is_some_and(|face| {
+                spend(work, face.edges.len()) && !face.loops().flatten().any(|&point| off(point))
+            })
+    })
+}
+
+/// The cylinder these facets make, when every one of them and every face at its ends agree. An end
+/// that is `joined` to another round surface may have any faces.
+pub(crate) fn cylinder(
     definition: &Definition,
     (first, second): (EntityId, EntityId),
     facets: &[Facet],
     all: &[&Bounded],
     uses: &HashMap<EntityId, Vec<usize>>,
-    closed: bool,
+    (closed, joined): (bool, [bool; 2]),
     work: &mut usize,
 ) -> Option<Cylinder> {
     let arcs = [definition.arcs.get(&first)?, definition.arcs.get(&second)?];
@@ -601,7 +643,8 @@ fn cylinder(
         return None;
     }
 
-    let (order, full) = walk(facets, uses)?;
+    let generators: Vec<_> = facets.iter().map(|facet| facet.generators).collect();
+    let (order, full) = walk(&generators, uses)?;
     let corner = |side: Side, generator: EntityId| -> Option<Point> {
         let edge = definition.edges.get(&generator)?;
         let mut ends = [side.from, side.to].into_iter();
@@ -669,26 +712,15 @@ fn cylinder(
     }
 
     // Whatever else is on a straight side of a rim must be flat in the plane of that end.
-    let mut checked = HashSet::new();
+    let mut checked = [HashSet::new(), HashSet::new()];
     for &(at, ..) in &order {
         let facet = facets.get(at)?;
-        for ((end, chord), center) in facet.chords.iter().enumerate().zip(centers) {
-            let users = uses.get(&chord.edge)?;
-            if users.len() > 2 || (closed && users.len() != 2) {
+        let ends = facet.chords.iter().zip(centers).zip(joined);
+        for (((chord, center), joined), checked) in ends.zip(&mut checked) {
+            let off = |point| !joined && dot(minus(point, center), axis).abs() > OFF_END;
+            let side = ([facet.face; 2], chord.edge);
+            if !fits_beside((all, uses), side, closed, off, checked, work) {
                 return None;
-            }
-            for &other in users.iter().filter(|&&user| user != facet.face) {
-                if !checked.insert((other, end)) {
-                    continue;
-                }
-                let face = all.get(other)?;
-                if !spend(work, face.edges.len()) {
-                    return None;
-                }
-                let off = |&point: &Point| dot(minus(point, center), axis).abs() > OFF_END;
-                if face.loops().flatten().any(off) {
-                    return None;
-                }
             }
         }
     }
@@ -717,38 +749,38 @@ fn cylinder(
     })
 }
 
-fn spend(work: &mut usize, steps: usize) -> bool {
+pub(crate) fn spend(work: &mut usize, steps: usize) -> bool {
     *work = work.saturating_add(steps);
     *work <= MOST_WORK
 }
 
 /// The angle from `u` to `v`, counterclockwise about `axis`.
-fn turn(u: Point, v: Point, axis: Point) -> f64 {
+pub(crate) fn turn(u: Point, v: Point, axis: Point) -> f64 {
     dot(cross(u, v), axis).atan2(dot(u, v))
 }
 
 /// The part of `v` across the unit vector `axis`.
-fn flat(v: Point, axis: Point) -> Point {
+pub(crate) fn flat(v: Point, axis: Point) -> Point {
     let along = dot(v, axis);
     minus(v, axis.map(|value| value * along))
 }
 
-fn pick(point: Point, axis: usize) -> f64 {
+pub(crate) fn pick(point: Point, axis: usize) -> f64 {
     point.get(axis).copied().unwrap_or_default()
 }
 
-fn plus([a, b, c]: Point, [x, y, z]: Point) -> Point {
+pub(crate) fn plus([a, b, c]: Point, [x, y, z]: Point) -> Point {
     [a + x, b + y, c + z]
 }
 
-fn unit(v: Point) -> Point {
+pub(crate) fn unit(v: Point) -> Point {
     let size = length(v);
     v.map(|value| value / size)
 }
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
-mod tests {
+pub(crate) mod tests {
     use openskp::{CoEdge, SkpModel};
 
     use super::*;
@@ -757,14 +789,14 @@ mod tests {
     /// A definition built corner by corner, in millimeters. Edges between the same two corners
     /// are shared, as in a SketchUp file.
     #[derive(Default)]
-    struct Shape {
-        definition: Definition,
+    pub(crate) struct Shape {
+        pub(crate) definition: Definition,
         edges: HashMap<(usize, usize), EntityId>,
         corners: usize,
     }
 
     impl Shape {
-        fn corner(&mut self, point: Point) -> usize {
+        pub(crate) fn corner(&mut self, point: Point) -> usize {
             let id = self.corners as EntityId + 1;
             let [x, y, z] = point.map(|value| value / MM_PER_INCH);
             let vertex = openskp::Vertex { id, x, y, z };
@@ -773,7 +805,7 @@ mod tests {
             self.corners - 1
         }
 
-        fn edge(&mut self, a: usize, b: usize) -> &mut openskp::Edge {
+        pub(crate) fn edge(&mut self, a: usize, b: usize) -> &mut openskp::Edge {
             let next = self.edges.len() as EntityId + 1;
             let id = *self.edges.entry((a.min(b), a.max(b))).or_insert(next);
             let edge = openskp::Edge {
@@ -785,7 +817,7 @@ mod tests {
             self.definition.edges.entry(id).or_insert(edge)
         }
 
-        fn face(&mut self, loops: &[Vec<usize>]) {
+        pub(crate) fn face(&mut self, loops: &[Vec<usize>]) {
             let mut face = openskp::Face::default();
             for around in loops {
                 let mut walked = Vec::new();
@@ -817,7 +849,14 @@ mod tests {
         }
 
         /// Makes the edges along `path` an arc about `center`, from `from` radians.
-        fn arc(&mut self, path: &[usize], center: Point, radius: f64, from: f64, sweep: f64) {
+        pub(crate) fn arc(
+            &mut self,
+            path: &[usize],
+            center: Point,
+            radius: f64,
+            from: f64,
+            sweep: f64,
+        ) {
             let id = self.definition.arcs.len() as EntityId + 1;
             for pair in path.windows(2) {
                 self.edge(pair[0], pair[1]).curve_id = Some(id);
@@ -836,7 +875,13 @@ mod tests {
         }
 
         /// A ring of `n` corners, counterclockwise, turned by `phase` of one step.
-        fn ring(&mut self, center: Point, radius: f64, n: usize, phase: f64) -> Vec<usize> {
+        pub(crate) fn ring(
+            &mut self,
+            center: Point,
+            radius: f64,
+            n: usize,
+            phase: f64,
+        ) -> Vec<usize> {
             (0..n)
                 .map(|i| {
                     let (sin, cos) = (TAU * (i as f64 + phase) / n as f64).sin_cos();
@@ -847,7 +892,7 @@ mod tests {
         }
 
         /// Marks a ring as a full circle.
-        fn circle(&mut self, ring: &[usize], center: Point, radius: f64) {
+        pub(crate) fn circle(&mut self, ring: &[usize], center: Point, radius: f64) {
             let mut path = ring.to_vec();
             path.push(ring[0]);
             self.arc(&path, center, radius, 0.0, TAU);
@@ -866,14 +911,14 @@ mod tests {
             }
         }
 
-        fn read(self, cylinders: bool) -> Document {
+        pub(crate) fn read(self, cylinders: bool) -> Document {
             let mut model = SkpModel::default();
             *model.root_mut() = self.definition;
             let options = Options { cylinders };
             crate::map::document(&model, &Limits::default(), &options).unwrap()
         }
 
-        fn body(self) -> Body {
+        pub(crate) fn body(self) -> Body {
             self.read(true).parts.remove(0).bodies.remove(0)
         }
     }
@@ -918,7 +963,7 @@ mod tests {
         shape
     }
 
-    fn close(a: f64, b: f64) -> bool {
+    pub(crate) fn close(a: f64, b: f64) -> bool {
         (a - b).abs() < 1e-6
     }
 

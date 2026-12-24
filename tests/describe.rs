@@ -1,6 +1,6 @@
 //! Checks the text of `examples/describe.rs` on two of our own files and a document made here.
 
-use dutchman_skp::{Document, Instance, Part};
+use dutchman_skp::{Body, Cylinder, Document, Instance, Part, Turned};
 use std::ffi::OsString;
 use std::path::Path;
 
@@ -38,6 +38,7 @@ fn hidden_and_tagged_boxes_are_counted_and_not_named() {
         "Faces: 24",
         "Holes in faces: 0",
         "Cavities: 0",
+        "Round surfaces: 0 cylinders, 0 parts of balls, 0 parts of rings",
         "Faces with a fault in the file: 0 too thin, 0 bent, 0 with invalid loops, 0 not checked",
         "Colors: 0 (on 0 faces and 0 placements)",
         "Tags on placements and whole bodies: 2",
@@ -92,6 +93,60 @@ fn faces_that_lose_their_tag_or_show_are_counted() {
         "Faces with a tag that is lost, as others of the same body or cavity differ: 3",
         "Hidden faces that show, as others of the same body or cavity do: 2",
         "Tag folders that could not be read: what a hidden one hides may show",
+    ] {
+        has_line(&text, line);
+    }
+}
+
+#[test]
+fn round_surfaces_are_counted() {
+    let cylinder = Cylinder {
+        radius: 1.0,
+        axis: [0.0, 0.0, 1.0],
+        centers: [[0.0; 3], [0.0, 0.0, 1.0]],
+        start: [1.0, 0.0, 0.0],
+        sweep: 1.0,
+        outward: true,
+        faces: Vec::new(),
+        rims: [Vec::new(), Vec::new()],
+    };
+    let turned = |ring_radius, profile_from_file, beside| Turned {
+        center: [0.0; 3],
+        axis: [0.0, 0.0, 1.0],
+        ring_radius,
+        profile_radius: 1.0,
+        start: [1.0, 0.0, 0.0],
+        sweep: 1.0,
+        profile_start: 0.0,
+        profile_sweep: 1.0,
+        outward: true,
+        profile_from_file,
+        faces: Vec::new(),
+        rims: Vec::new(),
+        set: 0,
+        beside,
+    };
+    let body = Body {
+        cylinders: vec![cylinder.clone()],
+        turned: vec![
+            turned(0.0, true, Vec::new()),
+            turned(5.0, true, vec![cylinder]),
+            turned(6.0, false, Vec::new()),
+        ],
+        ..Body::default()
+    };
+    let doc = Document {
+        parts: vec![Part {
+            name: String::new(),
+            guid: None,
+            bodies: vec![body],
+        }],
+        ..Document::default()
+    };
+    let text = describe::describe(&doc, false);
+    for line in [
+        "Round surfaces: 2 cylinders, 1 part of a ball, 2 parts of rings",
+        "  Parts of balls and rings whose profile is worked out from corners: 1",
     ] {
         has_line(&text, line);
     }

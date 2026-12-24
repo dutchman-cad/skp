@@ -11,7 +11,7 @@ use std::fmt::Write as _;
 use std::io::Write as _;
 use std::process::ExitCode;
 
-use dutchman_skp::{Document, Limits, OpenReason};
+use dutchman_skp::{Document, Limits, OpenReason, Options};
 
 #[path = "common/placed.rs"]
 mod placed;
@@ -47,7 +47,8 @@ pub fn run(args: &[OsString]) -> Result<String, (u8, String)> {
     let names = !flags.is_empty();
     let bytes =
         std::fs::read(file).map_err(|why| (1_u8, format!("the file can't be read: {why}")))?;
-    let doc = dutchman_skp::read(&bytes, &Limits::default())
+    let options = Options { cylinders: true };
+    let doc = dutchman_skp::read_with(&bytes, &Limits::default(), &options)
         .map_err(|why| (1_u8, refusal(&why.to_string(), names)))?;
     Ok(describe(&doc, names))
 }
@@ -132,6 +133,21 @@ pub fn describe(doc: &Document, names: bool) -> String {
     line(format_args!("Holes in faces: {holes}"));
     let cavities: usize = bodies().map(|body| body.cavities.len()).sum();
     line(format_args!("Cavities: {cavities}"));
+    let turned = || bodies().flat_map(|body| &body.turned);
+    let alone: usize = bodies().map(|body| body.cylinders.len()).sum();
+    let beside: usize = turned().map(|turned| turned.beside.len()).sum();
+    let balls = turned().filter(|turned| turned.ring_radius == 0.0).count();
+    let worked_out = turned().filter(|turned| !turned.profile_from_file);
+    line(format_args!(
+        "Round surfaces: {}, {}, {}",
+        count(alone + beside, "cylinder", "cylinders"),
+        count(balls, "part of a ball", "parts of balls"),
+        count(turned().count() - balls, "part of a ring", "parts of rings"),
+    ));
+    line(format_args!(
+        "  Parts of balls and rings whose profile is worked out from corners: {}",
+        worked_out.count()
+    ));
     line(format_args!(
         "Faces with a fault in the file: {} too thin, {} bent, {} with invalid loops, {} not checked",
         doc.thin_faces, doc.bent_faces, doc.invalid_faces, doc.unchecked_faces

@@ -13,6 +13,7 @@ use crate::loops;
 use crate::merge::{coplanar, find_joins, points};
 use crate::partly;
 use crate::tags::{Budget, Tags};
+use crate::turned;
 use crate::{
     Body, Cavity, Document, Error, Face, Instance, Limits, Open, OpenReason, Options, Part, Point,
 };
@@ -56,6 +57,7 @@ pub(crate) fn document(
     let look = Look { model, tags: &tags };
     let mut budget = Budget::new(limits);
     budget.cylinder_work = options.cylinders.then_some(0);
+    budget.turned_work = options.cylinders.then_some(0);
     if !model.root().faces.is_empty() {
         doc.root = Some(0);
         let root = part(model.root(), "Model", &look, &mut budget, 1.0)?;
@@ -690,6 +692,9 @@ fn body(
     let cylinders = budget.cylinder_work.as_mut().map_or_else(Vec::new, |work| {
         cylinders::find(definition, &faces, &hollows, closed, work)
     });
+    let turned = budget.turned_work.as_mut().map_or_else(Vec::new, |work| {
+        turned::find(definition, &faces, &hollows, closed, &cylinders, work)
+    });
     // In the order of `Body::all_faces`.
     for bounded in faces.iter().chain(hollows.iter().flatten()) {
         budget
@@ -718,6 +723,7 @@ fn body(
             })
             .collect(),
         cylinders,
+        turned,
         closed,
         open,
     })

@@ -9,6 +9,7 @@ use openskp::EntityId;
 
 use crate::map::{area_vector, cross, dot, length, minus, Bounded, Side};
 use crate::small;
+use crate::turned;
 use crate::{Body, Face, Instance, OpenReason, Part, Point};
 
 /// Corners nearer than this, in millimeters as placed, count as one place.
@@ -450,6 +451,11 @@ pub(crate) fn rescaled(body: &mut Body) -> (Vec<Option<(OpenReason, Point)>>, bo
         body.cylinders.retain(|cylinder| {
             let mut rims = cylinder.rims.iter().flatten();
             rims.all(|point| corner(point).is_some_and(|c| now(c) == c))
+        });
+        body.turned = turned::whole_sets(&body.turned, |turned| {
+            let mut points = turned.points();
+            let whole = points.all(|point| corner(point).is_some_and(|c| now(c) == c));
+            whole.then(|| turned.clone())
         });
     }
     let short = |faces: &Vec<Face>| {

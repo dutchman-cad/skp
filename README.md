@@ -83,8 +83,26 @@ true inner surface would be wrong without the outer one. With other axes, both a
 they are surely apart or one is inside the other. A face that reaches into that space with no edge
 there, and other bodies, are not checked. The facets lie inside the true surface, by at most
 3.4% of the radius, and 0.86% at SketchUp's usual 24 sides to a circle;
-`Cylinder::volume_change` gives the difference in volume. Cones and spheres are not reported.
+`Cylinder::volume_change` gives the difference in volume. Cones are not reported.
 SketchUp 3 files have no soft edges to go by, so none are found in them.
+
+The same option reports balls, domes, O-rings, and rounded rims, whole or in part, in `Body::turned`:
+parts of spheres and tori, which SketchUp makes by turning an arc about an axis. Every rim has to be
+an arc of the file about that one axis, one step of at most 30 degrees along the profile from the
+next, with soft or smooth edges between, every corner on the surface, and no facet missing or cut
+into. The profile across the rims has to be an arc as well. Where the file states it on every line
+across the rims, `Turned::profile_from_file` is true. Where it does not, the profile is worked out
+from the exact corners: those of at least four rims have to lie on one circle, to a millionth of its
+radius, and with only four the steps have to be equal, as four rims of an egg can be on one circle
+too. `profile_from_file` is then false, for a caller that wants only what the file states.
+
+A rounded rim often runs into a cylinder or another rounded part with no flat face between. Those
+have the same `Turned::set`, and are used together or not at all. The cylinders among them are in
+`Turned::beside`, and not in `Body::cylinders`, where each can be used alone. When a rim runs into
+anything else that is not flat in its plane, such as a cone, nothing around that axis is reported.
+Also left out are surfaces that other edges or round surfaces of the body come close to, as the true
+surface could cross them, parts of a ball cut out like the slices of an orange, and profiles whose
+center is beyond the axis, as on a barrel.
 
 The plan is in the [spec issue](https://github.com/dutchman-cad/skp/issues/1). Help is welcome.
 
@@ -95,7 +113,7 @@ cargo run -q --release --example describe -- file.skp
 ```
 
 This prints what the reader found: the overall size, and counts of parts, placements, bodies, faces,
-colors, tags, and hidden things. It leaves out the names of parts, placements, and tags, so you can
+round surfaces, colors, tags, and hidden things. It leaves out the names of parts, placements, and tags, so you can
 put the text in a bug report in place of a private file. `--names` adds them. Without `-q`, cargo
 prints the name of the file too. If a line still names it, as after a crash, take it out. Never
 attach a private file or one from 3D Warehouse.

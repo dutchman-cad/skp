@@ -34,6 +34,7 @@ mod records;
 mod rigid;
 mod small;
 mod tags;
+mod turned;
 
 use std::fmt;
 
@@ -41,6 +42,7 @@ pub use cylinders::Cylinder;
 pub use info::Unit;
 pub use left_out::LeftOut;
 pub use open::{Open, OpenReason};
+pub use turned::Turned;
 
 /// A point or vector in millimeters.
 pub type Point = [f64; 3];
@@ -79,9 +81,13 @@ pub struct Body {
     /// Where a face without a plane, or an edge that is too short, keeps such a body from being
     /// closed, each hollow is a body of its own instead.
     pub cavities: Vec<Cavity>,
-    /// The round surfaces among the faces, which stay as they are. Empty unless asked for with
+    /// The true cylinders among the faces, which stay as they are. Empty unless asked for with
     /// [`Options::cylinders`].
     pub cylinders: Vec<Cylinder>,
+    /// The parts of balls and rings among the faces, which stay as they are too. Those of one
+    /// [`Turned::set`] are used together or not at all. Empty unless asked for with
+    /// [`Options::cylinders`].
+    pub turned: Vec<Turned>,
     /// True when the faces close into a watertight shell and each has a plane. An open body stays
     /// a surface body; holes are never patched to force a solid. The outer loops of a closed body
     /// run counterclockwise seen from outside.
@@ -289,7 +295,8 @@ impl Default for Limits {
 /// What to report beyond the flat faces. Nothing by default.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Options {
-    /// Report the right circular cylinders the file states, in [`Body::cylinders`].
+    /// Report the round surfaces the file states: right circular cylinders in [`Body::cylinders`],
+    /// and parts of spheres and tori in [`Body::turned`].
     pub cylinders: bool,
 }
 

@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::flat::{self, copy_flaw, flaw};
 use crate::loops::{self, Check, MOST_COMPARED, SHORT};
+use crate::turned::{self, Turned};
 use crate::{
     Body, Cavity, Cylinder, Document, Error, Face, Instance, Limits, Open, OpenReason, Part, Point,
 };
@@ -207,12 +208,14 @@ fn bytes(part: &Part) -> usize {
         });
         let tag = body.layer.as_ref().map_or(0, String::len);
         let cylinders = body.cylinders.iter().map(Cylinder::bytes);
+        let turned = body.turned.iter().map(Turned::bytes);
+        let round = cylinders.sum::<usize>() + turned.sum::<usize>();
         // A body that turns open gives each cavity a body and a tag of its own.
         let own = size_of::<Body>().saturating_mul(1 + body.cavities.len());
         let cavities = body.cavities.iter();
         let tags = cavities.map(|cavity| cavity.layer.as_ref().map_or(0, String::len));
         let tags = tag + tags.sum::<usize>();
-        own.saturating_add(tags + faces.sum::<usize>() + cylinders.sum::<usize>())
+        own.saturating_add(tags + faces.sum::<usize>() + round)
     });
     let guid = part.guid.as_ref().map_or(0, String::len);
     size_of::<Part>() + part.name.len() + guid + bodies.sum::<usize>()
@@ -298,6 +301,9 @@ fn scaled(
                 body.cylinders = cylinders
                     .filter_map(|c| c.transformed(|p| apply(rest, p)))
                     .collect();
+                body.turned = turned::whole_sets(&body.turned, |turned| {
+                    turned.transformed(|p| apply(rest, p))
+                });
             }
             let (short, merged) = loops::rescaled(&mut body);
             // Judged before bent faces are split, while each is still in its place.
@@ -364,6 +370,17 @@ impl Shell {
             Some(Cylinder {
                 faces: faces.collect::<Option<_>>()?,
                 ..cylinder.clone()
+            })
+        })
+    }
+
+    /// The parts of balls and rings on this shell, as [`Shell::cylinders`]. A set is there whole or
+    /// not at all.
+    fn turned(&self, all: &[Turned], from: usize) -> Vec<Turned> {
+        turned::whole_sets(all, |turned| {
+            turned.moved(|face| {
+                let now = self.moved.get(face.checked_sub(self.start)?).copied()?;
+                Some(from + now?)
             })
         })
     }
@@ -458,6 +475,7 @@ fn check_planes(
     let turns_open = body.open.is_none() && flaw.is_some();
     let whole = |(reason, at)| Open::whole(reason, at);
     let cylinders = std::mem::take(&mut body.cylinders);
+    let turned = std::mem::take(&mut body.turned);
     if turns_open {
         body.closed = false;
         body.open = flaw.map(whole);
@@ -466,6 +484,7 @@ fn check_planes(
         let mut shells = shells.into_iter();
         if let Some(mut outer) = shells.next() {
             body.cylinders = outer.cylinders(&cylinders, 0).collect();
+            body.turned = outer.turned(&turned, 0);
             body.faces = std::mem::take(&mut outer.faces);
         }
         out.push(body);
@@ -473,6 +492,7 @@ fn check_planes(
             let (layer, hidden) = looks.next().unwrap_or_default();
             let sound = shell.worst.is_none();
             let mut on: Vec<_> = shell.cylinders(&cylinders, 0).collect();
+            let mut turned = shell.turned(&turned, 0);
             if sound {
                 // As a solid of its own it looks the other way, and the side that showed the
                 // hollow is inside it.
@@ -482,11 +502,13 @@ fn check_planes(
                     face.color = None;
                 }
                 on.iter_mut().for_each(|c| c.outward = !c.outward);
+                turned.iter_mut().for_each(Turned::turn_over);
             }
             out.push(Body {
                 faces: shell.faces,
                 cavities: Vec::new(),
                 cylinders: on,
+                turned,
                 closed: sound,
                 open: shell.worst.map(whole),
                 layer,
@@ -498,6 +520,7 @@ fn check_planes(
     let mut from = 0;
     for (index, mut shell) in shells.into_iter().enumerate() {
         body.cylinders.extend(shell.cylinders(&cylinders, from));
+        body.turned.extend(shell.turned(&turned, from));
         let faces = std::mem::take(&mut shell.faces);
         from += faces.len();
         match index {
@@ -598,6 +621,7 @@ mod tests {
                 ..Cavity::default()
             }],
             cylinders: Vec::new(),
+            turned: Vec::new(),
             closed: false,
             open: None,
             layer: None,
@@ -911,6 +935,7 @@ mod tests {
                 faces: vec![face],
                 cavities: Vec::new(),
                 cylinders: Vec::new(),
+                turned: Vec::new(),
                 closed: false,
                 open: None,
                 layer: None,

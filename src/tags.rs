@@ -92,6 +92,9 @@ pub(crate) struct Budget {
     pub(crate) cavity_work: usize,
     /// Steps spent to check cylinders, when they are asked for.
     pub(crate) cylinder_work: Option<usize>,
+    /// Steps spent to check parts of balls and rings. Counted apart, so that they never keep a
+    /// cylinder from being found.
+    pub(crate) turned_work: Option<usize>,
     /// Faces with a tag that has no known name. Counted, not limited.
     pub(crate) unnamed_tags: usize,
     /// Faces hidden in a shell that shows, and faces with a tag in a shell without one. Counted, not
@@ -118,6 +121,7 @@ impl Budget {
             limit: limits.max_name_bytes,
             cavity_work: 0,
             cylinder_work: None,
+            turned_work: None,
             unnamed_tags: 0,
             shown_hidden_faces: 0,
             untagged_faces: 0,

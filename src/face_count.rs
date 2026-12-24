@@ -55,8 +55,8 @@ fn is_plane(bytes: &[u8]) -> bool {
     (x * x + y * y + z * z - 1.0).abs() < OFF_UNIT && distance.abs() < FARTHEST
 }
 
-/// The class an object starts with, if it can be that of a loop. Numbers from 32,767 take four
-/// bytes more.
+/// The class an object starts with, if it can be that of a loop. Numbers start at 1, and those from
+/// 32,767 take four bytes more.
 fn class(bytes: &[u8]) -> Option<Class> {
     let (&short, rest) = bytes.split_first_chunk::<2>()?;
     match u16::from_le_bytes(short) {
@@ -67,10 +67,9 @@ fn class(bytes: &[u8]) -> Option<Class> {
         }
         0x7fff => {
             let number = u32::from_le_bytes(*rest.first_chunk::<4>()?);
-            let class = number & 0x8000_0000 != 0;
-            class.then_some(Class::Number(number & 0x7fff_ffff))
+            (number > 0x8000_0000).then_some(Class::Number(number & 0x7fff_ffff))
         }
-        short if short & 0x8000 != 0 => Some(Class::Number(u32::from(short & 0x7fff))),
+        short if short > 0x8000 => Some(Class::Number(u32::from(short & 0x7fff))),
         _ => None,
     }
 }
@@ -120,6 +119,8 @@ mod tests {
             face(UP, 0, loops),
             face(UP, MOST_LOOPS + 1, loops),
             face(UP, 1, &[0x1a, 0]),
+            face(UP, 1, &[0, 0x80]),
+            face(UP, 1, &[0xff, 0x7f, 0, 0, 0, 0x80]),
             face(UP, 1, b"\xff\xff\x01\x00\x05\x00CEdge"),
             Vec::new(),
             vec![0; 37],

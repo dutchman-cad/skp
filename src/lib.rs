@@ -228,7 +228,7 @@ pub enum Error {
     TooLargeUnpacked { bytes: u64, limit: u64 },
     /// Only part of the file could be read, so opening it would lose geometry. `unread` counts
     /// what is known to be missing: top-level objects that couldn't be read, groups that the file
-    /// holds but places nowhere, or, where no face at all was read, faces.
+    /// holds but places nowhere, or, where the faces that were read make no body, the other faces.
     Incomplete { unread: usize },
     /// The file describes more than the caller allows.
     TooComplex { what: &'static str, limit: u64 },

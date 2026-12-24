@@ -139,7 +139,9 @@ impl Turned {
     /// The same surface with its faces at the places that `place` gives, or nothing when one of them
     /// has none.
     pub(crate) fn moved(&self, place: impl Fn(usize) -> Option<usize>) -> Option<Turned> {
-        let moved = |faces: &[usize]| faces.iter().map(|&face| place(face)).collect();
+        let moved = |faces: &[usize]| -> Option<Vec<usize>> {
+            faces.iter().map(|&face| place(face)).collect()
+        };
         let beside = self.beside.iter().map(|cylinder| {
             Some(Cylinder {
                 faces: moved(&cylinder.faces)?,

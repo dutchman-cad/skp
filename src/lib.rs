@@ -21,6 +21,7 @@
 
 mod cylinders;
 mod flat;
+mod folders;
 mod header;
 mod info;
 mod left_out;
@@ -29,6 +30,7 @@ mod map;
 mod merge;
 mod open;
 mod packed;
+mod partly;
 mod records;
 mod rigid;
 mod small;
@@ -88,9 +90,12 @@ pub struct Body {
     /// Why the body is not closed, and where to look. `None` for a closed body.
     pub open: Option<Open>,
     /// The SketchUp tag (layer) all faces around the outside have. `None` when they are untagged
-    /// or differ.
+    /// or differ, and [`Document::untagged_faces`] counts the faces whose tag is lost so.
     pub layer: Option<String>,
-    /// Every face around the outside is hidden in SketchUp, directly or through its tag.
+    /// Every face around the outside is hidden in SketchUp, directly, through its tag, or through a
+    /// folder its tag is in, at any depth. When only some are, all of them show, and
+    /// [`Document::shown_hidden_faces`] counts those. Folders that can't be read hide nothing, and
+    /// [`Document::unread_tag_folders`] says so.
     pub hidden: bool,
 }
 
@@ -125,8 +130,9 @@ pub struct Instance {
     pub transform: [f64; 16],
     /// The SketchUp tag (layer) of this placement, if any.
     pub layer: Option<String>,
-    /// This placement is hidden in SketchUp, directly or through its tag. What is nested in it is
-    /// then out of sight too, but is marked only if it is hidden itself.
+    /// This placement is hidden in SketchUp, directly, through its tag, or through a folder its tag
+    /// is in, as [`Body::hidden`]. What is nested in it is then out of sight too, but is marked only
+    /// if it is hidden itself.
     pub hidden: bool,
     /// The paint on this placement, as RGBA. It colors the unpainted faces of its part and of
     /// everything nested in it, unless a placement nearer to the face is painted too.
@@ -144,6 +150,21 @@ pub struct Document {
     /// Faces with a tag that the file's list of tags doesn't have, counted once per part. Such a
     /// face has no [`Body::layer`], and shows.
     pub unnamed_tags: usize,
+    /// Faces that are hidden in the file, as [`Body::hidden`] says, but show here, because
+    /// not every face of their shell is hidden: the outside of a body, or one cavity. Counted once
+    /// per part, as the file has them, before any are joined or split. Not counted are a face too
+    /// thin to have a plane that is left out, and one with a tag that could not be named, unless
+    /// the face is hidden itself. A hidden [`Instance`] changes nothing here.
+    pub shown_hidden_faces: usize,
+    /// Faces with a named tag that is lost, because the faces of their shell do not all have the
+    /// same one, so that it has no [`Body::layer`] or [`Cavity::layer`]. Counted as
+    /// [`Document::shown_hidden_faces`], and a face can be in both. Those in
+    /// [`Document::unnamed_tags`] are not counted again.
+    pub untagged_faces: usize,
+    /// The file has tag folders that could not be read, so what a hidden one hides may show. They
+    /// are damaged, nest more than 100 deep, or are over a million with the tags in them, or one has
+    /// a mark that is neither that for shown nor that for hidden.
+    pub unread_tag_folders: bool,
     /// Faces too thin to have a plane, counted once per part. One is left out where the shell is
     /// closed without it, as its outline runs back over itself. Another may be joined into a
     /// neighbor in its plane, and then its body can be closed. A face that stays without a plane
@@ -293,13 +314,16 @@ pub fn read_with(bytes: &[u8], limits: &Limits, options: &Options) -> Result<Doc
     let bytes = used.as_deref().unwrap_or(bytes);
     // Checked before parsing, so that this copy of the model is freed before OpenSKP unpacks its
     // own. The answer is used further down, as the errors on the way there come first.
-    let fit = std::panic::catch_unwind(|| records_fit(bytes)).map_err(stopped);
+    let checked = std::panic::catch_unwind(|| check_model(bytes)).map_err(stopped);
     let parsed =
         std::panic::catch_unwind(|| openskp::parse_skp(bytes, &openskp::ParseOptions::default()))
             .map_err(stopped)?;
     drop(used);
-    let model = parsed.map_err(|e| Error::Unreadable(e.to_string()))?;
-    let document = map::document(&model, limits, options)?;
+    let mut model = parsed.map_err(|e| Error::Unreadable(e.to_string()))?;
+    if let Ok(Some(hidden)) = &checked {
+        folders::hide(&mut model, hidden);
+    }
+    let mut document = map::document(&model, limits, options)?;
     drop(model);
     // OpenSKP can read a damaged file as a model with nothing in it, and says nothing that tells
     // it apart from an empty one.
@@ -309,11 +333,12 @@ pub fn read_with(bytes: &[u8], limits: &Limits, options: &Options) -> Result<Doc
     }
     // OpenSKP drops a record that runs past the one that holds it, with everything after it
     // there, and says nothing.
-    if !fit? {
+    let Some(hidden) = checked? else {
         return Err(Error::Unreadable(
             "a record in the model runs past the one that holds it".into(),
         ));
-    }
+    };
+    document.unread_tag_folders = hidden.unread;
     // After the check above, so that a damaged file is not described by what is left of it.
     if empty {
         return Err(Error::NoFaces(document.left_out));
@@ -321,21 +346,25 @@ pub fn read_with(bytes: &[u8], limits: &Limits, options: &Options) -> Result<Doc
     Ok(document)
 }
 
-/// Whether the records of a packed file's model fill one another exactly. True for a file that
-/// has no such model, or that OpenSKP does not read as a packed one. False for a model that OpenSKP
-/// refuses to unpack, which isn't unpacked here either: parsing then ends in OpenSKP's own error.
-fn records_fit(bytes: &[u8]) -> bool {
+/// The tags that folders hide in a packed file's model, or `None` if its records don't fill one
+/// another exactly. No tags for a file that has no such model, or that OpenSKP does not read as a
+/// packed one. `None` for a model that OpenSKP refuses to unpack, which isn't unpacked here either:
+/// parsing then ends in OpenSKP's own error.
+fn check_model(bytes: &[u8]) -> Option<folders::Hidden> {
     if !header::is_packed(bytes) {
-        return true;
+        return Some(folders::Hidden::default());
     }
     if packed::refused(bytes) {
-        return false;
+        return None;
     }
     let Some(model) = packed::model(bytes) else {
-        return true;
+        return Some(folders::Hidden::default());
     };
     // Past 4 GiB the lengths wrap around, which this does not follow.
-    u32::try_from(model.len()).is_err() || records::fit(&model)
+    if u32::try_from(model.len()).is_err() {
+        return Some(folders::Hidden::default());
+    }
+    records::fit(&model).then(|| folders::read(&model))
 }
 
 #[cfg(test)]
@@ -457,7 +486,7 @@ mod tests {
     fn the_errors_of_parsing_come_before_that_of_the_records() {
         // The record runs past the end, and the header is not that of a SketchUp file.
         let mut bytes = packed(&[("model.dat", &[0xff; 16], 16)]);
-        assert!(!records_fit(&bytes));
+        assert!(check_model(&bytes).is_none());
         bytes[0] = 0;
         let parsed = openskp::parse_skp(&bytes, &openskp::ParseOptions::default());
         let why = parsed.unwrap_err().to_string();
@@ -468,16 +497,16 @@ mod tests {
     fn only_a_file_read_as_a_packed_one_has_its_records_checked() {
         // The record runs past the end.
         let packed = packed(&[("model.dat", &[0xff; 16], 16)]);
-        assert!(!records_fit(&packed));
+        assert!(check_model(&packed).is_none());
         let version = "{17.0.0}".encode_utf16().flat_map(u16::to_le_bytes);
         let mut older = vec![0xff, 0xfe, 0xff, 0x0e, 0xff, 0xfe, 0xff, 8];
         older.extend(version);
         older.extend(&packed[4..]);
         assert!(!header::is_packed(&older));
-        assert!(records_fit(&older));
+        assert!(check_model(&older).is_some());
         let mut other = packed;
         other[0] = 0;
-        assert!(records_fit(&other));
+        assert!(check_model(&other).is_some());
     }
 
     #[test]

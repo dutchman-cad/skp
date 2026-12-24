@@ -34,6 +34,9 @@ impl Document {
     fn rigid(&self, limits: &Limits, compare: usize) -> Result<(Document, usize), Error> {
         let mut out = Document {
             unnamed_tags: self.unnamed_tags,
+            shown_hidden_faces: self.shown_hidden_faces,
+            untagged_faces: self.untagged_faces,
+            unread_tag_folders: self.unread_tag_folders,
             left_out: self.left_out,
             thin_faces: self.thin_faces,
             bent_faces: self.bent_faces,
@@ -610,6 +613,9 @@ mod tests {
             instances,
             root: None,
             unnamed_tags: 0,
+            shown_hidden_faces: 0,
+            untagged_faces: 0,
+            unread_tag_folders: false,
             thin_faces: 0,
             bent_faces: 0,
             left_out: Default::default(),

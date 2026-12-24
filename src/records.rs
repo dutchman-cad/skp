@@ -13,19 +13,23 @@ const HOLDERS: [u16; 42] = [
     0x9213, 0x6942, 0x6C42, 0x6842, 0x9313, 0x5C44,
 ];
 
+/// The first record's tag, what it holds, and what follows it. `None` if it runs past the end.
+pub(crate) fn split(records: &[u8]) -> Option<(u16, &[u8], &[u8])> {
+    let (&[a, b, c, d, e, f], after) = records.split_first_chunk::<6>()?;
+    let length = u32::from_le_bytes([c, d, e, f]) as usize;
+    let (inside, next) = after.split_at_checked(length)?;
+    Some((u16::from_be_bytes([a, b]), inside, next))
+}
+
 /// Whether every record ends where the next one starts, or where the one holding it ends.
 pub(crate) fn fit(model: &[u8]) -> bool {
     let mut open = vec![model];
     while let Some(mut rest) = open.pop() {
         while !rest.is_empty() {
-            let Some((&[a, b, c, d, e, f], after)) = rest.split_first_chunk::<6>() else {
+            let Some((tag, inside, next)) = split(rest) else {
                 return false;
             };
-            let length = u32::from_le_bytes([c, d, e, f]) as usize;
-            let Some((inside, next)) = after.split_at_checked(length) else {
-                return false;
-            };
-            if HOLDERS.contains(&u16::from_be_bytes([a, b])) {
+            if HOLDERS.contains(&tag) {
                 open.push(inside);
             }
             rest = next;

@@ -40,6 +40,20 @@ const MOST_CORNERS: usize = 500;
 /// Bounds the steps to split the bent faces of a whole file. Past it, they are left bent.
 const MOST_SPLIT_WORK: usize = 200_000_000;
 
+/// How far rounding may move a corner, beside how far it is from the origin.
+pub(crate) const ROUNDING: f64 = 1e-14;
+
+/// How far the direction of a face may be off, in radians, as its corners are spread across its
+/// plane, and as rounding moves them.
+pub(crate) fn tilt(face: &Face) -> f64 {
+    let base = face.outer.first().copied().unwrap_or_default();
+    let area = area_vector(&face.outer);
+    let (off, _, size) = measure(face, area, reach(base, &face.outer));
+    let far = base.iter().fold(size, |far, value| far.max(value.abs()));
+    // The area beside the size is the least the face can be wide.
+    (off + far * ROUNDING) * size / length(area)
+}
+
 /// What keeps a face from being a flat face, and a place to look.
 pub(crate) fn flaw(face: &Face) -> Option<(OpenReason, Point)> {
     let &base = face.outer.first()?;

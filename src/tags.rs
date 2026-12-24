@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 
 use openskp::{EntityId, SkpModel};
 
+use crate::cells::Cells;
 use crate::loops::MOST_COMPARED;
 use crate::slabs;
 use crate::{Error, Limits};
@@ -124,6 +125,10 @@ pub(crate) struct Budget {
     pub(crate) unnamed_wires: usize,
     /// What is left to look for slabs with, when they are asked for.
     pub(crate) slab_work: Option<slabs::Work>,
+    /// Sides of faces looked at to find cells, when they are asked for.
+    pub(crate) cell_work: Option<usize>,
+    /// What was done to divide bodies into cells. Counted, not limited.
+    pub(crate) cells: Cells,
     /// Faces with a tag that the model doesn't have. Counted, not limited.
     pub(crate) unnamed_tags: usize,
     /// Placements with such a tag. Counted, not limited.
@@ -156,6 +161,8 @@ impl Budget {
             wire_edges: 0,
             unnamed_wires: 0,
             slab_work: None,
+            cell_work: None,
+            cells: Cells::default(),
             unnamed_tags: 0,
             unnamed_placement_tags: 0,
             shown_hidden_faces: 0,

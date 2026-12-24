@@ -113,6 +113,23 @@ faces whose loops cross or touch, or have a hole outside, and `Document::uncheck
 too many corners to check, or wrong in very many places. Reading a file has a bound on the
 comparing, and so has each call of `with_rigid_placements`; faces past it count as unchecked too.
 
+A body with walls inside stays open, as an edge of each wall has three faces or more. `read_with`
+with `Options { cells: true, ..Options::default() }` divides it into closed bodies, one for each
+room, which each have their own copy of the walls between them. The outside does not change, and the
+volumes add up to what it holds. Solids drawn as one that touch along edges only come apart in the
+same way. A wall that ends inside a room, with a free edge, divides nothing: the body closes without
+it, and the wall is a surface body of its own. Of faces drawn twice over the same edges one stays,
+when the body closes with it, and the tag and paint of the other are lost. `Document::cells` counts
+all of these. The body stays as it is when two faces around an edge are less than 0.0001 radians
+apart, or so close that their order is not certain, when a solid would touch itself along an edge,
+when the outside has a gap or a fin, and when a face around a room is too thin or bent.
+
+A closed solid or hollow in a room that only a loose wall ties to the sides is a body or cavity of
+its own. A cavity with walls inside becomes one cavity, and its walls are surface bodies, counted as
+loose. Cavities that touch along edges only stay an open body, which is then not cut out of the solid
+around it. Walls that cross without an edge there are not looked for. With `cylinders`, too, each
+room is looked at alone, so a cylinder can be reported on one side of a round wall only.
+
 Round shapes come as flat faces. `read_with` with `Options { cylinders: true, ..Options::default() }`
 also reports right circular cylinders, full and partial, in `Body::cylinders`, with the faces each
 one stands for and the points of its two rims, so that the faces beside it can take the same arcs. A
@@ -166,9 +183,10 @@ cargo run -q --release --example describe -- file.skp
 This prints what the reader found: the overall size, and counts of parts, placements, bodies, faces,
 cylinders, cones, wires with their arcs, colors, tags, scenes, and hidden things. A file with only
 lines is read too. It leaves out the names of parts, placements, tags, and scenes, so you can put the
-text in a bug report in place of a private file. `--names` adds them, and `--sew` joins pieces stored
-in separate groups first. Without `-q`, cargo prints the name of the file too. If a line still names
-it, as after a crash, take it out. Never attach a private file or one from 3D Warehouse.
+text in a bug report in place of a private file. `--names` adds them, `--sew` joins pieces stored in
+separate groups first, and `--cells` divides bodies with walls inside, as above. Without `-q`, cargo
+prints the name of the file too. If a line still names it, as after a crash, take it out. Never
+attach a private file or one from 3D Warehouse.
 
 ## Running the tests
 

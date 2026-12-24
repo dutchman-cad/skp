@@ -21,6 +21,7 @@
     )
 )]
 
+mod cells;
 mod cones;
 mod cylinders;
 mod face_count;
@@ -49,6 +50,7 @@ mod wires;
 
 use std::fmt;
 
+pub use cells::Cells;
 pub use cones::Cone;
 pub use cylinders::Cylinder;
 pub use info::Unit;
@@ -236,6 +238,9 @@ pub struct Document {
     /// 0.0254 mm. One that can't be split there keeps its body from being closed, too. However many
     /// scaled copies a part has, a face of it counts once.
     pub bent_faces: usize,
+    /// What was done to bodies with walls inside, counted once per part. Nothing unless asked for
+    /// with [`Options::cells`].
+    pub cells: Cells,
     /// What the file holds that is not read, for the caller to tell the user.
     pub left_out: LeftOut,
     /// Faces that a CAD kernel is likely to refuse, counted once per part: a loop has two corners
@@ -349,7 +354,7 @@ impl Default for Limits {
     }
 }
 
-/// What to report beyond the flat faces. Nothing by default.
+/// What to do beyond reading the flat faces as they are. Nothing by default.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Options {
     /// Report the right circular cylinders the file states, in [`Body::cylinders`], and the right
@@ -385,6 +390,19 @@ pub struct Options {
     /// has wires, when those are asked for.
     /// [`Document::sewn`] counts what was joined.
     pub sew: bool,
+    /// Divide a body with walls inside into closed bodies, one for each room, which each have a
+    /// copy of the walls between them. The outside does not change, and the volumes add up to what
+    /// it holds. Solids drawn as one that touch along edges only come apart, too.
+    ///
+    /// A wall that ends inside a room, with a free edge, divides nothing, and becomes a surface
+    /// body of its own. Of faces that lie exactly on each other, one stays.
+    ///
+    /// The body stays as it is where the faces around an edge have no certain order, a solid would
+    /// touch itself along an edge, the outside has a gap or a fin, or a face is too thin or bent.
+    ///
+    /// The rooms of a cavity become one cavity, and the walls between them surface bodies. Cavities
+    /// that touch along edges only stay an open body. [`Document::cells`] counts what was done.
+    pub cells: bool,
 }
 
 /// Read a `.skp` file. Never panics on bad input.

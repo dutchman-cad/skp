@@ -113,7 +113,7 @@ pub(crate) struct Budget {
     limit: usize,
     /// Steps spent to match cavities to bodies.
     pub(crate) cavity_work: usize,
-    /// Steps spent to check cylinders, when they are asked for.
+    /// Steps spent to check cylinders and cones, when they are asked for.
     pub(crate) cylinder_work: Option<usize>,
     /// Whether wires are asked for.
     pub(crate) wires: bool,

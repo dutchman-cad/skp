@@ -454,10 +454,12 @@ pub(crate) fn rescaled(body: &mut Body) -> (Vec<Option<(OpenReason, Point)>>, bo
             merge(outer);
             holes.iter_mut().for_each(merge);
         }
-        body.cylinders.retain(|cylinder| {
-            let mut rims = cylinder.rims.iter().flatten();
+        let stays = |rims: &[Vec<Point>; 2]| {
+            let mut rims = rims.iter().flatten();
             rims.all(|point| corner(point).is_some_and(|c| now(c) == c))
-        });
+        };
+        body.cylinders.retain(|cylinder| stays(&cylinder.rims));
+        body.cones.retain(|cone| stays(&cone.rims));
     }
     let short = |faces: &Vec<Face>| {
         let mut loops = faces

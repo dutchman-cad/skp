@@ -48,8 +48,8 @@ pub fn run(args: &[OsString]) -> Result<String, (u8, String)> {
     let bytes =
         std::fs::read(file).map_err(|why| (1_u8, format!("the file can't be read: {why}")))?;
     let options = Options {
+        cylinders: true,
         wires: true,
-        ..Options::default()
     };
     let doc = dutchman_skp::read_with(&bytes, &Limits::default(), &options)
         .map_err(|why| (1_u8, refusal(&why.to_string(), names)))?;
@@ -139,6 +139,13 @@ pub fn describe(doc: &Document, names: bool) -> String {
     line(format_args!("Holes in faces: {holes}"));
     let cavities: usize = bodies().map(|body| body.cavities.len()).sum();
     line(format_args!("Cavities: {cavities}"));
+    let cylinders: usize = bodies().map(|body| body.cylinders.len()).sum();
+    let cones: usize = bodies().map(|body| body.cones.len()).sum();
+    line(format_args!(
+        "Round surfaces among the faces: {}, {}",
+        count(cylinders, "cylinder", "cylinders"),
+        count(cones, "cone", "cones"),
+    ));
     line(format_args!(
         "Faces with a fault in the file: {} too thin, {} bent, {} with invalid loops, {} not checked",
         doc.thin_faces, doc.bent_faces, doc.invalid_faces, doc.unchecked_faces

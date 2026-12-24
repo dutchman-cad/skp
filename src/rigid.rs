@@ -682,6 +682,7 @@ mod tests {
             unread_tag_folders: false,
             older_faces: None,
             sewn: Default::default(),
+            cells: Default::default(),
             thin_faces: 0,
             bent_faces: 0,
             left_out: Default::default(),

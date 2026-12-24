@@ -1,9 +1,10 @@
 //! Says what the reader found in a `.skp` file. Run it with
-//! `cargo run -q --release --example describe -- [--names] <file.skp>`.
+//! `cargo run -q --release --example describe -- [--names] [--sew] <file.skp>`.
 //!
 //! By default the text has counts and sizes only, and no names of parts, placements, or tags, so
-//! that it can be sent in place of a private file. `--names` adds the names. Without `-q`, cargo
-//! also prints the name of the file. A file that is refused gives the error alone, and exit code 1.
+//! that it can be sent in place of a private file. `--names` adds the names. `--sew` joins pieces
+//! stored in separate groups first. Without `-q`, cargo also prints the name of the file. A file
+//! that is refused gives the error alone, and exit code 1.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsString;
@@ -11,13 +12,13 @@ use std::fmt::Write as _;
 use std::io::Write as _;
 use std::process::ExitCode;
 
-use dutchman_skp::{Document, Limits, OpenReason};
+use dutchman_skp::{Document, Limits, OpenReason, Options};
 
 #[path = "common/placed.rs"]
 mod placed;
 use placed::{apply, placed, Bounds};
 
-const USAGE: &str = "usage: describe [--names] <file.skp>";
+const USAGE: &str = "usage: describe [--names] [--sew] <file.skp>";
 
 fn main() -> ExitCode {
     // The message of a panic can quote the file, so it is not shown.
@@ -41,13 +42,18 @@ pub fn run(args: &[OsString]) -> Result<String, (u8, String)> {
     let (flags, files): (Vec<_>, Vec<_>) = args
         .iter()
         .partition(|arg| arg.to_string_lossy().starts_with('-'));
-    let ([file], true) = (&files[..], flags.iter().all(|flag| *flag == "--names")) else {
+    let known = |flag: &&OsString| *flag == "--names" || *flag == "--sew";
+    let ([file], true) = (&files[..], flags.iter().all(known)) else {
         return Err((2, USAGE.into()));
     };
-    let names = !flags.is_empty();
+    let names = flags.iter().any(|flag| *flag == "--names");
+    let options = Options {
+        sew: flags.iter().any(|flag| *flag == "--sew"),
+        ..Options::default()
+    };
     let bytes =
         std::fs::read(file).map_err(|why| (1_u8, format!("the file can't be read: {why}")))?;
-    let doc = dutchman_skp::read(&bytes, &Limits::default())
+    let doc = dutchman_skp::read_with(&bytes, &Limits::default(), &options)
         .map_err(|why| (1_u8, refusal(&why.to_string(), names)))?;
     Ok(describe(&doc, names))
 }
@@ -126,6 +132,13 @@ pub fn describe(doc: &Document, names: bool) -> String {
     }
     for (reason, bodies) in reasons {
         line(format_args!("  Open, {}: {bodies}", why(reason)));
+    }
+    if doc.sewn.pieces > 0 {
+        line(format_args!(
+            "Joined: {} into {}",
+            count(doc.sewn.pieces, "placement", "placements"),
+            count(doc.sewn.bodies, "body", "bodies"),
+        ));
     }
     line(format_args!("Faces: {}", faces().count()));
     let holes: usize = faces().map(|face| face.holes.len()).sum();

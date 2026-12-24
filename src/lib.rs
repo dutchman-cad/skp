@@ -32,6 +32,7 @@ mod packed;
 mod partly;
 mod records;
 mod rigid;
+mod sew;
 mod small;
 mod tags;
 
@@ -41,6 +42,7 @@ pub use cylinders::Cylinder;
 pub use info::Unit;
 pub use left_out::LeftOut;
 pub use open::{Open, OpenReason};
+pub use sew::Sewn;
 
 /// A point or vector in millimeters.
 pub type Point = [f64; 3];
@@ -165,6 +167,10 @@ pub struct Document {
     /// are damaged, nest more than 100 deep, or are over a million with the tags in them, or one has
     /// a mark that is neither that for shown nor that for hidden.
     pub unread_tag_folders: bool,
+    /// What [`Options::sew`] joined. All zeros unless it was asked for and found something to join.
+    /// The counts of faces here are of the file's own faces, as they were before that, but
+    /// [`Document::invalid_faces`] and [`Document::unchecked_faces`] are of the faces as returned.
+    pub sewn: Sewn,
     /// Faces too thin to have a plane, counted once per part. One is left out where the shell is
     /// closed without it, as its outline runs back over itself. Another may be joined into a
     /// neighbor in its plane, and then its body can be closed. A face that stays without a plane
@@ -291,6 +297,29 @@ impl Default for Limits {
 pub struct Options {
     /// Report the right circular cylinders the file states, in [`Body::cylinders`].
     pub cylinders: bool,
+    /// Join pieces that the file stores in separate groups or components into one body, where their
+    /// border edges coincide. Some programs write one solid as hundreds of placed groups with a
+    /// face or a few each, and without this each of them is an open body.
+    ///
+    /// A border edge has one face of its piece. Two of them join when no third one lies there, their
+    /// corners are at most 0.00005 mm apart, and they run opposite ways, or do once whole pieces are
+    /// turned over. That is half the distance below which this reader takes two corners for one, so
+    /// that no two corners it keeps apart are both that near to a third. It is measured in the
+    /// model; where the group around the pieces is itself scaled down, it is that much less there.
+    /// Matched corners take a position that one of them has. Where one long edge faces several short ones,
+    /// it gets the corners between them, if each is that near to it and every stretch then joins.
+    ///
+    /// No hole is filled, and no face is added or stretched. The result is
+    /// [`closed`](Body::closed) by the same check as every other body, and otherwise says why not in
+    /// [`Body::open`].
+    ///
+    /// Only placements with the same parent, tag, and hidden state join, whose parts are placed
+    /// once, hold nothing else, and have only open bodies, all with one tag and hidden state. So a
+    /// component that is used many times stays one. What joined is one [`Part`], named after its
+    /// parent if it has one, and placed once under it without a transform. Paint on a placement goes
+    /// to its unpainted faces. Cylinders, when asked for, are looked for in the joined body.
+    /// [`Document::sewn`] counts what was joined.
+    pub sew: bool,
 }
 
 /// Read a `.skp` file. Never panics on bad input.

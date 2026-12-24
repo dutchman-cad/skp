@@ -51,7 +51,7 @@ holes are inside its outline and apart, and no new edge would double one. A face
 as it is. A face too thin to have a plane is left out when its outline runs back over itself,
 between corners in exactly one place, and the shell is closed without it; one in the plane of a
 neighbor may also be joined into it. In every other case the face stays and its body is not closed,
-and the cavities of such a body are bodies of their own. No corner is moved. A scaled copy from
+and the cavities of such a body are bodies of their own. No corner is moved to flatten a face. A scaled copy from
 `Document::with_rigid_placements` is checked again: a face that had a plane is bent there only when
 it is off by more, beside its size, than it was allowed, or by more than 0.0254 mm, so scaling to
 another unit changes nothing. Such a face is split in the same way, and where that is not certain its body
@@ -60,6 +60,17 @@ of its body are bodies of their own. `Document::thin_faces` and
 `Document::bent_faces` count both kinds, once per part.
 
 Neighboring faces that lie in one plane and look the same come as one face.
+
+Some programs write one solid as hundreds of placed groups with a face or a few each, and then each
+of them is an open body. `read_with` with `Options { sew: true, ..Options::default() }` joins such
+pieces into one body where their border edges coincide: the corners are at most 0.00005 mm apart, no
+third border edge lies there, and the pieces agree on which side is out, some of them turned over as
+a whole if need be. A long edge that faces a row of short ones gets the corners between them. Nothing
+is filled, so a body with a hole or a crack stays open and says so. Only placements under one parent,
+with the same tag and hidden state, are joined, and only if their parts are placed once and hold
+nothing closed and nothing nested. The new part takes the parent's name, and `Document::sewn` counts
+what was joined. In what was joined, a corner moves by the distance to the one it is matched with, at
+most 0.0001 mm.
 
 CAD kernels refuse some loops that SketchUp allows. Corners less than 0.0001 mm apart on one edge,
 at the largest size the part is placed at,
@@ -96,7 +107,8 @@ cargo run -q --release --example describe -- file.skp
 
 This prints what the reader found: the overall size, and counts of parts, placements, bodies, faces,
 colors, tags, and hidden things. It leaves out the names of parts, placements, and tags, so you can
-put the text in a bug report in place of a private file. `--names` adds them. Without `-q`, cargo
+put the text in a bug report in place of a private file. `--names` adds them, and
+`--sew` joins pieces stored in separate groups first. Without `-q`, cargo
 prints the name of the file too. If a line still names it, as after a crash, take it out. Never
 attach a private file or one from 3D Warehouse.
 

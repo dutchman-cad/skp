@@ -15,7 +15,7 @@
 mod common;
 
 use common::{number, pack, record, shape, Entry, Polygon, HEADER};
-use dutchman_skp::{read, Document, Face, Limits, Point};
+use dutchman_skp::{read, read_with, Document, Face, Limits, Options, Point};
 use openskp::zip::ZipArchive;
 use std::collections::HashMap;
 use std::io::Write;
@@ -448,6 +448,23 @@ fn check_both(document: &Document) -> Result<(), String> {
     check(&rigid, &limits).map_err(|why| format!("with rigid placements, {why}"))
 }
 
+/// Checks the same file with its pieces joined, which may take it past a limit.
+fn check_sewn(bytes: &[u8], plain: &Document) -> Result<(), String> {
+    let options = Options {
+        sew: true,
+        ..Options::default()
+    };
+    let sewn = catch_unwind(|| read_with(bytes, &limits(), &options))
+        .map_err(|_| "a panic got out of read_with, joining pieces")?;
+    let Ok(sewn) = sewn else {
+        return Ok(());
+    };
+    if sewn.sewn.pieces == 0 {
+        return ensure(sewn == *plain, "nothing was joined, but something changed");
+    }
+    check_both(&sewn).map_err(|why| format!("with pieces joined, {why}"))
+}
+
 /// Whether one case was read (true) or refused.
 fn one(target: &Target, seed: u64, step: u64, trace: bool) -> Result<bool, String> {
     let (bytes, changes) = target.changed(seed, step);
@@ -459,7 +476,10 @@ fn one(target: &Target, seed: u64, step: u64, trace: bool) -> Result<bool, Strin
     match catch_unwind(|| read(&bytes, &limits())) {
         Err(_) => Err(fail("a panic got out of read".to_owned())),
         Ok(Err(_)) => Ok(false),
-        Ok(Ok(document)) => check_both(&document).map(|()| true).map_err(fail),
+        Ok(Ok(document)) => {
+            let checked = check_both(&document).and_then(|()| check_sewn(&bytes, &document));
+            checked.map(|()| true).map_err(fail)
+        }
     }
 }
 

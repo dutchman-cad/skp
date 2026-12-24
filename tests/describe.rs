@@ -1,6 +1,6 @@
 //! Checks the text of `examples/describe.rs` on two of our own files and a document made here.
 
-use dutchman_skp::{Document, Instance, Part};
+use dutchman_skp::{Document, Instance, Part, Sewn};
 use std::ffi::OsString;
 use std::path::Path;
 
@@ -95,6 +95,24 @@ fn faces_that_lose_their_tag_or_show_are_counted() {
     ] {
         has_line(&text, line);
     }
+}
+
+#[test]
+fn what_was_joined_is_told_only_when_something_was() {
+    let doc = Document {
+        sewn: Sewn {
+            pieces: 6,
+            bodies: 1,
+        },
+        ..Document::default()
+    };
+    has_line(
+        &describe::describe(&doc, false),
+        "Joined: 6 placements into 1 body",
+    );
+    let file = fixture("open-box.skp");
+    assert_eq!(run(&["--sew", &file]).unwrap(), run(&[&file]).unwrap());
+    assert!(!run(&[&file]).unwrap().contains("Joined"));
 }
 
 #[test]

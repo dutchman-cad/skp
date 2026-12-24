@@ -6,10 +6,10 @@
 #![allow(dead_code)]
 
 use crate::common::{number, pack, placement, record, Entry, HEADER};
-use crate::random::{Definition, Face, Model, Place, Point, Shell};
+use crate::random::{Definition, Face, Line, Model, Place, Point, Shell};
 use openskp::create::{
     create, DefinitionHandle, DefinitionOptions, FaceOptions, GroupInstanceOptions,
-    InstanceOptions, LayerOptions, Matrix3x3,
+    InstanceOptions, LayerOptions, Matrix3x3, PolylineOptions,
 };
 use openskp::create_vff::{create_vff, VffCreateOptions};
 use std::collections::HashMap;
@@ -52,6 +52,16 @@ impl Handles {
             ..Default::default()
         };
         (points(&loops[0]), options)
+    }
+
+    fn line(&self, line: &Line) -> (Vec<Point>, PolylineOptions) {
+        let options = PolylineOptions {
+            closed: line.closed,
+            layer: self.tag(line.tag),
+            hidden_edges: line.hidden,
+            ..Default::default()
+        };
+        (line.points.iter().copied().map(inches).collect(), options)
     }
 
     fn component(&self, place: &Place) -> InstanceOptions {
@@ -122,6 +132,10 @@ pub fn old(model: &Model) -> Vec<u8> {
             let (points, options) = handles.face(shell, &shell.faces[face]);
             part.add_face(&points, &options).unwrap();
         }
+        for line in &definition.lines {
+            let (points, options) = handles.line(line);
+            part.add_polyline(&points, &options).unwrap();
+        }
         for place in &definition.places {
             let held = parts[place.part];
             if place.group {
@@ -138,6 +152,10 @@ pub fn old(model: &Model) -> Vec<u8> {
         let shell = &model.root.shells[shell];
         let (points, options) = handles.face(shell, &shell.faces[face]);
         skp.add_face(&points, &options).unwrap();
+    }
+    for line in &model.root.lines {
+        let (points, options) = handles.line(line);
+        skp.add_polyline(&points, &options).unwrap();
     }
     for place in &model.root.places {
         let held = parts[place.part];
@@ -186,6 +204,10 @@ pub fn packed_by_openskp(model: &Model) -> Vec<u8> {
             let (points, options) = handles.face(shell, &shell.faces[face]);
             part.add_face(&points, &options).unwrap();
         }
+        for line in &definition.lines {
+            let (points, options) = handles.line(line);
+            part.add_polyline(&points, &options).unwrap();
+        }
         for place in &definition.places {
             let held = &parts[place.part];
             if place.group {
@@ -202,6 +224,10 @@ pub fn packed_by_openskp(model: &Model) -> Vec<u8> {
         let shell = &model.root.shells[shell];
         let (points, options) = handles.face(shell, &shell.faces[face]);
         skp.add_face(&points, &options).unwrap();
+    }
+    for line in &model.root.lines {
+        let (points, options) = handles.line(line);
+        skp.add_polyline(&points, &options).unwrap();
     }
     for place in &model.root.places {
         let held = &parts[place.part];
@@ -248,8 +274,8 @@ fn drawn(tag: Option<usize>, paint: Option<usize>, hidden: bool) -> Vec<u8> {
 }
 
 /// The vertices, edges, faces, and placements of a definition. Vertices and edges get their numbers
-/// as the faces come to them, as with OpenSKP's writer. Neighbors share an edge whichever way they
-/// walk it.
+/// as the faces come to them, as with OpenSKP's writer, and those of lines follow. Neighbors share an
+/// edge whichever way they walk it. A line has a vertex of its own where it touches a shape.
 fn contents(definition: &Definition, placed: &mut usize) -> Vec<u8> {
     let mut vertices: HashMap<(usize, usize), u32> = HashMap::new();
     let mut edges: HashMap<(u32, u32), (u32, u32)> = HashMap::new();
@@ -294,6 +320,28 @@ fn contents(definition: &Definition, placed: &mut usize) -> Vec<u8> {
             parts.push(number(0xAF0D, id(MATERIALS, back)));
         }
         faces.extend(record(0xAC0D, &parts.concat()));
+    }
+    let (mut corners, mut sides) = (vertices.len(), edges.len());
+    for line in &definition.lines {
+        let first = corners;
+        corners += line.points.len();
+        let ends: Vec<u32> = (first..corners).map(|at| id(VERTICES, at)).collect();
+        for (&end, &point) in ends.iter().zip(&line.points) {
+            let at = crate::common::doubles(&inches(point));
+            let vertex = [number(0xDE05, end), record(0xC509, &at)];
+            points.extend(record(0xC409, &vertex.concat()));
+        }
+        let next = ends.iter().cycle().skip(1);
+        for (&a, &b) in ends.iter().zip(next).take(line.sides()) {
+            let side = [
+                number(0xDE05, id(EDGES, sides)),
+                number(0xB90B, a),
+                number(0xBA0B, b),
+                drawn(line.tag, None, line.hidden),
+            ];
+            lines.extend(record(0xB80B, &side.concat()));
+            sides += 1;
+        }
     }
     let mut out = [points, lines, faces].concat();
     for place in &definition.places {

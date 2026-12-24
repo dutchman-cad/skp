@@ -131,6 +131,34 @@ fn an_open_body_whose_fronts_look_out_does_not_show_its_backs() {
     }
 }
 
+/// Whatever rounding makes of the volume between them.
+#[test]
+fn two_faces_on_each_other_show_their_backs() {
+    for turn in 0..40 {
+        let at = |x: i32, y: i32, z: i32| [x, y, z].map(|value| f64::from(value % 23));
+        let mut points = [
+            at(4 + turn, 5 * turn, 9),
+            at(13, 13 + 3 * turn, 3 + turn),
+            at(1 + 7 * turn, 19, 19 + turn),
+        ];
+        let mut skp = create();
+        let blue = skp.add_material("Blue", [10, 20, 200], Some(0.25)).unwrap();
+        let mut out = skp.add_group(&GroupOptions::default()).unwrap();
+        for _ in 0..2 {
+            let options = FaceOptions {
+                back_material: Some(blue),
+                ..Default::default()
+            };
+            out.add_face(&points, &options).unwrap();
+            points.reverse();
+        }
+        out.close().unwrap();
+        let doc = dutchman_skp::read(&skp.to_bytes().unwrap(), &Limits::default()).unwrap();
+        assert!(!doc.parts[0].bodies[0].closed);
+        assert_eq!(color(&doc), BLUE, "{points:?}");
+    }
+}
+
 #[test]
 fn paint_on_a_group_stays_on_its_placement() {
     for (whole, wanted) in [(true, GREEN), (false, None)] {

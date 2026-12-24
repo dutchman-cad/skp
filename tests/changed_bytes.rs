@@ -12,10 +12,12 @@
 //! - `CHANGED_BYTES_ONLY=name:step` runs one case, with the seed that failed.
 //! - `CHANGED_BYTES_TRACE=1` names each case before it runs, for a crash that ends the process.
 
+#[path = "common/bar.rs"]
+mod bar;
 mod common;
 
 use common::{number, pack, record, shape, Entry, Polygon, HEADER};
-use dutchman_skp::{read, Document, Face, Limits, Point};
+use dutchman_skp::{read_with, Body, Document, Error, Face, Limits, Options, Point};
 use openskp::zip::ZipArchive;
 use std::collections::HashMap;
 use std::io::Write;
@@ -40,6 +42,11 @@ fn limits() -> Limits {
         max_copied_bytes: 1 << 20,
         max_depth: 8,
     }
+}
+
+/// Reads with everything reported that can be.
+fn read(bytes: &[u8], limits: &Limits) -> Result<Document, Error> {
+    read_with(bytes, limits, &Options { cylinders: true })
 }
 
 // ── changes ─────────────────────────────────────────────────────────────
@@ -232,7 +239,8 @@ fn targets_of(name: &str, file: Vec<u8>, out: &mut Vec<Target>) {
     });
 }
 
-/// Every fixture, and a packed file made here with more kinds of placement than they have.
+/// Every fixture, a packed file made here with more kinds of placement than they have, and a bar
+/// with round sides.
 fn targets() -> Vec<Target> {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
     let mut paths: Vec<_> = std::fs::read_dir(folder)
@@ -250,6 +258,7 @@ fn targets() -> Vec<Target> {
     let entries = [(b"model.dat".to_vec(), model())];
     let made = pack(&HEADER, &entries);
     targets_of("made-packed", made, &mut out);
+    targets_of("made-bent-bar", bar::bent_bar(), &mut out);
     out
 }
 
@@ -348,6 +357,38 @@ fn closes(faces: &[Face]) -> bool {
     walked.values().all(|&ways| ways == 0)
 }
 
+/// What holds for the round surfaces of a body.
+fn check_round(body: &Body) -> Result<(), String> {
+    let count = body.all_faces().count();
+    let mut standing = vec![false; count];
+    let beside = body.turned.iter().flat_map(|turned| &turned.beside);
+    let cylinders = body.cylinders.iter().chain(beside);
+    let faces = cylinders.clone().map(|cylinder| &cylinder.faces);
+    let faces = faces.chain(body.turned.iter().map(|turned| &turned.faces));
+    for &face in faces.flatten() {
+        ensure(face < count, "a round surface of a missing face")?;
+        ensure(!standing[face], "a face on two round surfaces")?;
+        standing[face] = true;
+    }
+    let round = |radius: f64| radius.is_finite() && radius > 0.0;
+    for cylinder in cylinders {
+        ensure(round(cylinder.radius), "a cylinder without a radius")?;
+    }
+    for turned in &body.turned {
+        ensure(round(turned.profile_radius), "a profile without a radius")?;
+        let ring = turned.ring_radius;
+        ensure(ring == 0.0 || round(ring), "a ring without a radius")?;
+        let vectors = [turned.center, turned.axis, turned.start];
+        let numbers = vectors.iter().flatten();
+        ensure(
+            numbers.chain([&turned.sweep]).all(|value| value.is_finite()),
+            "a surface that is not finite",
+        )?;
+        ensure(turned.rims.len() >= 3, "a surface with too few rims")?;
+    }
+    Ok(())
+}
+
 /// What holds for every document, with or without rigid placements.
 fn check(document: &Document, limits: &Limits) -> Result<(), String> {
     let parts = document.parts.len();
@@ -385,6 +426,7 @@ fn check(document: &Document, limits: &Limits) -> Result<(), String> {
     }
 
     for body in document.parts.iter().flat_map(|part| &part.bodies) {
+        check_round(body)?;
         ensure(!body.faces.is_empty(), "a body without faces")?;
         ensure(
             body.closed == body.open.is_none(),

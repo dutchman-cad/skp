@@ -1,5 +1,5 @@
-//! From a `.skp` file to triangles and to solids: the code that `docs/using.md` explains. Run it with
-//! `cargo run -q --release --example using -- <file.skp>`.
+//! From a `.skp` file to triangles and to solids: the code that `docs/using.md` explains. Run it
+//! with `cargo run -q --release --example using -- <file.skp>`.
 //!
 //! It prints counts and sizes only, and no names from the file.
 

@@ -2277,6 +2277,8 @@ mod tests {
                 layer: None,
                 hidden: false,
                 color: None,
+                material: None,
+                attributes: Vec::new(),
             });
         }
         doc.with_rigid_placements(&Limits::default()).unwrap()

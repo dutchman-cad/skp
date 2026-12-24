@@ -511,6 +511,7 @@ fn sweep(seeds: impl IntoIterator<Item = u64>) {
         looks: true,
         // Each face stays as it is, so that every lost one shows in the count.
         cuts: false,
+        lines: false,
     };
     watch_panics();
     let reader = Reader::new();

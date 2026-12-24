@@ -34,8 +34,9 @@ pub struct Wire {
     /// at the end of a closed wire. The corners of arcs are here too, so that a caller can take the
     /// points alone.
     pub points: Vec<Point>,
-    /// The last point is joined to the first. Another edge may still end at the first point, as in
-    /// a closed outline that one more line touches.
+    /// The last point is joined to the first. Other edges may still end at one of the points, as in
+    /// a closed outline that one more line touches. That is not always the first point, as no
+    /// arc runs on past the last one.
     pub closed: bool,
     /// The parts that are arcs or circles, in order along the wire. The rest is straight.
     pub arcs: Vec<WireArc>,
@@ -710,6 +711,26 @@ mod tests {
         assert_eq!(wires[0].arcs.len(), 1);
         assert_eq!(wires[0].arcs[0].segments.len(), 12);
         check_arcs(&wires[0]);
+    }
+
+    #[test]
+    fn a_line_that_touches_an_outline_inside_an_arc_leaves_both_whole() {
+        let mut drawing = Drawing::default();
+        let points = drawing.arc([0.0; 3], 10.0, PI, 12);
+        drawing.line(&[points[12], [-10.0, -5.0, 0.0], [10.0, -5.0, 0.0], points[0]]);
+        // Three edges meet in the middle of the arc, so the outline is walked from there.
+        drawing.line(&[points[6], [0.0, 30.0, 0.0]]);
+        let wires = drawing.wires();
+        assert_eq!(wires.len(), 2);
+        let outline = wires.iter().find(|wire| wire.closed).unwrap();
+        assert_eq!(outline.points.len(), 15);
+        assert_eq!(outline.arcs.len(), 1);
+        assert_eq!(outline.arcs[0].segments.len(), 12);
+        assert!((outline.arcs[0].sweep - PI).abs() < 1e-9);
+        check_arcs(outline);
+        assert!(!near(outline.points[0], points[6]));
+        let line = wires.iter().find(|wire| !wire.closed).unwrap();
+        assert_eq!(line.points.len(), 2);
     }
 
     #[test]

@@ -447,7 +447,10 @@ static OURS_PANICKED: AtomicBool = AtomicBool::new(false);
 fn watch_panics() {
     let before = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |panic| {
-        if panic.location().is_some_and(|at| Path::new(at.file()).starts_with("src")) {
+        if panic
+            .location()
+            .is_some_and(|at| Path::new(at.file()).starts_with("src"))
+        {
             OURS_PANICKED.store(true, Ordering::Relaxed);
         }
         before(panic);

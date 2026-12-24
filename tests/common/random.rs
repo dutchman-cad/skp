@@ -170,6 +170,47 @@ pub struct Shell {
     pub holder: Option<usize>,
 }
 
+impl Shell {
+    /// Whether the fronts of an open shell clearly look out: none is the other way around, and the
+    /// volume the faces bound is above zero from every point of the box around them.
+    pub fn fronts_look_out(&self) -> bool {
+        if self.faces.iter().any(|face| face.flipped) {
+            return false;
+        }
+        let at = |corner: usize| self.corners[corner];
+        let used = || {
+            let loops = self.faces.iter().flat_map(|face| &face.loops);
+            loops.flatten().map(|&corner| at(corner))
+        };
+        let end = |axis: usize, pick: fn(f64, f64) -> f64| {
+            used().map(|point| point[axis]).reduce(pick).unwrap()
+        };
+        let low: Point = std::array::from_fn(|axis| end(axis, f64::min));
+        let high: Point = std::array::from_fn(|axis| end(axis, f64::max));
+        let from_middle = |corner: usize| -> Point {
+            std::array::from_fn(|axis| at(corner)[axis] - (low[axis] + high[axis]) / 2.0)
+        };
+        // Six times the volume seen from the middle, and twice the area that nothing is across from.
+        let (mut volume, mut left) = (0.0, [0.0; 3]);
+        for around in self.faces.iter().flat_map(|face| &face.loops) {
+            let first = from_middle(around[0]);
+            for (&a, &b) in around.iter().zip(around.iter().cycle().skip(1)) {
+                let (a, b) = (from_middle(a), from_middle(b));
+                for axis in 0..3 {
+                    let (next, last) = ((axis + 1) % 3, (axis + 2) % 3);
+                    let area = a[next] * b[last] - a[last] * b[next];
+                    volume += first[axis] * area;
+                    left[axis] += area;
+                }
+            }
+        }
+        let most: f64 = (0..3)
+            .map(|axis| (high[axis] - low[axis]) / 2.0 * left[axis].abs())
+            .sum();
+        volume > 1.1 * most
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Place {
     /// The part that is placed.

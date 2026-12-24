@@ -284,11 +284,14 @@ fn wanted_look(model: &Model, shell: &Shell) -> Look {
     let tag = shell.faces[0].look.tag;
     let shared = shell.faces.iter().all(|face| face.look.tag == tag);
     let hidden = shell.faces.iter().all(|face| model.is_hidden(face));
+    let outward = shell.fronts_look_out();
     let faces = model.joined(shell).into_iter().map(|face| {
         if shell.closed {
             model.paint(face.look.outside)
+        } else if outward {
+            model.paint(face.front())
         } else {
-            // Both sides of an open shell show, and the front counts first.
+            // Both sides of any other open shell show, and the front counts first.
             model.paint(face.front().or(face.back()))
         }
     });

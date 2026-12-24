@@ -12,7 +12,7 @@ use std::fmt::Write as _;
 use std::io::Write as _;
 use std::process::ExitCode;
 
-use dutchman_skp::{Document, Limits, OpenReason};
+use dutchman_skp::{Document, GuideShape, Limits, OpenReason};
 
 #[path = "common/placed.rs"]
 mod placed;
@@ -176,6 +176,22 @@ pub fn describe(doc: &Document, names: bool) -> String {
         dimensions().count(),
         dimensions().filter(|dimension| dimension.hidden).count(),
         dimensions().filter(|dimension| dimension.text.is_some()).count()
+    ));
+
+    let guides = || doc.parts.iter().flat_map(|part| &part.guides);
+    let points = guides().filter(|guide| matches!(guide.shape, GuideShape::Point(_)));
+    line(format_args!(
+        "Guides: {}, {} of them points, {} hidden",
+        guides().count(),
+        points.count(),
+        guides().filter(|guide| guide.hidden).count()
+    ));
+    let planes = || doc.parts.iter().flat_map(|part| &part.section_planes);
+    line(format_args!(
+        "Section planes: {}, {} known to be active, {} hidden",
+        planes().count(),
+        planes().filter(|plane| plane.active == Some(true)).count(),
+        planes().filter(|plane| plane.hidden).count()
     ));
 
     let tags = tags(doc);

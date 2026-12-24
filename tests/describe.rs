@@ -1,6 +1,6 @@
 //! Checks the text of `examples/describe.rs` on two of our own files and a document made here.
 
-use dutchman_skp::{Dimension, Document, Instance, Material, Note, Part};
+use dutchman_skp::{Dimension, Document, Instance, Material, Note, Part, SectionPlane};
 use std::ffi::OsString;
 use std::path::Path;
 
@@ -45,6 +45,8 @@ fn hidden_and_tagged_boxes_are_counted_and_not_named() {
         "Materials: 0, 0 of them with a picture",
         "Texts: 0, 0 of them hidden",
         "Dimensions: 0, 0 of them hidden, 0 with a typed text",
+        "Guides: 0, 0 of them points, 0 hidden",
+        "Section planes: 0, 0 known to be active, 0 hidden",
         "Tags on placements and whole bodies: 2",
         "  Tag 1: 1 placement, 1 body",
         "  Tag 2: 0 placements, 1 body",
@@ -122,6 +124,11 @@ fn a_name_can_not_add_a_line_or_a_control_character() {
                 text: Some(name.into()),
                 ..Dimension::default()
             }],
+            section_planes: vec![SectionPlane {
+                name: Some(name.into()),
+                active: Some(true),
+                ..SectionPlane::default()
+            }],
             ..Part::default()
         }],
         instances: vec![Instance {
@@ -153,6 +160,7 @@ fn a_name_can_not_add_a_line_or_a_control_character() {
         &counts,
         "Dimensions: 1, 0 of them hidden, 1 with a typed text",
     );
+    has_line(&counts, "Section planes: 1, 1 known to be active, 0 hidden");
     assert!(!counts.contains("Secret"));
     let named = describe::describe(&doc, true);
     let escaped = r#""Secret\nFaces: 9\u{1b}[2J\u{202e}""#;

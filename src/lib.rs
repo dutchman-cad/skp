@@ -23,6 +23,7 @@ mod cylinders;
 mod dimensions;
 mod flat;
 mod folders;
+mod guides;
 mod header;
 mod info;
 mod left_out;
@@ -44,6 +45,7 @@ use std::fmt;
 
 pub use cylinders::Cylinder;
 pub use dimensions::{Dimension, Offset};
+pub use guides::{Guide, GuideShape, SectionPlane};
 pub use info::Unit;
 pub use left_out::LeftOut;
 pub use materials::Material;
@@ -134,6 +136,9 @@ pub struct Part {
     pub notes: Vec<Note>,
     /// The linear dimensions drawn in it.
     pub dimensions: Vec<Dimension>,
+    /// The guides drawn in it, points first and then lines.
+    pub guides: Vec<Guide>,
+    pub section_planes: Vec<SectionPlane>,
 }
 
 /// A placement of a [`Part`]. `parent` is the instance it is nested in (`None` at the model

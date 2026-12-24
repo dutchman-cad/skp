@@ -6,7 +6,7 @@ use std::fmt;
 use openskp::{Definition, EntityId, SkpModel};
 
 use crate::Part;
-use crate::{dimensions, header, notes};
+use crate::{dimensions, guides, header, notes};
 
 /// How much of what a file holds is left out of the [`Document`](crate::Document), by kind.
 ///
@@ -29,9 +29,11 @@ pub struct LeftOut {
     /// don't know. The others are in [`Part::dimensions`](crate::Part::dimensions). OpenSKP doesn't
     /// read those of radius and diameter, which are not counted.
     pub dimensions: usize,
-    /// Guide lines and guide points.
+    /// Guide lines and guide points without a usable place or direction. The others are in
+    /// [`Part::guides`](crate::Part::guides).
     pub guides: usize,
-    /// Section planes.
+    /// Section planes without a usable place or direction. The others are in
+    /// [`Part::section_planes`](crate::Part::section_planes).
     pub section_planes: usize,
     /// Saved scenes.
     pub scenes: usize,
@@ -91,6 +93,8 @@ impl LeftOut {
         for part in parts {
             self.texts += part.notes.len();
             self.dimensions += part.dimensions.len();
+            self.guides += part.guides.len();
+            self.section_planes += part.section_planes.len();
         }
         self
     }
@@ -113,8 +117,9 @@ impl LeftOut {
             .filter(|dimension| dimensions::place(dimension, older).is_none());
         self.dimensions += lost.count()
             + (definition.unresolved_dimension_count).saturating_sub(unresolved);
-        self.guides += definition.construction_lines.len() + definition.construction_points.len();
-        self.section_planes += definition.section_planes.len();
+        let (guides, planes) = guides::lost(definition);
+        self.guides += guides;
+        self.section_planes += planes;
     }
 }
 

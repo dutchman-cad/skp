@@ -15,7 +15,7 @@
 mod common;
 
 use common::{number, pack, record, shape, Entry, Polygon, HEADER};
-use dutchman_skp::{read, Document, Face, Limits, Point};
+use dutchman_skp::{read, Document, Face, GuideShape, Label, Limits, Offset, Point};
 use openskp::zip::ZipArchive;
 use std::collections::HashMap;
 use std::io::Write;
@@ -384,6 +384,61 @@ fn check(document: &Document, limits: &Limits) -> Result<(), String> {
         ensure(last_row == [0.0, 0.0, 0.0, 1.0], "not an affine transform")?;
     }
 
+    let finite = |points: &[Point]| points.iter().flatten().all(|value| value.is_finite());
+    let materials = document.materials.len();
+    let known = |material: Option<usize>| material.is_none_or(|index| index < materials);
+    for part in &document.parts {
+        let faces = part.bodies.iter().flat_map(|body| body.all_faces());
+        ensure(
+            faces.into_iter().all(|face| known(face.material)),
+            "a face with a material that is not there",
+        )?;
+        for note in &part.notes {
+            ensure(finite(note.at.as_slice()), "a text about no point")?;
+            let sound = match note.label {
+                None => true,
+                Some(Label::At(point)) => finite(&[point]),
+                Some(Label::View(at) | Label::Screen(at)) => at.iter().all(|v| v.is_finite()),
+            };
+            ensure(sound, "a text that is at no place")?;
+        }
+        for dimension in &part.dimensions {
+            let sound = finite(&dimension.ends)
+                && finite(dimension.along.as_slice())
+                && dimension.length.is_finite()
+                && match dimension.offset {
+                    None => true,
+                    Some(Offset::By(by)) => finite(&[by]),
+                    Some(Offset::Distance(distance)) => distance.is_finite(),
+                };
+            ensure(sound, "a dimension with a number that is not finite")?;
+        }
+        for guide in &part.guides {
+            let sound = match guide.shape {
+                GuideShape::Point(point) => finite(&[point]),
+                GuideShape::Line {
+                    through,
+                    direction,
+                    ends,
+                } => {
+                    let ends = ends.iter().flatten().all(|&end| finite(&[end]));
+                    ends && finite(&[through, direction])
+                }
+            };
+            ensure(sound, "a guide with a number that is not finite")?;
+        }
+        let mut active = 0;
+        for plane in &part.section_planes {
+            ensure(finite(&[plane.point, plane.normal]), "a plane at no place")?;
+            active += usize::from(plane.active == Some(true));
+        }
+        ensure(active <= 1, "a part with two active section planes")?;
+    }
+    ensure(
+        document.instances.iter().all(|placed| known(placed.material)),
+        "a placement with a material that is not there",
+    )?;
+
     for body in document.parts.iter().flat_map(|part| &part.bodies) {
         ensure(!body.faces.is_empty(), "a body without faces")?;
         ensure(
@@ -433,7 +488,14 @@ fn check_both(document: &Document) -> Result<(), String> {
         let cavities = body.cavities.iter().map(|cavity| &cavity.layer);
         std::iter::once(&body.layer).chain(cavities).flatten()
     });
-    let names: usize = instance_names.chain(body_names).map(String::len).sum();
+    let texts = document.parts.iter().flat_map(|part| {
+        let notes = part.notes.iter().map(|note| &note.text);
+        let dimensions = part.dimensions.iter().filter_map(|found| found.text.as_ref());
+        notes.chain(dimensions).chain(&part.description)
+    });
+    let materials = document.materials.iter().map(|material| &material.name);
+    let names = instance_names.chain(body_names).chain(texts).chain(materials);
+    let names: usize = names.map(String::len).sum();
     ensure(names <= limits.max_name_bytes, "too many bytes of names")?;
 
     let rigid = catch_unwind(AssertUnwindSafe(|| document.with_rigid_placements(&limits)))

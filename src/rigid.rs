@@ -5,9 +5,10 @@ use std::collections::{HashMap, HashSet};
 
 use crate::flat::{self, copy_flaw, flaw};
 use crate::loops::{self, Check, MOST_COMPARED, SHORT};
+use crate::map::cross;
 use crate::{
-    Body, Cavity, Cylinder, Dimension, Document, Error, Face, Instance, Limits, Note, Open,
-    OpenReason, Part, Point,
+    Body, Cavity, Cylinder, Dimension, Document, Error, Face, Guide, Instance, Limits, Note, Open,
+    OpenReason, Part, Point, SectionPlane,
 };
 
 pub(crate) type Linear = [[f64; 3]; 3];
@@ -222,7 +223,10 @@ fn bytes(part: &Part) -> usize {
     let texts = part.name.len() + texts.map(String::len).sum::<usize>();
     let notes = part.notes.iter().map(Note::bytes).sum::<usize>();
     let dimensions = part.dimensions.iter().map(Dimension::bytes).sum::<usize>();
-    size_of::<Part>() + texts + notes + dimensions + bodies.sum::<usize>()
+    let guides = part.guides.iter().map(Guide::bytes).sum::<usize>();
+    let planes = part.section_planes.iter().map(SectionPlane::bytes);
+    let drawn = notes + dimensions + guides + planes.sum::<usize>();
+    size_of::<Part>() + texts + drawn + bodies.sum::<usize>()
 }
 
 fn broken() -> Error {
@@ -282,6 +286,12 @@ fn scaled(
         }
         for dimension in &mut part.dimensions {
             dimension.rescale(rest, scale)?;
+        }
+        for guide in &mut part.guides {
+            guide.rescale(rest)?;
+        }
+        for plane in &mut part.section_planes {
+            plane.rescale(rest)?;
         }
     }
     {
@@ -597,6 +607,15 @@ pub(crate) fn unit_of(p: Point) -> Option<Point> {
 /// The direction something that runs along `p` has after a scale.
 pub(crate) fn direction(scale: &Linear, p: Point) -> Option<Point> {
     unit_of(apply(scale, p))
+}
+
+/// The direction a plane facing `p` faces after a scale. It stays square to the plane, which `p`
+/// itself, moved along, would not.
+pub(crate) fn normal(scale: &Linear, p: Point) -> Option<Point> {
+    let largest = scale.as_flattened().iter().fold(0.0, |most: f64, value| most.max(value.abs()));
+    // Its products are then no larger than one.
+    let [x, y, z] = columns(&scale.map(|row| row.map(|value| value / largest)));
+    unit_of(apply(&columns(&[cross(y, z), cross(z, x), cross(x, y)]), p))
 }
 
 /// `p` at length one, or nothing when it is too short beside `largest` to have a direction.

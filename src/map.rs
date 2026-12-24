@@ -9,6 +9,7 @@ use openskp::{CoEdge, Definition, EntityId, SkpModel};
 use crate::cylinders;
 use crate::dimensions;
 use crate::flat;
+use crate::guides;
 use crate::header;
 use crate::info;
 use crate::loops;
@@ -102,6 +103,7 @@ fn holds_any(definition: &Definition, older: bool) -> bool {
     !definition.faces.is_empty()
         || texts.any(|text| notes::place(text).is_some())
         || dimensions.any(|dimension| dimensions::place(dimension, older).is_some())
+        || guides::returned(definition) > 0
 }
 
 /// One placement still to visit.
@@ -336,6 +338,8 @@ fn part(
         bodies: bodies(definition, faces, (&stuck, limit), look.tags, budget)?,
         notes: notes::read(definition, look.tags, budget)?,
         dimensions: dimensions::read(definition, look.older, look.tags, budget)?,
+        guides: guides::read_guides(definition, look.tags, budget)?,
+        section_planes: guides::read_planes(definition, look.older, look.tags, budget)?,
     })
 }
 

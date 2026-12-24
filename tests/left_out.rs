@@ -4,7 +4,7 @@
 mod common;
 
 use common::{doubles, number, pack, record, shape, Polygon, HEADER};
-use dutchman_skp::{read, Document, Error, Label, LeftOut, Limits};
+use dutchman_skp::{read, Document, Error, GuideShape, Label, LeftOut, Limits};
 use openskp::create::{
     create, DefinitionOptions, DimensionOptions, FaceOptions, GuideOptions, InstanceOptions,
     PolylineOptions, SkpBuilder, TextOptions, TextureMaterialOptions,
@@ -66,8 +66,6 @@ fn each_kind_in_a_part_placed_three_times_counts_once() {
     let expected = LeftOut {
         textures: 1,
         edges: 2,
-        guides: 2,
-        section_planes: 1,
         ..LeftOut::default()
     };
     assert_eq!(document.left_out, expected);
@@ -79,6 +77,22 @@ fn each_kind_in_a_part_placed_three_times_counts_once() {
     assert_eq!(dimension.ends, [[0.0; 3], [254.0, 0.0, 0.0]]);
     assert!((dimension.length - 254.0).abs() < 1e-9);
     assert_eq!((&dimension.text, dimension.hidden), (&None, false));
+    let [point, line] = part.guides.as_slice() else {
+        panic!("{:?}", part.guides);
+    };
+    assert_eq!(point.shape, GuideShape::Point([127.0; 3]));
+    let endless = GuideShape::Line {
+        through: [0.0; 3],
+        direction: [0.0, 0.0, 1.0],
+        ends: [None, None],
+    };
+    assert_eq!(line.shape, endless);
+    let plane = &part.section_planes[0];
+    assert_eq!(plane.normal, [0.0, 0.0, 1.0]);
+    let [x, y, z] = plane.point;
+    assert!(x == 0.0 && y == 0.0 && (z - 25.4).abs() < 1e-9);
+    // OpenSKP doesn't read which one is active in this format.
+    assert_eq!(plane.active, None);
 }
 
 #[test]
@@ -166,19 +180,26 @@ fn packed(more: &[u8]) -> Result<Document, Error> {
 }
 
 #[test]
-fn section_planes_of_packed_files_are_counted_and_their_records_checked() {
+fn section_planes_of_packed_files_are_returned_and_their_records_checked() {
     let plane = [
         number(0xDE05, 900),
         record(0x5D44, &doubles(&[0.0, 0.0, 1.0, -5.0])),
         record(0x5E44, b"Section"),
         record(0x5F44, b"1"),
     ];
-    let expected = LeftOut {
-        section_planes: 1,
-        ..LeftOut::default()
-    };
     let whole = record(0x9313, &record(0x5C44, &plane.concat()));
-    assert_eq!(packed(&whole).unwrap().left_out, expected);
+    let active = record(0x9413, &900_u16.to_le_bytes());
+    for (more, wanted) in [(&[][..], false), (&active[..], true)] {
+        let document = packed(&[&whole[..], more].concat()).unwrap();
+        assert_eq!(document.left_out, LeftOut::default());
+        let [plane] = document.parts[0].section_planes.as_slice() else {
+            panic!("{:?}", document.parts[0].section_planes);
+        };
+        assert_eq!(plane.name.as_deref(), Some("Section"));
+        assert_eq!(plane.symbol.as_deref(), Some("1"));
+        assert_eq!(plane.active, Some(wanted));
+        assert_eq!((plane.point, plane.normal), ([0.0, 0.0, 127.0], [0.0, 0.0, 1.0]));
+    }
 
     // The last record of the plane says it is longer than what holds it.
     let mut damaged = whole;

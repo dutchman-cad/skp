@@ -2,7 +2,7 @@
 //! doesn't write but SketchUp does. The bytes of the writer are changed here into those shapes, as
 //! OpenSKP's own tests do.
 
-use dutchman_skp::{read, Document, LeftOut, Limits};
+use dutchman_skp::{read, Document, GuideShape, LeftOut, Limits};
 use openskp::create::{create, FaceOptions, GuideOptions};
 
 fn find(bytes: &[u8], part: &[u8]) -> usize {
@@ -65,11 +65,14 @@ fn what_follows_a_guide_line_is_read_when_it_was_written_before() {
         bytes[count_at..count_at + 4].copy_from_slice(&(count + 1).to_le_bytes());
         let document = document(&bytes);
         assert_eq!(loose_faces(&document), 2);
-        let expected = LeftOut {
-            guides: 1,
-            ..LeftOut::default()
+        assert_eq!(document.left_out, LeftOut::default());
+        let guides = &document.parts[document.root.unwrap()].guides;
+        let line = GuideShape::Line {
+            through: [0.0; 3],
+            direction: [1.0, 0.0, 0.0],
+            ends: [Some([0.0; 3]), Some([12.0 * 25.4, 0.0, 0.0])],
         };
-        assert_eq!(document.left_out, expected);
+        assert!(guides.len() == 1 && guides[0].shape == line, "{guides:?}");
     }
 }
 

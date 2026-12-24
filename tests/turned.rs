@@ -12,7 +12,10 @@ fn a_bent_bar_from_a_file_is_part_of_a_torus_only_when_asked_for() {
     let bytes = bar::bent_bar();
     let limits = Limits::default();
     let plain = read(&bytes, &limits).unwrap();
-    let options = Options { cylinders: true };
+    let options = Options {
+        cylinders: true,
+        ..Options::default()
+    };
     let round = read_with(&bytes, &limits, &options).unwrap();
     let body = |doc: &dutchman_skp::Document| doc.parts[0].bodies[0].clone();
     assert!(body(&plain).turned.is_empty());

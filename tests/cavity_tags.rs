@@ -47,6 +47,7 @@ fn a_cavity_keeps_its_own_tag_after_another_is_removed() {
             hidden: false,
             color: None,
             material: None,
+            attributes: Vec::new(),
         }],
         ..Document::default()
     };

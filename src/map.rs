@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use openskp::{CoEdge, Definition, EntityId, SkpModel};
 
+use crate::attributes;
 use crate::cylinders;
 use crate::dimensions;
 use crate::flat;
@@ -61,6 +62,7 @@ pub(crate) fn document(
     let look = Look::new(model, &tags);
     let mut budget = Budget::new(limits);
     budget.cylinder_work = options.cylinders.then_some(0);
+    budget.attributes = options.attributes;
     doc.name = budget.stated(&model.name)?;
     doc.description = budget.stated(&model.description)?;
     doc.materials = materials::read(model, &mut budget)?;
@@ -173,6 +175,7 @@ fn place(
             hidden: next.placement.hidden || tags.hidden(tag),
             color: paint.map(|paint| paint.color),
             material: paint.map(|paint| paint.material),
+            attributes: attributes::read(&next.placement.attribute_dictionaries, budget)?,
         });
         push_children(
             model,
@@ -186,7 +189,8 @@ fn place(
     }
     let scales = loops::scales(&doc.instances, first + found.len());
     for (definition, &scale) in found.into_iter().zip(scales.iter().skip(first)) {
-        let made = part(definition, &definition.name, look, budget, scale)?;
+        let mut made = part(definition, &definition.name, look, budget, scale)?;
+        made.attributes = attributes::read(&definition.parsed_dictionaries, budget)?;
         doc.parts.push(made);
     }
     Ok(scales.into_iter().map(loops::short_at).collect())
@@ -340,6 +344,8 @@ fn part(
         dimensions: dimensions::read(definition, look.older, look.tags, budget)?,
         guides: guides::read_guides(definition, look.tags, budget)?,
         section_planes: guides::read_planes(definition, look.older, look.tags, budget)?,
+        // Those of a component are added where it is placed.
+        attributes: Vec::new(),
     })
 }
 

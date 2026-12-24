@@ -1454,6 +1454,7 @@ mod tests {
                 hidden: false,
                 color: None,
                 material: None,
+                attributes: Vec::new(),
             }],
             ..Document::default()
         };

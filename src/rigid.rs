@@ -3,6 +3,7 @@
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 
+use crate::attributes::AttributeSet;
 use crate::flat::{self, copy_flaw, flaw};
 use crate::loops::{self, Check, MOST_COMPARED, SHORT};
 use crate::map::cross;
@@ -226,7 +227,9 @@ fn bytes(part: &Part) -> usize {
     let guides = part.guides.iter().map(Guide::bytes).sum::<usize>();
     let planes = part.section_planes.iter().map(SectionPlane::bytes);
     let drawn = notes + dimensions + guides + planes.sum::<usize>();
-    size_of::<Part>() + texts + drawn + bodies.sum::<usize>()
+    let attributes = part.attributes.iter().map(AttributeSet::bytes);
+    let attributes = attributes.sum::<usize>();
+    size_of::<Part>() + texts + drawn + attributes + bodies.sum::<usize>()
 }
 
 fn broken() -> Error {
@@ -671,6 +674,7 @@ mod tests {
             hidden: false,
             color: None,
             material: None,
+            attributes: Vec::new(),
         }
     }
 

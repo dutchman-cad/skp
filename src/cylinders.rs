@@ -869,7 +869,10 @@ mod tests {
         fn read(self, cylinders: bool) -> Document {
             let mut model = SkpModel::default();
             *model.root_mut() = self.definition;
-            let options = Options { cylinders };
+            let options = Options {
+                cylinders,
+                ..Options::default()
+            };
             crate::map::document(&model, &Limits::default(), &options).unwrap()
         }
 
@@ -1216,6 +1219,7 @@ mod tests {
                 hidden: false,
                 color: None,
                 material: None,
+                attributes: Vec::new(),
             });
         }
         let rigid = doc.with_rigid_placements(&Limits::default()).unwrap();

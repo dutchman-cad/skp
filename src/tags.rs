@@ -111,6 +111,10 @@ pub(crate) struct Budget {
     /// so one long name in a small file can add up to more than fits in memory.
     used: usize,
     limit: usize,
+    /// Whether attributes are asked for, how many there are so far, and how many there may be.
+    pub(crate) attributes: bool,
+    attributes_used: usize,
+    attribute_limit: usize,
     /// Steps spent to match cavities to bodies.
     pub(crate) cavity_work: usize,
     /// Steps spent to check cylinders, when they are asked for.
@@ -139,6 +143,9 @@ impl Budget {
         Self {
             used: 0,
             limit: limits.max_name_bytes,
+            attributes: false,
+            attributes_used: 0,
+            attribute_limit: limits.max_attributes,
             cavity_work: 0,
             cylinder_work: None,
             unnamed_tags: 0,
@@ -176,6 +183,18 @@ impl Budget {
     /// [`Budget::keep`] for a text that is always there, if only empty.
     pub(crate) fn text(&mut self, text: &str) -> Result<String, Error> {
         Ok(self.keep(Some(text))?.unwrap_or_default())
+    }
+
+    /// Counts one more attribute, or set of them, before it is copied.
+    pub(crate) fn attribute(&mut self) -> Result<(), Error> {
+        self.attributes_used = self.attributes_used.saturating_add(1);
+        if self.attributes_used > self.attribute_limit {
+            return Err(Error::TooComplex {
+                what: "attributes",
+                limit: self.attribute_limit as u64,
+            });
+        }
+        Ok(())
     }
 }
 

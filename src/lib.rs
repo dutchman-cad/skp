@@ -19,6 +19,7 @@
     )
 )]
 
+mod attributes;
 mod cylinders;
 mod dimensions;
 mod flat;
@@ -43,6 +44,7 @@ mod tags;
 
 use std::fmt;
 
+pub use attributes::{AttributeSet, Value};
 pub use cylinders::Cylinder;
 pub use dimensions::{Dimension, Offset};
 pub use guides::{Guide, GuideShape, SectionPlane};
@@ -139,6 +141,10 @@ pub struct Part {
     /// The guides drawn in it, points first and then lines.
     pub guides: Vec<Guide>,
     pub section_planes: Vec<SectionPlane>,
+    /// The attributes of the component itself, which all its placements share, if
+    /// [`Options::attributes`] asks for them. A copy at another scale keeps their values. Those of
+    /// the model are not returned, so the part [`Document::root`] has none.
+    pub attributes: Vec<AttributeSet>,
 }
 
 /// A placement of a [`Part`]. `parent` is the instance it is nested in (`None` at the model
@@ -160,6 +166,8 @@ pub struct Instance {
     pub color: Option<[u8; 4]>,
     /// The material that color is of, as its place in [`Document::materials`].
     pub material: Option<usize>,
+    /// The attributes of this placement alone, if [`Options::attributes`] asks for them.
+    pub attributes: Vec<AttributeSet>,
 }
 
 /// What a `.skp` file holds, in millimeters.
@@ -300,8 +308,11 @@ pub struct Limits {
     /// Placed components, counting each one inside every copy of what holds it.
     pub max_instances: usize,
     /// Bytes of names, descriptions, and texts, those of tags and materials included, over all
-    /// placed components.
+    /// placed components. With [`Options::attributes`], those of attributes count here too.
     pub max_name_bytes: usize,
+    /// Attributes over all parts and placed components, when [`Options::attributes`] asks for them.
+    /// Each set counts as one, and so does each value, those in lists included.
+    pub max_attributes: usize,
     /// Memory for the copies [`Document::with_rigid_placements`] makes of parts at other scales.
     pub max_copied_bytes: usize,
     /// How deep components may nest.
@@ -315,17 +326,22 @@ impl Default for Limits {
             max_unpacked_bytes: 1 << 30,
             max_instances: 1_000_000,
             max_name_bytes: 64 << 20,
+            max_attributes: 1_000_000,
             max_copied_bytes: 1 << 30,
             max_depth: 100,
         }
     }
 }
 
-/// What to report beyond the flat faces. Nothing by default.
+/// What more to report. Nothing by default.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Options {
     /// Report the right circular cylinders the file states, in [`Body::cylinders`].
     pub cylinders: bool,
+    /// Report the attributes of components and placements, in [`Part::attributes`] and
+    /// [`Instance::attributes`]. Programs and people store what they like there, such as prices and
+    /// names, so they can hold private data that nothing on the screen shows.
+    pub attributes: bool,
 }
 
 /// Read a `.skp` file. Never panics on bad input.

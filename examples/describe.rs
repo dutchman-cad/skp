@@ -4,7 +4,7 @@
 //! By default the text has counts and sizes only, and no names of parts, placements, tags, or
 //! materials, so that it can be sent in place of a private file. `--names` adds the names. Without
 //! `-q`, cargo also prints the name of the file. A file that is refused gives the error alone, and
-//! exit code 1.
+//! exit code 1. Attributes are counted and never shown, not even with `--names`.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsString;
@@ -12,7 +12,7 @@ use std::fmt::Write as _;
 use std::io::Write as _;
 use std::process::ExitCode;
 
-use dutchman_skp::{Document, GuideShape, Limits, OpenReason};
+use dutchman_skp::{Document, GuideShape, Limits, OpenReason, Options};
 
 #[path = "common/placed.rs"]
 mod placed;
@@ -48,7 +48,11 @@ pub fn run(args: &[OsString]) -> Result<String, (u8, String)> {
     let names = !flags.is_empty();
     let bytes =
         std::fs::read(file).map_err(|why| (1_u8, format!("the file can't be read: {why}")))?;
-    let doc = dutchman_skp::read(&bytes, &Limits::default())
+    let options = Options {
+        attributes: true,
+        ..Options::default()
+    };
+    let doc = dutchman_skp::read_with(&bytes, &Limits::default(), &options)
         .map_err(|why| (1_u8, refusal(&why.to_string(), names)))?;
     Ok(describe(&doc, names))
 }
@@ -192,6 +196,20 @@ pub fn describe(doc: &Document, names: bool) -> String {
         planes().count(),
         planes().filter(|plane| plane.active == Some(true)).count(),
         planes().filter(|plane| plane.hidden).count()
+    ));
+
+    // Only counted, even with names: they can hold private data that SketchUp doesn't show.
+    let on_parts = || doc.parts.iter().flat_map(|part| &part.attributes);
+    let on_placements = || {
+        let placed = doc.instances.iter();
+        placed.flat_map(|instance| &instance.attributes)
+    };
+    line(format_args!(
+        "Attributes: {} on parts and {} on placements, in {} and {}",
+        on_parts().map(|set| set.values.len()).sum::<usize>(),
+        on_placements().map(|set| set.values.len()).sum::<usize>(),
+        count(on_parts().count(), "set", "sets"),
+        count(on_placements().count(), "set", "sets"),
     ));
 
     let tags = tags(doc);

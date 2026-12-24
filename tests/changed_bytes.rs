@@ -15,7 +15,10 @@
 mod common;
 
 use common::{number, pack, record, shape, Entry, Polygon, HEADER};
-use dutchman_skp::{read, Document, Face, GuideShape, Label, Limits, Offset, Point};
+use dutchman_skp::{
+    read, read_with, AttributeSet, Document, Face, GuideShape, Label, Limits, Offset, Options, Point,
+    Value,
+};
 use openskp::zip::ZipArchive;
 use std::collections::HashMap;
 use std::io::Write;
@@ -37,6 +40,7 @@ fn limits() -> Limits {
         max_unpacked_bytes: 1 << 20,
         max_instances: 1000,
         max_name_bytes: 4096,
+        max_attributes: 200,
         max_copied_bytes: 1 << 20,
         max_depth: 8,
     }
@@ -348,6 +352,39 @@ fn closes(faces: &[Face]) -> bool {
     walked.values().all(|&ways| ways == 0)
 }
 
+/// Adds the attributes to the number and the bytes so far. False when a number is not finite.
+fn count_value(value: &Value, number: &mut usize, bytes: &mut usize) -> bool {
+    *number += 1;
+    match value {
+        Value::Text(text) => {
+            *bytes += text.len();
+            true
+        }
+        Value::Number(value) | Value::Length(value) => value.is_finite(),
+        Value::Point(values) | Value::Vector(values) => values.iter().all(|v| v.is_finite()),
+        Value::List(items) => items.iter().all(|item| count_value(item, number, bytes)),
+        Value::Nothing | Value::Whole(_) | Value::Flag(_) | Value::Time(_) => true,
+    }
+}
+
+/// The number of attributes in the document, and the bytes of their names and texts.
+fn count_attributes(document: &Document) -> Result<(usize, usize), String> {
+    let (mut number, mut bytes) = (0, 0);
+    let parts = document.parts.iter().flat_map(|part| &part.attributes);
+    let placed = document.instances.iter();
+    let placed = placed.flat_map(|instance| &instance.attributes);
+    for AttributeSet { name, values } in parts.chain(placed) {
+        number += 1;
+        bytes += name.len();
+        for (name, value) in values {
+            bytes += name.len();
+            let sound = count_value(value, &mut number, &mut bytes);
+            ensure(sound, "an attribute with a number that is not finite")?;
+        }
+    }
+    Ok((number, bytes))
+}
+
 /// What holds for every document, with or without rigid placements.
 fn check(document: &Document, limits: &Limits) -> Result<(), String> {
     let parts = document.parts.len();
@@ -495,7 +532,9 @@ fn check_both(document: &Document) -> Result<(), String> {
     });
     let materials = document.materials.iter().map(|material| &material.name);
     let names = instance_names.chain(body_names).chain(texts).chain(materials);
-    let names: usize = names.map(String::len).sum();
+    let (number, bytes) = count_attributes(document)?;
+    ensure(number <= limits.max_attributes, "too many attributes")?;
+    let names = names.map(String::len).sum::<usize>() + bytes;
     ensure(names <= limits.max_name_bytes, "too many bytes of names")?;
 
     let rigid = catch_unwind(AssertUnwindSafe(|| document.with_rigid_placements(&limits)))
@@ -518,7 +557,12 @@ fn one(target: &Target, seed: u64, step: u64, trace: bool) -> Result<bool, Strin
         let _ = writeln!(std::io::stderr(), "{}:{step} {changes:?}", target.name);
     }
     let fail = |why: String| format!("{why}, after: {}", changes.join(", then "));
-    match catch_unwind(|| read(&bytes, &limits())) {
+    // Every kind of change comes both ways.
+    let options = Options {
+        attributes: step / KINDS as u64 % 2 == 1,
+        ..Options::default()
+    };
+    match catch_unwind(|| read_with(&bytes, &limits(), &options)) {
         Err(_) => Err(fail("a panic got out of read".to_owned())),
         Ok(Err(_)) => Ok(false),
         Ok(Ok(document)) => check_both(&document).map(|()| true).map_err(fail),

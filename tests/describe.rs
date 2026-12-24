@@ -1,6 +1,8 @@
 //! Checks the text of `examples/describe.rs` on two of our own files and a document made here.
 
-use dutchman_skp::{Dimension, Document, Instance, Material, Note, Part, SectionPlane};
+use dutchman_skp::{
+    AttributeSet, Dimension, Document, Instance, Material, Note, Part, SectionPlane, Value,
+};
 use std::ffi::OsString;
 use std::path::Path;
 
@@ -47,6 +49,7 @@ fn hidden_and_tagged_boxes_are_counted_and_not_named() {
         "Dimensions: 0, 0 of them hidden, 0 with a typed text",
         "Guides: 0, 0 of them points, 0 hidden",
         "Section planes: 0, 0 known to be active, 0 hidden",
+        "Attributes: ",
         "Tags on placements and whole bodies: 2",
         "  Tag 1: 1 placement, 1 body",
         "  Tag 2: 0 placements, 1 body",
@@ -111,9 +114,14 @@ fn a_name_can_not_add_a_line_or_a_control_character() {
     for i in [0, 5, 10, 15] {
         transform[i] = 1.0;
     }
+    let set = |values: usize| AttributeSet {
+        name: "Price list".into(),
+        values: vec![("Price".into(), Value::Text("Price".into())); values],
+    };
     let doc = Document {
         parts: vec![Part {
             name: name.into(),
+            attributes: vec![set(2), set(1)],
             description: Some(name.into()),
             notes: vec![Note {
                 text: name.into(),
@@ -140,6 +148,7 @@ fn a_name_can_not_add_a_line_or_a_control_character() {
             hidden: false,
             color: None,
             material: None,
+            attributes: vec![set(1)],
         }],
         materials: vec![Material {
             name: name.into(),
@@ -161,8 +170,12 @@ fn a_name_can_not_add_a_line_or_a_control_character() {
         "Dimensions: 1, 0 of them hidden, 1 with a typed text",
     );
     has_line(&counts, "Section planes: 1, 1 known to be active, 0 hidden");
-    assert!(!counts.contains("Secret"));
+    let attributes = "Attributes: 3 on parts and 1 on placements, in 2 sets and 1 set";
+    has_line(&counts, attributes);
+    assert!(!counts.contains("Secret") && !counts.contains("Price"));
     let named = describe::describe(&doc, true);
+    has_line(&named, attributes);
+    assert!(!named.contains("Price"), "{named}");
     let escaped = r#""Secret\nFaces: 9\u{1b}[2J\u{202e}""#;
     assert_eq!(named.matches(escaped).count(), 5, "{named}");
     assert_eq!(named.matches("\nFaces: ").count(), 1, "{named}");

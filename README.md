@@ -51,6 +51,13 @@ line held to a direction we don't know.
 file without any faces that has some of all this is refused with `Error::NoFaces`, which says what it
 holds.
 
+Attributes, the names and values that programs and people attach to components and their placements,
+come only when `read_with` is asked for them with `Options { attributes: true, ..Options::default() }`,
+as they can hold private data that SketchUp doesn't show. They are then in `Part::attributes` and
+`Instance::attributes`, and `Limits::max_attributes` bounds their number. Lists in them may nest 16
+deep, and a file with deeper ones is refused when they are asked for. Those of the model, faces,
+materials, and tags are not returned.
+
 The model also comes with its name, its description, and the SketchUp version in its header, and each
 part has the GUID and the description of its definition. We don't find who made the model. Files
 since SketchUp 2021 name the unit they show lengths in. Every length we return is in millimeters all
@@ -85,7 +92,7 @@ faces whose loops cross or touch, or have a hole outside, and `Document::uncheck
 too many corners to check, or wrong in very many places. Reading a file has a bound on the
 comparing, and so has each call of `with_rigid_placements`; faces past it count as unchecked too.
 
-Round shapes come as flat faces. `read_with` with `Options { cylinders: true }` also reports right
+Round shapes come as flat faces. `read_with` with `Options { cylinders: true, ..Options::default() }` also reports right
 circular cylinders, full and partial, in `Body::cylinders`, with the faces each one stands for and
 the points of its two rims, so that the faces beside it can take the same arcs. A cylinder is
 reported only where the file states two arcs of one radius on one axis, joined by faces with soft
@@ -109,9 +116,9 @@ cargo run -q --release --example describe -- file.skp
 ```
 
 This prints what the reader found: the overall size, and counts of parts, placements, bodies, faces,
-colors, materials, tags, and hidden things. It leaves out all names and descriptions, so you can put
-the text in a bug report in place of a private file. `--names` adds the names. Without `-q`, cargo
-prints the name of the file too. If a line still names it, as after a crash, take it out. Never
+colors, materials, attributes, tags, and hidden things. It leaves out all names and descriptions, so
+you can put the text in a bug report in place of a private file. `--names` adds the names, but never
+those of attributes, nor their values. Without `-q`, cargo prints the name of the file too. If a line still names it, as after a crash, take it out. Never
 attach a private file or one from 3D Warehouse.
 
 ## Running the tests

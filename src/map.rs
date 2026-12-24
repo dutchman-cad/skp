@@ -63,6 +63,7 @@ pub(crate) fn document(
     }
     let short = place(&look, limits, &mut budget, &mut doc)?;
     doc.unnamed_tags = budget.unnamed_tags;
+    doc.unnamed_placement_tags = budget.unnamed_placement_tags;
     (doc.shown_hidden_faces, doc.untagged_faces) =
         (budget.shown_hidden_faces, budget.untagged_faces);
     (doc.thin_faces, doc.bent_faces) = (budget.thin_faces, budget.bent_faces);
@@ -145,6 +146,9 @@ fn place(
             return Err(unreadable("a component contains itself"));
         }
         let tag = tags.named(&next.placement.layer);
+        if tag.is_none() && !next.placement.layer.is_empty() {
+            budget.unnamed_placement_tags += 1;
+        }
         let placed = doc.instances.len();
         doc.instances.push(Instance {
             part: index,
@@ -1862,6 +1866,9 @@ pub(crate) mod tests {
                 "{layer}"
             );
             assert_eq!(body(&doc), (None, false), "{layer}");
+            assert_eq!(doc.unnamed_placement_tags, usize::from(layer == "Lost"));
+            let rigid = doc.with_rigid_placements(&Limits::default()).unwrap();
+            assert_eq!(rigid.unnamed_placement_tags, doc.unnamed_placement_tags);
         }
     }
 

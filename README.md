@@ -28,7 +28,8 @@ The folders themselves are not returned. Ones that can't be read hide nothing, a
 only when all its faces are, and has a tag only when they all have the same one. Where they differ,
 hidden faces show and the names of tags are lost. `Document::shown_hidden_faces` and
 `Document::untagged_faces` count those faces, once per part.
-`Document::unnamed_tags` counts the faces whose tag the file doesn't list.
+`Document::unnamed_tags` counts the faces whose tag the file doesn't list, and
+`Document::unnamed_placement_tags` the placements.
 
 Paint comes as a color with its opacity, on the side of a face that shows, or on a whole placement.
 Textures are left out, and only their base color is kept.

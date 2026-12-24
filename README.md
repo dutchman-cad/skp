@@ -85,7 +85,8 @@ when the outside has a gap or a fin, and when a face around a room is too thin o
 A closed solid or hollow in a room that only a loose wall ties to the sides is a body or cavity of
 its own. A cavity with walls inside becomes one cavity, and its walls are surface bodies, counted as
 loose. Cavities that touch along edges only stay an open body, which is then not cut out of the solid
-around it. Walls that cross without an edge there are not looked for.
+around it. Walls that cross without an edge there are not looked for. With `cylinders`, too, each
+room is looked at alone, so a cylinder can be reported on one side of a round wall only.
 
 Round shapes come as flat faces. `read_with` with
 `Options { cylinders: true, ..Options::default() }` also reports right

@@ -1242,6 +1242,16 @@ mod tests {
         same(grid.definition());
     }
 
+    #[test]
+    fn rooms_with_only_one_in_a_body_stay_an_open_body() {
+        // The box is around the first room, and ends in the second.
+        let mut grid = Grid::new([2, 1, 1], |[x, ..]| x + 1);
+        grid.faces.iter_mut().for_each(|face| face[0].reverse());
+        grid.faces.extend(box_faces(grid.points.len()));
+        grid.points.extend(corners([-0.5; 3], [1.5; 3]));
+        same(grid.definition());
+    }
+
     /// A room of 5 by 3 by 3 with a cube in it, one from each side, and a wall from the cube to
     /// the low side along x.
     fn tied(inward: bool) -> Grid {

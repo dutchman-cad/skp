@@ -57,6 +57,8 @@ largest (`unit` in `rigid.rs`). Both are `Unreadable`.
 | 8 planes that a face is compared with, to be joined to neighbors | `MOST_TRIES` in `merge.rs` | The face stays apart |
 | 200,000,000 steps to check cylinders and cones, for the whole file, and as many for parts of balls and rings | `MOST_WORK` in `cylinders.rs` | The rest stay faceted |
 | 200,000,000 steps to find slabs, for the whole file | `MOST_WORK` in `slabs.rs` | The rest of the bodies have none |
+| 2^30 comparisons to check the outlines of slabs, for reading, and again for each call of `with_rigid_placements` | `MOST_COMPARED` in `loops.rs`, counted apart from that above | The rest of the bodies have none |
+| 4 arcs of the file looked at for one side of an outline | `MOST_ARCS` in `slabs.rs` | The others are not looked at, so the side may stay straight |
 | 50 levels in a body made of slabs | `MOST_LEVELS` in `slabs.rs` | The body has no slabs |
 | 200,000,000 steps to divide bodies, for the whole file | `MOST_WORK` in `cells.rs` | The rest stay as they are |
 | 8 rounds to settle which divided shells are cavities, in one part | `MOST_ROUNDS` in `map.rs` | The bodies of that part stay whole |
@@ -65,17 +67,20 @@ largest (`unit` in `rigid.rs`). Both are `Unreadable`.
 | 1,000,000 different things, and 10,000,000 placements, hidden by all scenes together | `MOST_IDS`, `MOST_HIDDEN` in `scenes.rs` | The scene counts the rest in `hidden_elsewhere` |
 | 4,000,000 folders, and tags in them, looked at for all scenes together | `MOST_WORK` in `scene_folders.rs` | The scene has `unread_tag_folders` set |
 | 1,000 numbers of tags that are not the first of their tag, or of none | `MOST_OTHER_NUMBERS` in `tags.rs` | Faces with any other count in `unnamed_tags` |
-| Tag folders 100 deep | `DEEPEST` in `folders.rs` | No folder hides anything, and `unread_tag_folders` is set |
+| 10,000 loops in a face of a file from before SketchUp 2021, as in OpenSKP | `MOST_LOOPS` in `face_count.rs` | The face is not counted in `OlderFaces::in_file` |
+| Tag folders 100 deep | `DEEPEST` in `folders.rs` | No folder hides anything, and `unread_tag_folders` is set in the `Document` and in the scenes that hide folders |
 | 1,000,000 folders and tags in them | `MOST` in `folders.rs` | Likewise |
 | 32 characters in the version | `version` in `info.rs` | `Document::version` is `None` |
 
-Three more numbers bound how far we look. The container must start within the first 4,096 bytes
+Some more numbers bound how far we look. The container must start within the first 4,096 bytes
 (`container` in `packed.rs`), and the version within the first 512 (`HEAD` in `header.rs`), both as
-in OpenSKP. A cavity has about 16 of its corners checked for sticking out of its body (`CHECKED` in
-`map.rs`), so one that sticks out only between them is still taken for a cavity.
+in OpenSKP. A file is read as an older one up to version 20 (`LAST_OLDER` in `header.rs`). A cavity
+has about 16 of its corners checked for sticking out of its body (`CHECKED` in `map.rs`), so one
+that sticks out only between them is still taken for a cavity.
 
-`FEW_CORNERS` in `loops.rs` is no bound. It only says from how many corners it pays to look for the
-better axis first.
+Some constants are no bounds, and change no result. `FEW_CORNERS`, `MANY_PAIRS`, and `FEW_TIMES` in
+`loops.rs`, and `WIDE` and `STRIP` in `strips.rs`, say from when on a faster way to compare the
+sides of a face pays. `CORNER` in `slabs.rs` is what a corner of an outline costs in steps.
 
 ## Choosing limits for a server
 

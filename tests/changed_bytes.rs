@@ -441,7 +441,10 @@ fn check(document: &Document, limits: &Limits) -> Result<(), String> {
                 Some(Label::View(at) | Label::Screen(at)) => at.iter().all(|v| v.is_finite()),
             };
             ensure(sound, "a text that is at no place")?;
-            ensure(known(note.material), "a text with a material that is not there")?;
+            ensure(
+                known(note.material),
+                "a text with a material that is not there",
+            )?;
         }
         for dimension in &part.dimensions {
             let sound = finite(&dimension.ends)

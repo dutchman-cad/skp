@@ -333,10 +333,7 @@ mod tests {
             assert_eq!(doc.attributes, one("a", 1));
             assert_eq!(doc.materials[0].attributes, one("b", 2));
         }
-        assert!(matches!(
-            read(true, 3),
-            Err(Error::TooComplex { limit: 3, .. })
-        ));
+        assert!(matches!(read(true, 3), Err(Error::TooComplex { limit: 3, .. })));
         let bare = read(false, 0).unwrap();
         assert!(bare.attributes.is_empty() && bare.materials[0].attributes.is_empty());
     }

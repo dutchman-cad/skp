@@ -123,6 +123,7 @@ Some code repeats what OpenSKP does, and has to be held against the new version 
 
 - `src/header.rs`: which files are read as older ones.
 - `src/records.rs`: which records hold other records.
+- `src/scene_folders.rs`: how scenes are found, and in which order.
 - `src/packed.rs`: how a material's picture is looked for, which entries are read, and which sizes
   are refused.
 

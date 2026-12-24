@@ -30,7 +30,7 @@ it has to have room for the model itself, and not only for its scaled copies.
 | 20,000 tags in a packed file | `MOST` in `many_tags.rs` | `TooComplex`: "tags" |
 | 4,000,000 bytes of tag names in a packed file | `MOST_BYTES` in `many_tags.rs` | `TooComplex`: "bytes in the names of its tags" |
 | 10,000 materials in a packed file, those that stand for tags included | `MOST_MATERIALS` in `packed.rs` | `TooComplex`: "materials" |
-| 200,000,000 steps to match cavities to bodies, for the whole file | `MOST_CAVITY_WORK` in `map.rs` | `TooComplex`: "steps to match cavities to bodies" |
+| 200,000,000 steps to match cavities to bodies, for the whole file | `MOST_CAVITY_WORK` in `map.rs` | `TooComplex`: "steps to match cavities to bodies". With `Options::cells`, where only dividing would pass it, no more bodies are divided instead |
 | 4 GiB for the unpacked model, less one byte | `check_model` in `lib.rs` | `TooLargeUnpacked` |
 | Lists 16 deep in an attribute, with `Options::attributes` | `MOST_NESTED` in `attributes.rs` | `TooComplex`: "levels of lists in an attribute" |
 | 4 GiB for one packed entry that is kept, or for all of them together | `four_bytes` in `packed.rs` | `Unreadable` |
@@ -59,6 +59,7 @@ largest (`unit` in `rigid.rs`). Both are `Unreadable`.
 | 200,000,000 steps to find slabs, for the whole file | `MOST_WORK` in `slabs.rs` | The rest of the bodies have none |
 | 50 levels in a body made of slabs | `MOST_LEVELS` in `slabs.rs` | The body has no slabs |
 | 200,000,000 steps to divide bodies, for the whole file | `MOST_WORK` in `cells.rs` | The rest stay as they are |
+| 8 rounds to settle which divided shells are cavities, in one part | `MOST_ROUNDS` in `map.rs` | The bodies of that part stay whole |
 | 1,024 steps for each lone edge to find corners on it, and 1,000,000 more for all | `STEPS`, `MORE_STEPS` in `sew.rs` | The edges past it are not split, so fewer pieces join |
 | 10,000 scenes | `MOST_SCENES` in `scenes.rs` | The rest count in `LeftOut::scenes` |
 | 1,000,000 different things, and 10,000,000 placements, hidden by all scenes together | `MOST_IDS`, `MOST_HIDDEN` in `scenes.rs` | The scene counts the rest in `hidden_elsewhere` |

@@ -1,7 +1,7 @@
 # Tolerances
 
 Every number in `src/` that says how near is near enough, with the reason the code gives for it. No
-corner is ever moved to meet one. Corners can only be merged, and faces only be joined, split, or
+corner is ever moved to meet one, except that `Options::sew` gives two matched corners one place. Corners can only be merged, and faces only be joined, split, or
 left out.
 
 "Beside" means divided by. Where the last column says so, the code gives no reason for the exact
@@ -100,8 +100,8 @@ size, which moves a corner 1 m away by up to about 0.001 mm.
 
 ## Is it round?
 
-These are in `cylinders.rs`, and count only with `Options { cylinders: true, .. }`. Cones and parts of
-balls and rings are held to them too. In doubt, a surface stays faceted, and nothing is lost.
+These are in `cylinders.rs`. Cylinders, cones, and parts of balls and rings are held to them, and so
+are the arcs of wires (`Options::wires`) and of slab outlines (`Options::slabs`). In doubt, a surface stays faceted, and nothing is lost.
 
 | Constant | Value | What it decides | Why this size |
 |---|---|---|---|
@@ -140,6 +140,25 @@ These count only with `Options::sew`, in `sew.rs`, and `Options::cells`, in `cel
 | `FAR` | 2e13 times that, usually a thousand kilometers | Pieces with a corner farther out are left alone | Up to there, rounding is far below the tolerance |
 | `NEAR` in `cells.rs` | 0.0001 radians | Faces that turn less than this around an edge have no certain order, and the body stays whole | Faces that near to one plane are joined into one elsewhere |
 | `SAME_AREA` | 1e-6 of the area | Whether two faces on the same edges lie on each other | No reason given |
+
+## Which way does an open body look?
+
+These are in `map.rs`. When the fronts of an open body clearly look out, as on a box without a lid,
+only their paint counts.
+
+| Constant | Value | What it decides | Why this size |
+|---|---|---|---|
+| `MOST_TURNED` | 1 in 100 | How many edges may have neighbors that look to different sides | No reason given |
+| `CLEARLY` | 1.1 | How many times the bound the volume must be | Three sides of a box that meet in a corner come out at 1, and have no clear outside |
+
+## Is it a view?
+
+These are in `scenes.rs`. Past either, a scene has no view.
+
+| Constant | Value | What it decides | Why this size |
+|---|---|---|---|
+| `NEAR` | 1e-12 of the larger coordinate | How near the eye may be to the target | Nearer, the direction between them is only rounding |
+| `ALONG` | 1e-6, the sine of the angle | How far the up direction must be from the line of sight | No reason given |
 
 ## Only for speed
 

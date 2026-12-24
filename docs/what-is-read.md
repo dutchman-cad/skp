@@ -50,9 +50,9 @@ Some things are worked out from the faces, each only when its field of `Options`
 | Color and opacity of a material on a face or placement | Read, as RGBA | Same | `map.rs` |
 | Paint of a closed body whose faces look inward | Read from the side that is outside | Same | `map.rs` |
 | Paint on the inside of a closed body | Not seen | Not seen | `map.rs` |
-| Paint on the back of an open face | Read, when the front has none. Otherwise not seen | Same | `map.rs` |
+| Paint on the back of an open face | Read, when the front has none, unless the fronts of its body clearly look out. Otherwise not seen | Same | `map.rs` |
 | Materials | Read, all that the file lists, with name, color, and opacity | Same | `materials.rs` |
-| Textures | Not read, and counted: `textures`, each material once. The base color is kept | Same | `left_out.rs` |
+| Textures | Not read, and counted: `textures`, each painted material once. The base color is kept | Same | `left_out.rs` |
 | Imported pictures | Counted: `pictures`, each placement in a definition | Same | `left_out.rs` |
 | Styles | Not seen | Not seen, and never unpacked | `packed.rs` |
 
@@ -86,7 +86,7 @@ SketchUp called tags layers before 2020.
 | Scenes: name, view, and what each hides | Read. Those past 10,000 are counted: `scenes` | Same | `scenes.rs` |
 | The view the file was saved with | Read | Read | `scenes.rs` |
 | Name and description of the model | Read | Read | `map.rs` |
-| Attributes of the model, materials, components, and placements | Read, with `Options::attributes` | Same | `attributes.rs` |
+| Attributes of the model, materials, components, and placements | Read, with `Options::attributes` | Same, but those of materials are not, and a color comes as `Value::Nothing` | `attributes.rs` |
 | Attributes of faces, edges, and tags | Not seen | Not seen | |
 | Version in the header | Read | Read | `info.rs` |
 | Unit the file shows lengths in | Not seen | Read, if it is one of six we know | `info.rs` |
@@ -106,7 +106,7 @@ Anything that is in no table is not seen. If you miss something, please open an 
 |---|---|---|---|
 | A record that runs past the one that holds it | Not checked by us | The file is refused | `records.rs` |
 | Top-level objects that OpenSKP says it could not read | The file is refused | Same | `map.rs` |
-| Faces that are in the file and could not be read | Counted: `older_faces` has how many the file holds and how many were read | The file is refused | `face_count.rs`, `records.rs` |
+| Faces that are in the file and could not be read | Counted: `older_faces` has how many the file holds and how many were read. If no body was read, the file is refused as `Incomplete` | The file is refused | `face_count.rs`, `records.rs` |
 | A face without a closed loop, or with a missing edge or corner | The file is refused | Same | `map.rs` |
 | A placement of a missing definition, or of one inside itself | The file is refused | Same | `map.rs` |
 

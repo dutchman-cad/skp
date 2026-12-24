@@ -1181,12 +1181,12 @@ mod tests {
     #[test]
     fn a_tapered_hole_that_a_crossing_hole_comes_too_near_stays_faceted() {
         // The true surfaces are 0.03 mm apart, along the side of the taper.
-        let body = crossing(10.03, 0.5);
+        let body = crossing(10.03, 0.5).body();
         assert!(body.closed);
         assert_eq!(counts(&body), (1, 1));
         // The facets still are apart, and the true surfaces overlap. The cylinder is kept, as if
         // there were no cones.
-        let body = crossing(9.97, 0.5);
+        let body = crossing(9.97, 0.5).body();
         assert!(body.closed);
         assert_eq!(counts(&body), (1, 0));
     }

@@ -27,7 +27,10 @@ impl Strips {
         if !spans.iter().all(|(a, b)| a.is_finite() && b.is_finite()) {
             return None;
         }
-        let low = spans.iter().map(|span| span.0).fold(f64::INFINITY, f64::min);
+        let low = spans
+            .iter()
+            .map(|span| span.0)
+            .fold(f64::INFINITY, f64::min);
         let high = spans.iter().map(|span| span.1);
         let width = high.fold(f64::NEG_INFINITY, f64::max) - low;
         let total: f64 = spans.iter().map(|(low, high)| high - low).sum();

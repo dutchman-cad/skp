@@ -308,7 +308,9 @@ pub struct Options {
     ///
     /// The body stays as it is where the faces around an edge have no certain order, a solid would
     /// touch itself along an edge, the outside has a gap or a fin, or a face is too thin or bent.
-    /// So does a cavity with several rooms. [`Document::cells`] counts what was done.
+    ///
+    /// The rooms of a cavity become one cavity, and the walls between them surface bodies. Cavities
+    /// that touch along edges only stay an open body. [`Document::cells`] counts what was done.
     pub cells: bool,
 }
 

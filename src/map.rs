@@ -601,23 +601,26 @@ fn bodies(
     Ok(out)
 }
 
+/// How often the holders of split shells are looked for. Rooms that turn out to be a cavity are made
+/// into one, which has to be a cavity too, and a body that stays whole can no longer be around
+/// others.
+const MOST_ROUNDS: usize = 8;
+
 /// The shells with those that split in place of what they were made from, and the holder of each as
-/// [`holders`] has it. What was split stays whole when one of several cells turns out to be a
-/// cavity, as a CAD kernel takes no cavities that share a wall.
+/// [`holders`] has it.
 fn settle(
     shells: Vec<Shell>,
     mut splits: Vec<Option<Split>>,
     budget: &mut Budget,
 ) -> Result<(Vec<Shell>, Vec<Option<usize>>), Error> {
-    // Twice at most: cavities hold nothing, so without them the others stay where they were.
-    while splits.iter().any(Option::is_some) {
+    for _ in 0..MOST_ROUNDS {
+        if splits.iter().all(Option::is_none) {
+            break;
+        }
         let mut seen: Vec<&Shell> = Vec::new();
-        let mut from = Vec::new();
-        for (index, (whole, split)) in shells.iter().zip(&splits).enumerate() {
+        for (whole, split) in shells.iter().zip(&splits) {
             let one = std::slice::from_ref(whole);
-            let parts = split.as_ref().map_or(one, |split| split.shells.as_slice());
-            seen.extend(parts);
-            from.extend(parts.iter().map(|_| index));
+            seen.extend(split.as_ref().map_or(one, |split| split.shells.as_slice()));
         }
         let mut work = budget.cavity_work;
         let Ok(found) = holders(&seen, &mut work) else {
@@ -626,14 +629,19 @@ fn settle(
             break;
         };
         let mut settled = true;
-        for (&index, holder) in from.iter().zip(&found) {
-            let Some(split) = splits.get_mut(index).filter(|_| holder.is_some()) else {
+        let mut held = found.iter().map(Option::is_some);
+        for (whole, slot) in shells.iter().zip(&mut splits) {
+            let count = slot.as_ref().map_or(1, |split| split.shells.len());
+            let held: Vec<bool> = held.by_ref().take(count).collect();
+            let Some(split) = slot else {
                 continue;
             };
-            // A single cell is a cavity like any other, once its loose walls are out of the way.
-            if split.as_ref().is_some_and(|split| split.closed > 1) {
-                *split = None;
-                settled = false;
+            match split.join_hollows(&whole.faces, &held) {
+                Some(changed) => settled &= !changed,
+                None => {
+                    *slot = None;
+                    settled = false;
+                }
             }
         }
         if settled {

@@ -111,7 +111,7 @@ fn what_was_done_to_bodies_with_walls_inside_is_counted() {
     let text = describe::describe(&doc, false);
     for line in [
         "Bodies divided: 1 by walls inside, 2 with solids that touch along edges only",
-        "  Their faces: 3 between two rooms, 4 of walls that end in a room, 5 drawn twice",
+        "  Their faces: 3 between two rooms, 4 of loose walls, 5 drawn twice",
     ] {
         has_line(&text, line);
     }

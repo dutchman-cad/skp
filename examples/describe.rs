@@ -141,7 +141,7 @@ pub fn describe(doc: &Document, names: bool) -> String {
             cells.divided_bodies, cells.touching_bodies
         ));
         line(format_args!(
-            "  Their faces: {} between two rooms, {} of walls that end in a room, {} drawn twice",
+            "  Their faces: {} between two rooms, {} of loose walls, {} drawn twice",
             cells.shared_faces, cells.loose_faces, cells.doubled_faces
         ));
     }

@@ -528,13 +528,13 @@ impl<'a> Net<'a> {
         for (index, stretch) in stretches.iter().enumerate() {
             match whole.get(&places.ends(stretch)) {
                 Some(&(1, _)) => alone.push(*stretch),
-                Some(&(2, [first, second])) if first == index => {
-                    if stretches
-                        .get(second)
-                        .is_some_and(|other| fit(stretch, other))
-                    {
-                        pairs.push([first, second]);
-                    }
+                Some(&(2, [first, second]))
+                    if first == index
+                        && stretches
+                            .get(second)
+                            .is_some_and(|other| fit(stretch, other)) =>
+                {
+                    pairs.push([first, second]);
                 }
                 _ => {}
             }

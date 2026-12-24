@@ -13,15 +13,15 @@ These are the fields of `Limits`.
 | `max_bytes` | 1 GiB | The file as given | `TooLarge`, before anything is read |
 | `max_unpacked_bytes` | 1 GiB | What parsing may unpack: the model, `meta/meta.dat`, and each material twice. The sizes are those the file states | `TooLargeUnpacked`, before the model is unpacked. Older files are not packed, so it does nothing for them |
 | `max_instances` | 1,000,000 | Placements, each inside every copy of what holds it. Imported pictures count too | `TooComplex`: "placed components" |
-| `max_name_bytes` | 64 MiB | The names and tags of placements, and the tags of bodies and cavities, each copy | `TooComplex`: "bytes of component and tag names" |
+| `max_name_bytes` | 64 MiB | Names, descriptions, texts, and tags, those of materials and scenes included, and all of them again for each placement that has them. The names and texts of attributes too, when those are asked for | `TooComplex`: "bytes of names and texts" |
+| `max_attributes` | 1,000,000 | With `Options::attributes`, each set of them and each value, those in lists included, over the model, its materials, all parts, and all placements | `TooComplex`: "attributes" |
 | `max_copied_bytes` | 1 GiB | About the memory of the parts that `with_rigid_placements` makes. The part of the loose geometry is not counted | `TooComplex`: "bytes of parts copied for their scale", from that call |
 | `max_depth` | 100 | Placements inside one another. One at the model root is at depth 1 | `TooComplex`: "levels of nested components" |
 
 A value equal to the limit is allowed.
 
 `max_copied_bytes` counts every part that is made, also one placed at its own size only. So
-it has to have room for the model itself, and not only for its scaled copies. `max_name_bytes` does
-not count the names of parts, which are there once each.
+it has to have room for the model itself, and not only for its scaled copies.
 
 ## Fixed bounds that refuse the file
 
@@ -31,6 +31,8 @@ not count the names of parts, which are there once each.
 | 4,000,000 bytes of tag names in a packed file | `MOST_BYTES` in `many_tags.rs` | `TooComplex`: "bytes in the names of its tags" |
 | 10,000 materials in a packed file, those that stand for tags included | `MOST_MATERIALS` in `packed.rs` | `TooComplex`: "materials" |
 | 200,000,000 steps to match cavities to bodies, for the whole file | `MOST_CAVITY_WORK` in `map.rs` | `TooComplex`: "steps to match cavities to bodies" |
+| 4 GiB for the unpacked model, less one byte | `check_model` in `lib.rs` | `TooLargeUnpacked` |
+| Lists 16 deep in an attribute, with `Options::attributes` | `MOST_NESTED` in `attributes.rs` | `TooComplex`: "levels of lists in an attribute" |
 | 4 GiB for one packed entry that is kept, or for all of them together | `four_bytes` in `packed.rs` | `Unreadable` |
 | 16 GiB for the unpacked model, or 1,000 times its packed size from 1 MiB on | `sizes_refused` in `packed.rs`, which repeats OpenSKP's rule | `Unreadable`, in OpenSKP's words |
 
@@ -53,11 +55,17 @@ largest (`unit` in `rigid.rs`). Both are `Unreadable`.
 | 500 corners in a bent face, its holes included | `MOST_CORNERS` in `flat.rs` | The face is not split, and its body is open: `BentFace` |
 | 200,000,000 steps to split bent faces, for reading, and again for each call of `with_rigid_placements` | `MOST_SPLIT_WORK` in `flat.rs` | Likewise |
 | 8 planes that a face is compared with, to be joined to neighbors | `MOST_TRIES` in `merge.rs` | The face stays apart |
-| 200,000,000 steps to check cylinders, for the whole file | `MOST_WORK` in `cylinders.rs` | The rest stay faceted |
+| 200,000,000 steps to check cylinders and cones, for the whole file, and as many for parts of balls and rings | `MOST_WORK` in `cylinders.rs` | The rest stay faceted |
+| 200,000,000 steps to find slabs, for the whole file | `MOST_WORK` in `slabs.rs` | The rest of the bodies have none |
+| 50 levels in a body made of slabs | `MOST_LEVELS` in `slabs.rs` | The body has no slabs |
+| 200,000,000 steps to divide bodies, for the whole file | `MOST_WORK` in `cells.rs` | The rest stay as they are |
+| 1,024 steps for each lone edge to find corners on it, and 1,000,000 more for all | `STEPS`, `MORE_STEPS` in `sew.rs` | The edges past it are not split, so fewer pieces join |
+| 10,000 scenes | `MOST_SCENES` in `scenes.rs` | The rest count in `LeftOut::scenes` |
+| 1,000,000 different things, and 10,000,000 placements, hidden by all scenes together | `MOST_IDS`, `MOST_HIDDEN` in `scenes.rs` | The scene counts the rest in `hidden_elsewhere` |
+| 4,000,000 folders, and tags in them, looked at for all scenes together | `MOST_WORK` in `scene_folders.rs` | The scene has `unread_tag_folders` set |
 | 1,000 numbers of tags that are not the first of their tag, or of none | `MOST_OTHER_NUMBERS` in `tags.rs` | Faces with any other count in `unnamed_tags` |
 | Tag folders 100 deep | `DEEPEST` in `folders.rs` | No folder hides anything, and `unread_tag_folders` is set |
 | 1,000,000 folders and tags in them | `MOST` in `folders.rs` | Likewise |
-| 4 GiB for the unpacked model, less one byte | `check_model` in `lib.rs` | Its records are not checked, its tags not counted, and its folders not read. `unread_tag_folders` is not set |
 | 32 characters in the version | `version` in `info.rs` | `Document::version` is `None` |
 
 Three more numbers bound how far we look. The container must start within the first 4,096 bytes
@@ -79,6 +87,7 @@ let limits = Limits {
     max_unpacked_bytes: 256 << 20,
     max_instances: 100_000,
     max_name_bytes: 16 << 20,
+    max_attributes: 100_000,
     max_copied_bytes: 256 << 20,
     max_depth: 100,
 };

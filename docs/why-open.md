@@ -42,7 +42,8 @@ edge. From outside, such a shape can look sound.
 
 **Repair:** decide which two faces belong to the solid at that edge. Delete the wall or the fin. If
 the parts on both sides are meant to be solids of their own, put each in its own group, with
-its own copy of the wall. `at` is the middle of such an edge.
+its own copy of the wall. `Options { cells: true, ..Default::default() }` does that for you where it is
+certain which rooms there are. `at` is the middle of such an edge.
 
 ## `OneFace`: an edge has only one face
 
@@ -61,6 +62,9 @@ was never meant to enclose anything.
 **Repair:** for a missing face, draw it on the edges around the opening. For a gap, move the corners
 together so that both faces use the same edge: two edges in one place do not count as one here.
 Delete a face that hangs loose. A surface that is meant to be one needs no repair.
+
+Some programs write each face of a solid as a group of its own. Then nothing has to be repaired:
+`Options { sew: true, ..Default::default() }` joins them where their edges are in one place.
 
 ## `FaceTwice`: a face walks an edge more than once
 

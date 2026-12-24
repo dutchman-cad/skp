@@ -25,7 +25,7 @@ let doc = read(&std::fs::read(file)?, &limits)?;
 | `Unreadable` | Not a SketchUp file, or seen to be damaged |
 | `Incomplete` | Only a part could be read, so opening it would lose something |
 | `TooLarge`, `TooLargeUnpacked`, `TooComplex` | Over a limit: see [limits.md](limits.md) |
-| `NoFaces` | No faces, but other things, which it counts |
+| `NoFaces` | No faces, but other things, which it counts. With `Options::wires`, a file with only lines is read |
 | `Empty` | Nothing at all. A damaged file can look like that too |
 
 A file that opens can still have things in it that are not read. Show `doc.left_out` to the user: it
@@ -36,7 +36,8 @@ prints as, for example, `42 edges, 2 texts, and 1 scene`.
 - A `Part` is a component definition or a group's own geometry. It is there once, however often it
   is placed.
 - A part has `bodies`: faces that hang together through shared edges. It has none when it only
-  holds other components.
+  holds other components, or only wires, texts, dimensions, guides, or section planes, which are in
+  fields of their own.
 - A body has `faces`, and `cavities` for the sealed hollows in it. `Body::all_faces` gives both.
 - A `Face` is flat, within a [tolerance](tolerances.md), except where its body is open because the
   face is thin or bent. It has an `outer` loop and `holes`. The last point of a loop is
@@ -86,6 +87,9 @@ Colors are RGBA, and the fourth value is the opacity. For each face, take the fi
 1. `Face::color`.
 2. `Instance::color` of the placement of its part.
 3. That of the placement around it, and so on outward.
+
+`Face::material` and `Instance::material` say which of `doc.materials` it is, for its name. Carry them
+the same way.
 
 If there is none, the face is not painted, and the color is yours to choose. The code above carries
 steps 2 and 3 down in `Place::color`, so what is left is `triangle.color.or(place.color)`.
@@ -140,8 +144,21 @@ and it fails on a placement that is scaled to nothing in one direction. It does 
 A body with `closed` not set is a surface, never a solid with a patch. `Body::open` says why it is
 open, and where to look: see [why-open.md](why-open.md).
 
-For true round surfaces in place of flat facets, call `read_with` with
-`Options { cylinders: true }`, and see `Cylinder` for how to use what it finds.
+## What to ask for
+
+`read_with` takes `Options`, and all of them are off in `read`. Each of these says in its own
+documentation how to use what it gives:
+
+| Field | For a program that wants |
+|---|---|
+| `cylinders` | True round surfaces in place of flat facets: `Cylinder`, `Cone`, and `Turned` |
+| `slabs` | Outlines to push, in place of a body made of faces: `Slabs` |
+| `wires` | Drawn lines, such as a path for a laser: `Wire` |
+| `sew` | One solid where the file has its faces in many small groups |
+| `cells` | A solid for each room of a body with walls inside |
+| `attributes` | What programs have stored with the model. It can be private, so ask only if you need it |
+
+`sew` and `cells` change the bodies. The others only add to them.
 
 ## Units
 

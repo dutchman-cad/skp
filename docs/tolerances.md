@@ -98,10 +98,10 @@ These are in `rigid.rs`, for `with_rigid_placements`.
 **Shapes it affects:** a component scaled by less than one part in a million is placed at its own
 size, which moves a corner 1 m away by up to about 0.001 mm.
 
-## Is it a cylinder?
+## Is it round?
 
-These are in `cylinders.rs`, and count only with `Options { cylinders: true }`. In doubt, a surface
-stays faceted, and nothing is lost.
+These are in `cylinders.rs`, and count only with `Options { cylinders: true, .. }`. Cones and parts of
+balls and rings are held to them too. In doubt, a surface stays faceted, and nothing is lost.
 
 | Constant | Value | What it decides | Why this size |
 |---|---|---|---|
@@ -111,11 +111,35 @@ stays faceted, and nothing is lost.
 | `MOST_TURN` | 30 degrees | The most one facet may turn, so 12 sides to a full turn at least | So that a hexagon stays a hexagon |
 | `LEAST_TURN` | 0.001 radians | The least one facet may turn | Flatter ones are joined into one face elsewhere |
 | `OFF_END` | 0.0001 mm | How far a face at the end may be from the plane of its arc | No reason given |
+| `LEAST_HEIGHT` in `cones.rs` | 0.001 of the larger radius | The least height of a cone | The corners of a flatter one are too near one plane to say which way its sides lean |
 
 The gap between the facets and the true surface follows from the number of sides: at most 3.4% of
 the radius with 12 sides, and 0.86% with 24.
 
-**Shapes it affects:** rods, round holes, and rounded corners.
+**Shapes it affects:** rods, round holes, countersinks, balls, and rounded corners and rims.
+
+## Is it a pushed outline?
+
+These are in `slabs.rs`, and count only with `Options::slabs`. In doubt, a body has no slabs.
+
+| Constant | Value | What it decides | Why this size |
+|---|---|---|---|
+| `ONE_HEIGHT` | 0.001 mm | Faces across the direction this near in height are at one height | No reason given |
+| `STRAIGHT` | 0.00001 mm | A corner this near to the line between its neighbors is left out of an outline | No reason given |
+| `AT_HEIGHT` | 0.000001 mm | A corner this near to the height of its outline stays as the file has it | No reason given |
+| `OFF` | 0.0001 mm on average, and 0.0001 of the whole | How far the levels may be from the faces of the body | No reason given |
+| `SNAP` | 1e-9 radians | An axis of the part this near is taken as the direction | No reason given |
+
+## Do two pieces belong together?
+
+These count only with `Options::sew`, in `sew.rs`, and `Options::cells`, in `cells.rs`.
+
+| Constant | Value | What it decides | Why this size |
+|---|---|---|---|
+| half of `SHORT` | 0.00005 mm in the model | Corners of two pieces this near are one | So that no two corners that are kept apart are both that near to a third |
+| `FAR` | 2e13 times that, usually a thousand kilometers | Pieces with a corner farther out are left alone | Up to there, rounding is far below the tolerance |
+| `NEAR` in `cells.rs` | 0.0001 radians | Faces that turn less than this around an edge have no certain order, and the body stays whole | Faces that near to one plane are joined into one elsewhere |
+| `SAME_AREA` | 1e-6 of the area | Whether two faces on the same edges lie on each other | No reason given |
 
 ## Only for speed
 
@@ -133,7 +157,7 @@ leaves the face to the full check, so its numbers change no result.
 ## Exact by design
 
 Some things have no tolerance. Faces are neighbors only when they use the same edge of the file, and
-not when two edges lie in one place. An outline runs back over itself only where its corners are in
+not when two edges lie in one place, unless `Options::sew` asks for that. An outline runs back over itself only where its corners are in
 exactly one place. In a scaled copy, corners in exactly one place are one.
 
 One more number is a conversion: SketchUp's inches become millimeters times 25.4 (`MM_PER_INCH` in

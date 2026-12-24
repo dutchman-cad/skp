@@ -38,10 +38,10 @@ planes, scenes, and components that are placed nowhere. `Document::left_out` cou
 textured materials, so that a caller can tell the user. A file without any faces that has some of
 these is refused with `Error::NoFaces`, which says what it holds.
 
-The model also comes with the SketchUp version in its header, and each part has the GUID of its
-definition. Files since SketchUp 2021 name the unit they show lengths in. Every length we return is
-in millimeters all the same. The descriptions of components are left out, and so is the unit of
-older files.
+The model also comes with its name, its description, and the SketchUp version in its header, and each
+part has the GUID and the description of its definition. We don't find who made the model. Files
+since SketchUp 2021 name the unit they show lengths in. Every length we return is in millimeters all
+the same. The unit of older files is left out.
 
 Every face of a closed body has a plane. A face whose corners are spread across its plane by more
 than 0.001 mm, or a millionth of its size if that is more, and at most 0.0254 mm (SketchUp's own
@@ -96,7 +96,8 @@ cargo run -q --release --example describe -- file.skp
 ```
 
 This prints what the reader found: the overall size, and counts of parts, placements, bodies, faces,
-colors, materials, tags, and hidden things. It leaves out all names, so you can put the text in a bug report in place of a private file. `--names` adds them. Without `-q`, cargo
+colors, materials, tags, and hidden things. It leaves out all names and descriptions, so you can put
+the text in a bug report in place of a private file. `--names` adds the names. Without `-q`, cargo
 prints the name of the file too. If a line still names it, as after a crash, take it out. Never
 attach a private file or one from 3D Warehouse.
 

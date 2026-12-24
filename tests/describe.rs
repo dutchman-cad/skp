@@ -31,7 +31,9 @@ fn hidden_and_tagged_boxes_are_counted_and_not_named() {
     let text = run(&[&file]).unwrap();
     for line in [
         "Overall size: 96.00 x 72.00 x 30.00 mm",
+        "The model has a name: no, a description: no",
         "Parts: 4",
+        "Parts with a description: 0",
         "Placements: 4",
         "Nesting depth: 1",
         "Bodies: 4 closed, 0 open",
@@ -108,6 +110,7 @@ fn a_name_can_not_add_a_line_or_a_control_character() {
     let doc = Document {
         parts: vec![Part {
             name: name.into(),
+            description: Some(name.into()),
             ..Part::default()
         }],
         instances: vec![Instance {
@@ -126,14 +129,18 @@ fn a_name_can_not_add_a_line_or_a_control_character() {
             opacity: 1.0,
             picture: true,
         }],
+        name: Some(name.into()),
+        description: Some(name.into()),
         ..Document::default()
     };
     let counts = describe::describe(&doc, false);
     has_line(&counts, "Materials: 1, 1 of them with a picture");
+    has_line(&counts, "The model has a name: yes, a description: yes");
+    has_line(&counts, "Parts with a description: 1");
     assert!(!counts.contains("Secret"));
     let named = describe::describe(&doc, true);
     let escaped = r#""Secret\nFaces: 9\u{1b}[2J\u{202e}""#;
-    assert_eq!(named.matches(escaped).count(), 4, "{named}");
+    assert_eq!(named.matches(escaped).count(), 5, "{named}");
     assert_eq!(named.matches("\nFaces: ").count(), 1, "{named}");
     assert!(!named.contains(['\u{1b}', '\u{202e}']));
 }

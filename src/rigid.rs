@@ -45,6 +45,8 @@ impl Document {
             unchecked_faces: self.unchecked_faces,
             unit: self.unit,
             version: self.version.clone(),
+            name: self.name.clone(),
+            description: self.description.clone(),
             ..Document::default()
         };
         let mut parts: HashMap<(usize, [i64; 9]), usize> = HashMap::new();
@@ -215,8 +217,9 @@ fn bytes(part: &Part) -> usize {
         let tags = tag + tags.sum::<usize>();
         own.saturating_add(tags + faces.sum::<usize>() + cylinders.sum::<usize>())
     });
-    let guid = part.guid.as_ref().map_or(0, String::len);
-    size_of::<Part>() + part.name.len() + guid + bodies.sum::<usize>()
+    let texts = [&part.guid, &part.description].into_iter().flatten();
+    let texts = part.name.len() + texts.map(String::len).sum::<usize>();
+    size_of::<Part>() + texts + bodies.sum::<usize>()
 }
 
 fn broken() -> Error {

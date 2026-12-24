@@ -57,6 +57,8 @@ pub(crate) fn document(
     let look = Look { model, tags: &tags };
     let mut budget = Budget::new(limits);
     budget.cylinder_work = options.cylinders.then_some(0);
+    doc.name = budget.stated(&model.name)?;
+    doc.description = budget.stated(&model.description)?;
     doc.materials = materials::read(model, &mut budget)?;
     if !model.root().faces.is_empty() {
         doc.root = Some(0);
@@ -152,7 +154,7 @@ fn place(
         doc.instances.push(Instance {
             part: index,
             parent: next.parent,
-            name: budget.keep(Some(&next.placement.name).filter(|name| !name.is_empty()))?,
+            name: budget.stated(&next.placement.name)?,
             transform: transform(&next.placement.matrix)?,
             layer: budget.keep(tags.name(tag))?,
             hidden: next.placement.hidden || tags.hidden(tag),
@@ -309,6 +311,7 @@ fn part(
     Ok(Part {
         name: name.to_owned(),
         guid: info::guid(&definition.guid),
+        description: budget.stated(&definition.description)?,
         bodies: bodies(definition, faces, (&stuck, limit), look.tags, budget)?,
     })
 }

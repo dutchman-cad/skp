@@ -100,6 +100,12 @@ pub fn describe(doc: &Document, names: bool) -> String {
 
     let version = doc.version.as_deref().unwrap_or("not known");
     line(format_args!("SketchUp version in the file: {version}"));
+    let has = |text: &Option<String>| if text.is_some() { "yes" } else { "no" };
+    line(format_args!(
+        "The model has a name: {}, a description: {}",
+        has(&doc.name),
+        has(&doc.description)
+    ));
     match size(doc) {
         Some([x, y, z]) => line(format_args!(
             "Overall size: {x:.2} x {y:.2} x {z:.2} mm, hidden things included \
@@ -113,6 +119,8 @@ pub fn describe(doc: &Document, names: bool) -> String {
         ""
     };
     line(format_args!("Parts: {}{loose}", doc.parts.len()));
+    let described = doc.parts.iter().filter(|part| part.description.is_some());
+    line(format_args!("Parts with a description: {}", described.count()));
     line(format_args!("Placements: {}", doc.instances.len()));
     line(format_args!("Nesting depth: {}", depth(doc)));
 
@@ -201,6 +209,9 @@ pub fn describe(doc: &Document, names: bool) -> String {
     line(format_args!("In the file but not read: {}", doc.left_out));
 
     if names {
+        if let Some(name) = &doc.name {
+            line(format_args!("Name of the model: {name:?}"));
+        }
         line(format_args!("Names of parts:"));
         for (number, part) in (1..).zip(&doc.parts) {
             line(format_args!("  Part {number}: {:?}", part.name));

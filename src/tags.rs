@@ -168,6 +168,11 @@ impl Budget {
         Ok(Some(name.to_owned()))
     }
 
+    /// [`Budget::keep`] for a text that the file may leave empty.
+    pub(crate) fn stated(&mut self, text: &str) -> Result<Option<String>, Error> {
+        self.keep(Some(text).filter(|text| !text.is_empty()))
+    }
+
     /// [`Budget::keep`] for a text that is always there, if only empty.
     pub(crate) fn text(&mut self, text: &str) -> Result<String, Error> {
         Ok(self.keep(Some(text))?.unwrap_or_default())

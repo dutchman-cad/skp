@@ -123,6 +123,8 @@ pub struct Part {
     /// loose geometry, a definition without one, and a copy that
     /// [`Document::with_rigid_placements`] made with another shape.
     pub guid: Option<String>,
+    /// The description typed for the component in SketchUp, if there is one.
+    pub description: Option<String>,
     pub bodies: Vec<Body>,
 }
 
@@ -211,6 +213,11 @@ pub struct Document {
     /// The SketchUp version in the file's header, such as `25.0.575`. A file saved for an older
     /// SketchUp has that older version.
     pub version: Option<String>,
+    /// The name of the model, as typed in SketchUp's model info, if there is one. It is not the name
+    /// of the file.
+    pub name: Option<String>,
+    /// The description of the model, from the same place.
+    pub description: Option<String>,
 }
 
 /// Why a file was not read.
@@ -278,7 +285,8 @@ pub struct Limits {
     pub max_unpacked_bytes: u64,
     /// Placed components, counting each one inside every copy of what holds it.
     pub max_instances: usize,
-    /// Bytes of names, those of materials included, over all placed components.
+    /// Bytes of names and descriptions, those of tags and materials included, over all placed
+    /// components.
     pub max_name_bytes: usize,
     /// Memory for the copies [`Document::with_rigid_placements`] makes of parts at other scales.
     pub max_copied_bytes: usize,

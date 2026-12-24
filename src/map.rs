@@ -79,6 +79,7 @@ pub(crate) fn document(
     let short = place(&look, limits, &mut budget, &mut doc)?;
     doc.unnamed_tags = budget.unnamed_tags;
     doc.unnamed_drawn_tags = budget.unnamed_drawn_tags;
+    doc.unnamed_placement_tags = budget.unnamed_placement_tags;
     (doc.shown_hidden_faces, doc.untagged_faces) =
         (budget.shown_hidden_faces, budget.untagged_faces);
     (doc.thin_faces, doc.bent_faces) = (budget.thin_faces, budget.bent_faces);
@@ -170,6 +171,9 @@ fn place(
             return Err(unreadable("a component contains itself"));
         }
         let tag = tags.named(&next.placement.layer);
+        if tag.is_none() && !next.placement.layer.is_empty() {
+            budget.unnamed_placement_tags += 1;
+        }
         let paint = look.paint(next.placement.material_id);
         let placed = doc.instances.len();
         doc.instances.push(Instance {
@@ -1630,6 +1634,27 @@ pub(crate) mod tests {
             seen.iter().any(|&(none, ..)| !none) && seen.len() > 4,
             "{seen:?}"
         );
+    }
+
+    #[test]
+    fn a_placement_with_an_unknown_tag_counts_each_time() {
+        let mut model = SkpModel::default();
+        let boxed = shape(&corners([0.0; 3], [1.0; 3]), &box_faces(0));
+        model.definitions.insert(1, Definition { id: 1, ..boxed });
+        let placed = |layer: &str, scale| openskp::Instance {
+            ref_idx: Some(1),
+            layer: layer.into(),
+            matrix: vec![
+                1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, scale,
+            ],
+            ..Default::default()
+        };
+        model.root_mut().instances = vec![placed("99", 1.0), placed("", 1.0), placed("99", 2.0)];
+        let doc = document(&model, &Limits::default()).unwrap();
+        assert!(doc.instances.iter().all(|placed| placed.layer.is_none()));
+        assert_eq!((doc.unnamed_placement_tags, doc.unnamed_drawn_tags), (2, 0));
+        let rigid = doc.with_rigid_placements(&Limits::default()).unwrap();
+        assert_eq!(rigid.unnamed_placement_tags, 2);
     }
 
     const RED: Paint = Paint {

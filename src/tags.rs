@@ -139,6 +139,8 @@ pub(crate) struct Budget {
     pub(crate) unnamed_tags: usize,
     /// The same for texts, dimensions, guides, and section planes.
     pub(crate) unnamed_drawn_tags: usize,
+    /// The same for placements.
+    pub(crate) unnamed_placement_tags: usize,
     /// Faces hidden in a shell that shows, and faces with a tag in a shell without one. Counted, not
     /// limited.
     pub(crate) shown_hidden_faces: usize,
@@ -168,6 +170,7 @@ impl Budget {
             cylinder_work: None,
             unnamed_tags: 0,
             unnamed_drawn_tags: 0,
+            unnamed_placement_tags: 0,
             shown_hidden_faces: 0,
             untagged_faces: 0,
             split_work: 0,

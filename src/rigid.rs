@@ -38,6 +38,7 @@ impl Document {
         let mut out = Document {
             unnamed_tags: self.unnamed_tags,
             unnamed_drawn_tags: self.unnamed_drawn_tags,
+            unnamed_placement_tags: self.unnamed_placement_tags,
             shown_hidden_faces: self.shown_hidden_faces,
             untagged_faces: self.untagged_faces,
             unread_tag_folders: self.unread_tag_folders,

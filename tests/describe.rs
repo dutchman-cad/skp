@@ -55,6 +55,7 @@ fn hidden_and_tagged_boxes_are_counted_and_not_named() {
         "  Tag 2: 0 placements, 1 body",
         "Faces with an unnamed tag: 0",
         "Texts, dimensions, guides, and section planes with an unnamed tag: 0",
+        "Placements with an unnamed tag: 0",
         "Faces with a tag that is lost, as others of the same body or cavity differ: 0",
         "Hidden: 2 placements, 1 body",
         "Hidden faces that show, as others of the same body or cavity do: 0",

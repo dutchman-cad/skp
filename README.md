@@ -29,6 +29,7 @@ hidden faces show and the names of tags are lost. `Document::shown_hidden_faces`
 `Document::untagged_faces` count those faces, once per part.
 `Document::unnamed_tags` counts the faces whose tag the file doesn't list, and
 `Document::unnamed_drawn_tags` the texts, dimensions, guides, and section planes.
+`Document::unnamed_placement_tags` counts the placements.
 
 Paint comes as a color with its opacity, on the side of a face that shows, or on a whole placement.
 `Document::materials` lists every material with its name, color, opacity, and whether it has a

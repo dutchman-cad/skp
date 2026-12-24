@@ -190,6 +190,9 @@ pub struct Document {
     /// have, counted once per part. Such a one comes without a tag, and shows unless it is hidden
     /// itself.
     pub unnamed_drawn_tags: usize,
+    /// The [`Document::instances`] with a tag that the file's list of tags doesn't have. Such a one has
+    /// no [`Instance::layer`], and shows unless it is hidden itself.
+    pub unnamed_placement_tags: usize,
     /// Faces that are hidden in the file, as [`Body::hidden`] says, but show here, because
     /// not every face of their shell is hidden: the outside of a body, or one cavity. Counted once
     /// per part, as the file has them, before any are joined or split. Not counted are a face too

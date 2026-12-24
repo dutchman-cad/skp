@@ -252,6 +252,10 @@ pub fn describe(doc: &Document, names: bool) -> String {
         doc.unnamed_drawn_tags
     ));
     line(format_args!(
+        "Placements with an unnamed tag: {}",
+        doc.unnamed_placement_tags
+    ));
+    line(format_args!(
         "Faces with a tag that is lost, as others of the same body or cavity differ: {}",
         doc.untagged_faces
     ));

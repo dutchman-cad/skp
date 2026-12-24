@@ -2,7 +2,9 @@
 
 mod common;
 
-use common::{camera, listed, number, pack, placement, record, scenes, shape, Polygon, Saved, HEADER};
+use common::{
+    camera, listed, number, pack, placement, record, scenes, shape, Polygon, Saved, HEADER,
+};
 use dutchman_skp::{read, Document, Error, LeftOut, Limits, Projection, Scene};
 
 /// Every property that a scene can save.

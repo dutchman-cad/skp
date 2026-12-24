@@ -67,10 +67,11 @@ pub struct Scene {
     /// only in part.
     pub view: Option<View>,
     /// The names of the tags the scene hides, each once: themselves, or through a tag folder they
-    /// are in, at any depth. [`Scene::unread_tag_folders`] says when folders are missing. `None` when the scene does not save which
-    /// tags it hides, so that showing it leaves them as they are, or when that isn't known and
-    /// there are none. SketchUp's own tag for what has none, `Layer0` or `Untagged`, can be among
-    /// them, and then stands for everything without a tag.
+    /// are in, at any depth. [`Scene::unread_tag_folders`] says when folders are missing.
+    ///
+    /// `None` when the scene does not save which tags it hides, so that showing it leaves them as
+    /// they are, or when that isn't known and there are none. SketchUp's own tag for what has none,
+    /// `Layer0` or `Untagged`, can be among them, and then stands for everything without a tag.
     pub hidden_tags: Option<Vec<String>>,
     /// The scene hides tag folders that could not be read, so tags may be missing from
     /// [`Scene::hidden_tags`]. The reasons are those of

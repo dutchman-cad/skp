@@ -137,7 +137,8 @@ pub(crate) fn find_joins(faces: &[Bounded], closed: bool, limit: f64, left: &Cel
             continue;
         };
         let first = region.iter().copied().min();
-        let face = join(&region, faces, &areas, (&over, taken.as_slice()), (limit, left));
+        let within = (&over, taken.as_slice());
+        let face = join(&region, faces, &areas, within, (limit, left));
         if let Some((first, face)) = first.zip(face) {
             joined.insert(first, face);
             gone.resize(faces.len(), false);
@@ -151,8 +152,8 @@ pub(crate) fn find_joins(faces: &[Bounded], closed: bool, limit: f64, left: &Cel
     Joins { joined, gone }
 }
 
-/// The faces around `seed` that lie in its plane, or nothing when it is alone. `taken` gets the seed
-/// for each of them, and has that of the region of every other face that is in one.
+/// The faces around `seed` that lie in its plane, or nothing when it is alone. `taken` gets the
+/// seed for each of them, and has that of the region of every other face that is in one.
 fn region(
     seed: usize,
     faces: &[Bounded],

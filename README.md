@@ -86,6 +86,10 @@ there, and other bodies, are not checked. The facets lie inside the true surface
 `Cylinder::volume_change` gives the difference in volume. Cones and spheres are not reported.
 SketchUp 3 files have no soft edges to go by, so none are found in them.
 
+## Guides
+
+- [From a file to triangles and solids](docs/using.md), with a runnable example
+
 The plan is in the [spec issue](https://github.com/dutchman-cad/skp/issues/1). Help is welcome.
 
 ## When a file reads wrongly

@@ -1,9 +1,10 @@
 //! Says what the reader found in a `.skp` file. Run it with
 //! `cargo run -q --release --example describe -- [--names] <file.skp>`.
 //!
-//! By default the text has counts and sizes only, and no names of parts, placements, or tags, so
-//! that it can be sent in place of a private file. `--names` adds the names. Without `-q`, cargo
-//! also prints the name of the file. A file that is refused gives the error alone, and exit code 1.
+//! By default the text has counts and sizes only, and no names of parts, placements, tags, or
+//! materials, so that it can be sent in place of a private file. `--names` adds the names. Without
+//! `-q`, cargo also prints the name of the file. A file that is refused gives the error alone, and
+//! exit code 1.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsString;
@@ -90,7 +91,7 @@ pub fn describe(doc: &Document, names: bool) -> String {
         if names {
             "What dutchman-skp read. This text has names from the file in it."
         } else {
-            "What dutchman-skp read. Names of parts, placements, and tags are left out; --names adds them."
+            "What dutchman-skp read. Names are left out; --names adds them."
         }
     ));
     line(format_args!(
@@ -145,6 +146,13 @@ pub fn describe(doc: &Document, names: bool) -> String {
         colors.len(),
         count(on_faces().count(), "face", "faces"),
         count(on_placements().count(), "placement", "placements"),
+    ));
+
+    let pictures = doc.materials.iter().filter(|material| material.picture);
+    line(format_args!(
+        "Materials: {}, {} of them with a picture",
+        doc.materials.len(),
+        pictures.count()
     ));
 
     let tags = tags(doc);
@@ -205,6 +213,10 @@ pub fn describe(doc: &Document, names: bool) -> String {
                     "  Placement {number}, of part {part}: {name:?}"
                 ));
             }
+        }
+        line(format_args!("Names of materials:"));
+        for (number, material) in (1..).zip(&doc.materials) {
+            line(format_args!("  Material {number}: {:?}", material.name));
         }
     }
     out

@@ -38,6 +38,7 @@ impl Document {
             untagged_faces: self.untagged_faces,
             unread_tag_folders: self.unread_tag_folders,
             left_out: self.left_out,
+            materials: self.materials.clone(),
             thin_faces: self.thin_faces,
             bent_faces: self.bent_faces,
             invalid_faces: self.invalid_faces,
@@ -479,7 +480,7 @@ fn check_planes(
                 for face in &mut shell.faces {
                     face.outer.reverse();
                     face.holes.iter_mut().for_each(|hole| hole.reverse());
-                    face.color = None;
+                    (face.color, face.material) = (None, None);
                 }
                 on.iter_mut().for_each(|c| c.outward = !c.outward);
             }
@@ -588,8 +589,7 @@ mod tests {
     fn document(instances: Vec<Instance>) -> Document {
         let face = Face {
             outer: vec![[0.0; 3], [1.0, 2.0, 3.0], [-4.0, 5.0, 1.0]],
-            holes: Vec::new(),
-            color: None,
+            ..Face::default()
         };
         let body = Body {
             faces: vec![face.clone()],
@@ -605,24 +605,13 @@ mod tests {
         };
         let part = |name: &str| Part {
             name: name.into(),
-            guid: None,
             bodies: vec![body.clone()],
+            ..Part::default()
         };
         Document {
             parts: vec![part("a"), part("b")],
             instances,
-            root: None,
-            unnamed_tags: 0,
-            shown_hidden_faces: 0,
-            untagged_faces: 0,
-            unread_tag_folders: false,
-            thin_faces: 0,
-            bent_faces: 0,
-            left_out: Default::default(),
-            invalid_faces: 0,
-            unchecked_faces: 0,
-            unit: None,
-            version: None,
+            ..Document::default()
         }
     }
 
@@ -635,6 +624,7 @@ mod tests {
             layer: None,
             hidden: false,
             color: None,
+            material: None,
         }
     }
 
@@ -901,12 +891,10 @@ mod tests {
         let points = vec![[1.0, 2.0, 3.0]; 1000];
         let face = Face {
             outer: points,
-            holes: Vec::new(),
-            color: None,
+            ..Face::default()
         };
         doc.parts.push(Part {
             name: "Big".into(),
-            guid: None,
             bodies: vec![Body {
                 faces: vec![face],
                 cavities: Vec::new(),
@@ -916,6 +904,7 @@ mod tests {
                 layer: None,
                 hidden: false,
             }],
+            ..Part::default()
         });
         let limits = Limits {
             max_copied_bytes: 100_000,

@@ -161,11 +161,16 @@ impl Budget {
         self.used = self.used.saturating_add(name.len());
         if self.used > self.limit {
             return Err(Error::TooComplex {
-                what: "bytes of component and tag names",
+                what: "bytes of names and texts",
                 limit: self.limit as u64,
             });
         }
         Ok(Some(name.to_owned()))
+    }
+
+    /// [`Budget::keep`] for a text that is always there, if only empty.
+    pub(crate) fn text(&mut self, text: &str) -> Result<String, Error> {
+        Ok(self.keep(Some(text))?.unwrap_or_default())
     }
 }
 

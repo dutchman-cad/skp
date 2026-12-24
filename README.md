@@ -30,7 +30,8 @@ hidden faces show and the names of tags are lost. `Document::shown_hidden_faces`
 `Document::unnamed_tags` counts the faces whose tag the file doesn't list.
 
 Paint comes as a color with its opacity, on the side of a face that shows, or on a whole placement.
-Textures are left out, and only their base color is kept.
+`Document::materials` lists every material with its name, color, opacity, and whether it has a
+picture, and faces and placements say which one they have. The pictures themselves are left out.
 
 Also left out are imported pictures, edges that no face uses, texts, dimensions, guides, section
 planes, scenes, and components that are placed nowhere. `Document::left_out` counts each kind, and
@@ -59,7 +60,7 @@ is not closed. An edge that is too short, as below, counts like a face without a
 of its body are bodies of their own. `Document::thin_faces` and
 `Document::bent_faces` count both kinds, once per part.
 
-Neighboring faces that lie in one plane and look the same come as one face.
+Neighboring faces that lie in one plane, look the same, and have the same material come as one face.
 
 CAD kernels refuse some loops that SketchUp allows. Corners less than 0.0001 mm apart on one edge,
 at the largest size the part is placed at,
@@ -95,8 +96,7 @@ cargo run -q --release --example describe -- file.skp
 ```
 
 This prints what the reader found: the overall size, and counts of parts, placements, bodies, faces,
-colors, tags, and hidden things. It leaves out the names of parts, placements, and tags, so you can
-put the text in a bug report in place of a private file. `--names` adds them. Without `-q`, cargo
+colors, materials, tags, and hidden things. It leaves out all names, so you can put the text in a bug report in place of a private file. `--names` adds them. Without `-q`, cargo
 prints the name of the file too. If a line still names it, as after a crash, take it out. Never
 attach a private file or one from 3D Warehouse.
 

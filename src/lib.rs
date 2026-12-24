@@ -28,6 +28,7 @@ mod left_out;
 mod loops;
 mod many_tags;
 mod map;
+mod materials;
 mod merge;
 mod open;
 mod packed;
@@ -42,6 +43,7 @@ use std::fmt;
 pub use cylinders::Cylinder;
 pub use info::Unit;
 pub use left_out::LeftOut;
+pub use materials::Material;
 pub use open::{Open, OpenReason};
 
 /// A point or vector in millimeters.
@@ -49,7 +51,7 @@ pub type Point = [f64; 3];
 
 /// A planar face: its outer boundary and any holes, each a closed loop of points in order
 /// (the last point is not repeated). Holes run the other way around from the outer boundary.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Face {
     pub outer: Vec<Point>,
     pub holes: Vec<Vec<Point>>,
@@ -58,6 +60,8 @@ pub struct Face {
     /// color, as faces are often drawn the wrong way around. An unpainted face takes the
     /// [`Instance::color`] it is placed with.
     pub color: Option<[u8; 4]>,
+    /// The material that color is of, as its place in [`Document::materials`].
+    pub material: Option<usize>,
 }
 
 /// A sealed hollow inside a [`Body`].
@@ -75,7 +79,8 @@ pub struct Cavity {
 /// definition are separate bodies.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Body {
-    /// Neighboring faces in one plane are joined when they look the same.
+    /// Neighboring faces in one plane are joined when they look the same and have the same
+    /// material.
     pub faces: Vec<Face>,
     /// Sealed hollows inside a closed body.
     /// Where a face without a plane, or an edge that is too short, keeps such a body from being
@@ -110,7 +115,7 @@ impl Body {
 
 /// A component definition (or a group's own geometry). Every instance of it shares this one copy.
 /// It has no bodies when it only holds other components. A definition placed nowhere is left out.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Part {
     pub name: String,
     /// The GUID of the definition, as 32 hex digits. SketchUp gives a definition a new one when it
@@ -138,6 +143,8 @@ pub struct Instance {
     /// The paint on this placement, as RGBA. It colors the unpainted faces of its part and of
     /// everything nested in it, unless a placement nearer to the face is painted too.
     pub color: Option<[u8; 4]>,
+    /// The material that color is of, as its place in [`Document::materials`].
+    pub material: Option<usize>,
 }
 
 /// What a `.skp` file holds, in millimeters.
@@ -148,6 +155,9 @@ pub struct Document {
     /// The part whose bodies sit at the model root, outside any instance, if there is loose
     /// geometry there.
     pub root: Option<usize>,
+    /// Every material the file lists, in its order, used or not. Those that SketchUp keeps for the
+    /// colors of tags are not among them.
+    pub materials: Vec<Material>,
     /// Faces with a tag that the file's list of tags doesn't have, counted once per part. Such a
     /// face has no [`Body::layer`], and shows. A file from before SketchUp 2021 can give one tag
     /// several numbers. After 1,000 numbers that are not the first of their tag, or of none, faces
@@ -268,7 +278,7 @@ pub struct Limits {
     pub max_unpacked_bytes: u64,
     /// Placed components, counting each one inside every copy of what holds it.
     pub max_instances: usize,
-    /// Bytes of names over all placed components.
+    /// Bytes of names, those of materials included, over all placed components.
     pub max_name_bytes: usize,
     /// Memory for the copies [`Document::with_rigid_placements`] makes of parts at other scales.
     pub max_copied_bytes: usize,

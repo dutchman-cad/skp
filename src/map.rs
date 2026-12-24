@@ -10,6 +10,7 @@ use crate::cylinders;
 use crate::flat;
 use crate::info;
 use crate::loops;
+use crate::materials;
 use crate::merge::{coplanar, find_joins, points};
 use crate::partly;
 use crate::tags::{Budget, Tags};
@@ -56,6 +57,7 @@ pub(crate) fn document(
     let look = Look { model, tags: &tags };
     let mut budget = Budget::new(limits);
     budget.cylinder_work = options.cylinders.then_some(0);
+    doc.materials = materials::read(model, &mut budget)?;
     if !model.root().faces.is_empty() {
         doc.root = Some(0);
         let root = part(model.root(), "Model", &look, &mut budget, 1.0)?;
@@ -145,6 +147,7 @@ fn place(
             return Err(unreadable("a component contains itself"));
         }
         let tag = tags.named(&next.placement.layer);
+        let paint = look.paint(next.placement.material_id);
         let placed = doc.instances.len();
         doc.instances.push(Instance {
             part: index,
@@ -153,7 +156,8 @@ fn place(
             transform: transform(&next.placement.matrix)?,
             layer: budget.keep(tags.name(tag))?,
             hidden: next.placement.hidden || tags.hidden(tag),
-            color: look.paint(next.placement.material_id),
+            color: paint.map(|paint| paint.color),
+            material: paint.map(|paint| paint.material),
         });
         push_children(
             model,
@@ -266,17 +270,22 @@ struct Look<'a> {
 }
 
 impl Look<'_> {
-    /// The color of a material. Its opacity is kept apart from the color in the file, and the
-    /// color's own fourth value means nothing to SketchUp.
     fn paint(&self, material: Option<EntityId>) -> Option<Paint> {
-        let material = self.model.material_by_id(material?)?;
-        let [red, green, blue, _] = material.color;
-        let opacity = (material.transparency.clamp(0.0, 1.0) * 255.0).round() as u8;
-        Some([red, green, blue, opacity])
+        let index = self.model.material_index(material?)?;
+        let color = materials::color(self.model.materials.get(index)?);
+        Some(Paint {
+            color,
+            material: index,
+        })
     }
 }
 
-pub(crate) type Paint = [u8; 4];
+/// A material, by its place in the model's list, and its color.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Paint {
+    pub(crate) color: [u8; 4],
+    pub(crate) material: usize,
+}
 
 fn part(
     definition: &Definition,
@@ -358,11 +367,10 @@ impl Bounded {
         let hidden = face.hidden || look.tags.hidden(tag);
         let (front, back) = (face.material_id, face.back_material_id);
         let (front, back) = (look.paint(front), look.paint(back));
-        let color = None;
         let face = Face {
             outer,
             holes,
-            color,
+            ..Face::default()
         };
         Ok(Bounded {
             face,
@@ -387,8 +395,10 @@ impl Bounded {
     /// looks out by now. Both sides of an open face show, and the front counts first.
     fn painted(self, closed: bool) -> Face {
         let back = self.back.filter(|_| !closed);
+        let paint = self.front.or(back);
         Face {
-            color: self.front.or(back),
+            color: paint.map(|paint| paint.color),
+            material: paint.map(|paint| paint.material),
             ..self.face
         }
     }
@@ -416,7 +426,7 @@ impl Bounded {
             face: Face {
                 outer: points(&outer),
                 holes: holes.iter().map(|hole| points(hole)).collect(),
-                color: None,
+                ..Face::default()
             },
             edges: std::iter::once(outer).chain(holes).flatten().collect(),
             known: OnceCell::new(),
@@ -1364,8 +1374,7 @@ pub(crate) mod tests {
                 faces: vec![Bounded {
                     face: Face {
                         outer: vec![[0.0; 3]; 3],
-                        holes: Vec::new(),
-                        color: None,
+                        ..Face::default()
                     },
                     edges: Vec::new(),
                     tag: None,
@@ -1549,9 +1558,8 @@ pub(crate) mod tests {
                 assert_eq!(one.sound, two.sound, "{case} {most}");
                 // Counting with what is known of joined faces, and without.
                 let part = Part {
-                    name: String::new(),
-                    guid: None,
                     bodies,
+                    ..Part::default()
                 };
                 let parts = std::slice::from_ref(&part);
                 let count = |sound: &[(usize, usize)], left: &std::cell::Cell<usize>| {
@@ -1568,11 +1576,19 @@ pub(crate) mod tests {
         );
     }
 
-    const RED: Paint = [255, 0, 0, 255];
-    const BLUE: Paint = [0, 0, 255, 255];
+    const RED: Paint = Paint {
+        color: [255, 0, 0, 255],
+        material: 0,
+    };
+    const BLUE: Paint = Paint {
+        color: [0, 0, 255, 255],
+        material: 1,
+    };
 
     fn colored(body: &Body, color: Paint) -> bool {
-        body.faces.iter().all(|face| face.color == Some(color))
+        body.faces.iter().all(|face| {
+            (face.color, face.material) == (Some(color.color), Some(color.material))
+        })
     }
 
     #[test]

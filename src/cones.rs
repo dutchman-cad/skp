@@ -24,25 +24,25 @@ pub(crate) const LEAST_HEIGHT: f64 = 1e-3;
 ///
 /// The faces it stands for stay in the body as they are, so it can be ignored. To use the true
 /// surface, put it in place of [`Cone::faces`], and in every other face of the body put the arc in
-/// place of each straight side between neighboring points of [`Cone::rims`]. Both sides of a rim then
-/// follow the same curve, and a closed body stays watertight. The straight lines at the two ends of
-/// a partial cone do not change, and nor does the tip, where there is one.
+/// place of each straight side between neighboring points of [`Cone::rims`]. Both sides of a rim
+/// then follow the same curve, and a closed body stays watertight. The straight lines at the two
+/// ends of a partial cone do not change, and nor does the tip, where there is one.
 ///
-/// **At a shared rim** that is different. Where [`Cone::shared`] says so, as where a countersink meets
-/// its hole, the faces beside the rim are the slanted facets of a [`Cylinder`] or of another cone,
-/// and a slanted flat face can't take the arc. When the true surfaces on both sides are used, they
-/// meet in the arc, and nothing else is needed. When only one is, leave the facets of the other as
-/// they are, straight sides included, and close the gap at the rim with flat faces in its plane: one
-/// for each straight side, between it and its arc. A caller that doesn't do this must leave faceted
-/// what has a shared rim.
+/// **At a shared rim** that is different. Where [`Cone::shared`] says so, as where a countersink
+/// meets its hole, the faces beside the rim are the slanted facets of a [`Cylinder`] or of another
+/// cone, and a slanted flat face can't take the arc. When the true surfaces on both sides are used,
+/// they meet in the arc, and nothing else is needed. When only one is, leave the facets of the
+/// other as they are, straight sides included, and close the gap at the rim with flat faces in its
+/// plane: one for each straight side, between it and its arc. A caller that doesn't do this must
+/// leave faceted what has a shared rim.
 ///
 /// Each cone can be used or left on its own, whatever is done with the others and the cylinders. So
 /// one that could cut through another round surface of the body, or through its facets, is not
 /// reported.
 ///
 /// The corners lie on the circles, so the facets lie inside the cone: by at most 3.4% of the radius
-/// at that height, and 0.86% at SketchUp's usual 24 sides to a circle. See [`Cone::volume_change`] for
-/// the difference in volume.
+/// at that height, and 0.86% at SketchUp's usual 24 sides to a circle. See [`Cone::volume_change`]
+/// for the difference in volume.
 ///
 /// A placement scaled unevenly makes it no cone, unless the scale is along its axis.
 /// [`Document::with_rigid_placements`](crate::Document::with_rigid_placements) leaves out those
@@ -51,7 +51,8 @@ pub(crate) const LEAST_HEIGHT: f64 = 1e-3;
 pub struct Cone {
     /// The radii of the two end circles, which differ. One is 0 when the cone ends in its tip.
     pub radii: [f64; 2],
-    /// Unit vector along the axis, from the first center to the second. Either may be the wider end.
+    /// Unit vector along the axis, from the first center to the second. Either may be the wider
+    /// end.
     pub axis: Point,
     /// The centers of the two end circles. The one with the radius 0 is the tip.
     pub centers: [Point; 2],
@@ -87,11 +88,11 @@ impl Cone {
     /// the place of its faces. It is negative for a hole.
     pub fn volume_change(&self) -> f64 {
         // Cut across the axis at the height z, a facet is a straight line between two points at the
-        // radius r(z), as its corners are at the same two angles on both rims. So the gap between it
-        // and the cone is the sliver between a chord and its arc, whose area is
-        // r(z)^2 (t - sin t) / 2 for a facet that turns by t. Only r depends on z. It goes straight
-        // from a to b over the height h, and the integral of r(z)^2 is then h (a^2 + a b + b^2) / 3.
-        // With a = b that is what a cylinder has, and with b = 0 a third of it.
+        // radius r(z), as its corners are at the same two angles on both rims. So the gap between
+        // it and the cone is the sliver between a chord and its arc, whose area is r(z)^2 (t - sin
+        // t) / 2 for a facet that turns by t. Only r depends on z. It goes straight from a to b
+        // over the height h, and the integral of r(z)^2 is then h (a^2 + a b + b^2) / 3. With a = b
+        // that is what a cylinder has, and with b = 0 a third of it.
         let ([a, b], (center, _)) = (self.radii, self.widest());
         let slivers: f64 = self
             .chords()
@@ -256,9 +257,9 @@ pub(crate) type Tips = BTreeMap<(EntityId, EntityId), (Point, Vec<Facet>)>;
 /// Sorts triangles into facets. Two that share a diagonal between two arcs are one facet, added to
 /// `groups`. Every other one may lead to a tip.
 ///
-/// Two triangles in one plane are mostly one face by now, whether the diagonal was soft or hard. They
-/// stay apart where joining them was not certain, and where a facet slightly out of its plane was
-/// split. So the diagonal need not be soft here either.
+/// Two triangles in one plane are mostly one face by now, whether the diagonal was soft or hard.
+/// They stay apart where joining them was not certain, and where a facet slightly out of its plane
+/// was split. So the diagonal need not be soft here either.
 pub(crate) fn strips(
     definition: &Definition,
     triangles: &[Triangle],
@@ -342,8 +343,8 @@ fn parallel(one: Side, two: Side) -> bool {
 }
 
 /// Those of `joined` and `cones` that can each be used alone or with any of the others, and with
-/// `settled`, the cylinders that are kept whatever is found here. So where one of these and a settled
-/// one could cross, only the settled one is kept.
+/// `settled`, the cylinders that are kept whatever is found here. So where one of these and a
+/// settled one could cross, only the settled one is kept.
 pub(crate) fn sound(
     settled: &[Cylinder],
     joined: Vec<Cylinder>,
@@ -622,4 +623,575 @@ fn share(
         dot(u, unit(plus(u, v)))
     });
     reach.fold(radius, f64::min) / radius
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod tests {
+    use std::f64::consts::PI;
+
+    use super::*;
+    use crate::cylinders::tests::{close, crossing, holed, surface, Shape};
+    use crate::{Body, Instance, Limits};
+
+    fn reversed(ring: &[usize]) -> Vec<usize> {
+        ring.iter().rev().copied().collect()
+    }
+
+    /// A closed solid turned about the z axis, with `n` soft sides at each step, through circles
+    /// of these radii at these heights. A radius of zero is a tip.
+    fn turned(levels: &[[f64; 2]], n: usize) -> Shape {
+        let mut shape = Shape::default();
+        let rings: Vec<Vec<usize>> = levels
+            .iter()
+            .map(|&[radius, z]| {
+                let center = [0.0, 0.0, z];
+                if radius == 0.0 {
+                    return vec![shape.corner(center)];
+                }
+                let ring = shape.ring(center, radius, n, 0.0);
+                shape.circle(&ring, center, radius);
+                ring
+            })
+            .collect();
+        for pair in rings.windows(2) {
+            let (low, high) = (&pair[0], &pair[1]);
+            for i in 0..n {
+                let j = (i + 1) % n;
+                match (low.len(), high.len()) {
+                    (1, _) => shape.face(&[vec![low[0], high[j], high[i]]]),
+                    (_, 1) => shape.face(&[vec![low[i], low[j], high[0]]]),
+                    _ => shape.face(&[vec![low[i], low[j], high[j], high[i]]]),
+                }
+                shape.edge(low[i % low.len()], high[i % high.len()]).soft = true;
+            }
+        }
+        let (low, high) = (&rings[0], &rings[rings.len() - 1]);
+        if low.len() > 1 {
+            shape.face(&[reversed(low)]);
+        }
+        if high.len() > 1 {
+            shape.face(std::slice::from_ref(high));
+        }
+        shape
+    }
+
+    /// How many cylinders and cones there are.
+    fn counts(body: &Body) -> (usize, usize) {
+        (body.cylinders.len(), body.cones.len())
+    }
+
+    /// How much larger a cone is than the pyramid with `n` sides inside it.
+    fn gain(n: usize, [a, b]: [f64; 2], height: f64) -> f64 {
+        let step = TAU / n as f64;
+        n as f64 * (step - step.sin()) / 2.0 * height * (a * a + a * b + b * b) / 3.0
+    }
+
+    /// The volume between the facets and the true surface, added up from small pieces.
+    fn added_up(cone: &Cone) -> f64 {
+        const STEPS: usize = 400;
+        let [first, second] = cone.radii;
+        let (center, _) = cone.widest();
+        let middle = |i: usize| (i as f64 + 0.5) / STEPS as f64;
+        let mut sum = 0.0;
+        for (a, b) in cone.chords() {
+            let (u, v) = (cone.radial(a, center), cone.radial(b, center));
+            let turn = turn(u, v, cone.axis);
+            for i in 0..STEPS {
+                let radius = first + (second - first) * middle(i);
+                for j in 0..STEPS {
+                    // From the facet out to the cone, in this direction.
+                    let angle = turn * (middle(j) - 0.5);
+                    let facet = radius * (turn / 2.0).cos() / angle.cos();
+                    sum += (radius * radius - facet * facet) / 2.0 * turn;
+                }
+            }
+        }
+        sum * cone.height() / (STEPS * STEPS) as f64
+    }
+
+    /// Checks that the rims go counterclockwise about the axis, side by side, on their circles.
+    fn assert_in_order(cone: &Cone) {
+        let up = minus(cone.centers[1], cone.centers[0]);
+        assert!(close(dot(up, cone.axis), cone.height()));
+        for ((rim, center), radius) in cone.rims.iter().zip(cone.centers).zip(cone.radii) {
+            if radius == 0.0 {
+                assert_eq!(rim, &[center]);
+                continue;
+            }
+            for pair in rim.windows(2) {
+                let (u, v) = (cone.radial(pair[0], center), cone.radial(pair[1], center));
+                assert!(turn(u, v, cone.axis) > 0.0);
+                assert!(close(length(u), radius) && close(length(v), radius));
+            }
+            let first = unit(cone.radial(rim[0], center));
+            assert!(length(minus(first, cone.start)) < 1e-6);
+        }
+    }
+
+    #[test]
+    fn a_tapered_pin_is_a_full_cone_and_keeps_its_faces() {
+        let levels = [[10.0, 0.0], [8.0, 20.0]];
+        let body = turned(&levels, 24).body();
+        let plain = turned(&levels, 24).read(false).parts.remove(0);
+        assert!(body.closed && plain.bodies[0].cones.is_empty());
+        assert_eq!(body.faces, plain.bodies[0].faces);
+        assert_eq!(counts(&body), (0, 1));
+        let found = &body.cones[0];
+        assert_in_order(found);
+        assert!(found.outward && found.shared == [false; 2]);
+        assert_eq!((found.sweep, found.faces.len()), (TAU, 24));
+        assert!(close(found.radii[0] + found.radii[1], 18.0));
+        for (i, &face) in found.faces.iter().enumerate() {
+            let outer = &body.faces[face].outer;
+            for rim in &found.rims {
+                assert!(outer.contains(&rim[i]) && outer.contains(&rim[(i + 1) % 24]));
+            }
+        }
+        assert!(close(found.volume_change(), gain(24, [10.0, 8.0], 20.0)));
+    }
+
+    #[test]
+    fn the_change_in_volume_is_what_the_pieces_add_up_to() {
+        for levels in [[[10.0, 0.0], [8.0, 20.0]], [[10.0, 0.0], [0.0, 15.0]]] {
+            let body = turned(&levels, 12).body();
+            let found = &body.cones[0];
+            let (change, sum) = (found.volume_change(), added_up(found));
+            assert!((change - sum).abs() < 1e-4 * change, "{change} {sum}");
+        }
+    }
+
+    #[test]
+    fn a_cone_may_end_in_its_tip_either_way_up() {
+        for levels in [[[10.0, 0.0], [0.0, 15.0]], [[0.0, 0.0], [10.0, 15.0]]] {
+            let body = turned(&levels, 24).body();
+            assert!(body.closed);
+            assert_eq!(counts(&body), (0, 1));
+            let found = &body.cones[0];
+            assert_in_order(found);
+            assert!(found.outward && close(found.height(), 15.0));
+            assert_eq!(found.faces.len(), 24);
+            let mut sizes = [found.rims[0].len(), found.rims[1].len()];
+            sizes.sort_unstable();
+            assert_eq!(sizes, [1, 24]);
+            assert!(close(found.volume_change(), gain(24, [10.0, 0.0], 15.0)));
+        }
+    }
+
+    /// A 40 x 30 x 10 mm plate with a hole of radius 5, widened to 8 over the top 3 mm.
+    fn countersunk() -> Shape {
+        let mut shape = Shape::default();
+        let mut outline = |z| {
+            [[0.0, 0.0], [40.0, 0.0], [40.0, 30.0], [0.0, 30.0]]
+                .map(|[x, y]| shape.corner([x, y, z]))
+                .to_vec()
+        };
+        let (low, high) = (outline(0.0), outline(10.0));
+        let rings = [[5.0, 0.0], [5.0, 7.0], [8.0, 10.0]].map(|[radius, z]| {
+            let center = [20.0, 15.0, z];
+            let ring = shape.ring(center, radius, 24, 0.0);
+            shape.circle(&ring, center, radius);
+            ring
+        });
+        shape.sides(&low, &high);
+        for pair in rings.windows(2) {
+            shape.sides(&reversed(&pair[0]), &reversed(&pair[1]));
+            shape.soften(&pair[0], &pair[1]);
+        }
+        shape.face(&[reversed(&low), rings[0].clone()]);
+        shape.face(&[high, reversed(&rings[2])]);
+        shape
+    }
+
+    #[test]
+    fn a_countersunk_hole_is_a_cylinder_and_a_cone_with_one_shared_rim() {
+        let body = countersunk().body();
+        assert!(body.closed);
+        assert_eq!(counts(&body), (1, 1));
+        let (hole, sink) = (&body.cylinders[0], &body.cones[0]);
+        assert_in_order(sink);
+        assert!(!hole.outward && !sink.outward);
+        assert!(close(sink.volume_change(), -gain(24, [5.0, 8.0], 3.0)));
+        // Only the rims halfway up are shared, and they have the same corners.
+        let shared = |shared: [bool; 2], rims: &[Vec<Point>; 2], centers: [Point; 2]| {
+            let ends: Vec<usize> = (0..2).filter(|&end| shared[end]).collect();
+            assert_eq!(ends.len(), 1);
+            assert!(close(centers[ends[0]][2], 7.0));
+            rims[ends[0]].clone()
+        };
+        let one = shared(hole.shared, &hole.rims, hole.centers);
+        let two = shared(sink.shared, &sink.rims, sink.centers);
+        assert_eq!(one.len(), two.len());
+        assert!(one.iter().all(|point| two.contains(point)));
+    }
+
+    #[test]
+    fn a_plain_hole_shares_no_rim() {
+        let body = holed([20.0, 15.0], 0.0).body();
+        assert_eq!(counts(&body), (1, 0));
+        assert_eq!(body.cylinders[0].shared, [false; 2]);
+    }
+
+    #[test]
+    fn a_chamfered_rod_is_a_cylinder_between_cones() {
+        let one = turned(&[[10.0, 0.0], [10.0, 18.0], [8.0, 20.0]], 24).body();
+        assert_eq!(counts(&one), (1, 1));
+        let both = [[8.0, 0.0], [10.0, 2.0], [10.0, 18.0], [8.0, 20.0]];
+        let both = turned(&both, 24).body();
+        assert!(both.closed);
+        assert_eq!(counts(&both), (1, 2));
+        assert_eq!(both.cylinders[0].shared, [true; 2]);
+        // Two cones that meet at their narrow ends.
+        let waist = turned(&[[10.0, 0.0], [5.0, 10.0], [10.0, 20.0]], 24).body();
+        assert_eq!(counts(&waist), (0, 2));
+    }
+
+    #[test]
+    fn a_rim_with_cones_on_the_same_side_of_it_keeps_both_faceted() {
+        // A cup with a sharp edge: a rod with a hollow cone that starts at its very rim.
+        let levels = [[10.0, 0.0], [10.0, 20.0], [0.0, 10.0]];
+        let body = turned(&levels, 24).body();
+        assert!(body.closed);
+        assert_eq!(counts(&body), (0, 0));
+    }
+
+    #[test]
+    fn half_a_countersink_at_an_edge_is_half_a_cone() {
+        let mut shape = Shape::default();
+        let mut half = |radius: f64, z: f64| {
+            let ring: Vec<usize> = (0..=12)
+                .map(|i| {
+                    let (sin, cos) = (PI / 12.0 * f64::from(i)).sin_cos();
+                    shape.corner([20.0 + radius * cos, radius * sin, z])
+                })
+                .collect();
+            shape.arc(&ring, [20.0, 0.0, z], radius, 0.0, PI);
+            ring
+        };
+        let (low, middle, high) = (half(5.0, 0.0), half(5.0, 7.0), half(8.0, 10.0));
+        let mut outline = |z| {
+            [[40.0, 0.0], [40.0, 30.0], [0.0, 30.0], [0.0, 0.0]]
+                .map(|[x, y]| shape.corner([x, y, z]))
+        };
+        let (down, up) = (outline(0.0), outline(10.0));
+        // Along the front from the left, around the half circle, and on around the plate.
+        let around =
+            |ring: &[usize], corners: [usize; 4]| [reversed(ring), corners.to_vec()].concat();
+        shape.face(&[reversed(&around(&low, down))]);
+        shape.face(&[around(&high, up)]);
+        for i in 0..3 {
+            shape.face(&[vec![down[i], down[i + 1], up[i + 1], up[i]]]);
+        }
+        shape.face(&[vec![down[3], low[12], middle[12], high[12], up[3]]]);
+        shape.face(&[vec![low[0], down[0], up[0], high[0], middle[0]]]);
+        for (one, two) in [(&low, &middle), (&middle, &high)] {
+            for i in 0..12 {
+                shape.face(&[vec![one[i + 1], one[i], two[i], two[i + 1]]]);
+            }
+            shape.soften(one, two);
+        }
+        let body = shape.body();
+        assert!(body.closed);
+        assert_eq!(counts(&body), (1, 1));
+        let found = &body.cones[0];
+        assert_in_order(found);
+        assert!(!found.outward && close(found.sweep, PI));
+        assert_eq!((found.faces.len(), found.rims[0].len()), (12, 13));
+        assert!(close(
+            found.volume_change(),
+            -gain(24, [5.0, 8.0], 3.0) / 2.0
+        ));
+    }
+
+    /// A round bar from radius 10 to 8, whose upper corners are moved.
+    fn moved(change: impl Fn(Point) -> Point) -> Shape {
+        let mut shape = turned(&[[10.0, 0.0], [8.0, 20.0]], 24);
+        for vertex in shape.definition.vertices.values_mut() {
+            if vertex.z > 0.0 {
+                [vertex.x, vertex.y, vertex.z] = change([vertex.x, vertex.y, vertex.z]);
+            }
+        }
+        shape
+    }
+
+    #[test]
+    fn a_taper_that_ends_at_a_slanted_face_stays_faceted() {
+        // Each upper corner slides along its own side of the cone, to the plane z = 20 + x / 10.
+        let slide = |[x, y, z]: Point| {
+            let inch = crate::map::MM_PER_INCH;
+            // The radius is 10 - z / 10, and x is `along` times it.
+            let along = x * inch / 8.0;
+            let height = (20.0 + along) / (1.0 + along / 100.0);
+            let grown = (10.0 - height / 10.0) / 8.0;
+            [x * grown, y * grown, z * height / 20.0]
+        };
+        let body = moved(slide).body();
+        assert!(body.closed);
+        assert_eq!(counts(&body), (0, 0));
+        // Nor does it matter that no arc is stated there, as in a real file.
+        let mut shape = moved(slide);
+        shape.definition.arcs.remove(&2);
+        assert_eq!(counts(&shape.body()), (0, 0));
+    }
+
+    #[test]
+    fn arcs_that_are_not_on_one_axis_make_no_cone() {
+        let aside = 0.01 / crate::map::MM_PER_INCH;
+        let mut shape = moved(|[x, y, z]| [x + aside, y, z]);
+        let arc = shape.definition.arcs.get_mut(&2).unwrap();
+        arc.center[0] += aside;
+        let body = shape.body();
+        assert!(body.closed);
+        assert_eq!(counts(&body), (0, 0));
+    }
+
+    #[test]
+    fn coarse_hard_and_mixed_sides_stay_flat() {
+        let levels = [[10.0, 0.0], [8.0, 20.0]];
+        assert_eq!(counts(&turned(&levels, 6).body()), (0, 0));
+        assert_eq!(counts(&turned(&levels, 12).body()), (0, 1));
+        let tip = [[10.0, 0.0], [0.0, 20.0]];
+        assert_eq!(counts(&turned(&tip, 6).body()), (0, 0));
+        // One hard side is enough, and so is one that looks different.
+        let mut hard = turned(&levels, 24);
+        hard.edge(3, 27).soft = false;
+        assert_eq!(counts(&hard.body()), (0, 0));
+        let mut mixed = turned(&levels, 24);
+        mixed.definition.faces.get_mut(&5).unwrap().hidden = true;
+        assert_eq!(counts(&mixed.body()), (0, 0));
+    }
+
+    #[test]
+    fn a_disk_of_triangles_is_no_cone() {
+        let body = turned(&[[10.0, 0.0], [0.0, 0.005]], 24).body();
+        assert_eq!(counts(&body), (0, 0));
+    }
+
+    /// A bar of radius 1000 whose sides, up to a radius of 800, are two triangles each. Every other
+    /// upper corner is `off` farther out.
+    fn halved(off: f64) -> Body {
+        let mut shape = Shape::default();
+        let low = shape.ring([0.0; 3], 1000.0, 24, 0.0);
+        let high: Vec<usize> = (0..24)
+            .map(|i| {
+                let (sin, cos) = (TAU * f64::from(i) / 24.0).sin_cos();
+                let radius = if i % 2 == 0 { 800.0 } else { 800.0 + off };
+                shape.corner([radius * cos, radius * sin, 400.0])
+            })
+            .collect();
+        for i in 0..24 {
+            let j = (i + 1) % 24;
+            // The diagonals do not all go the same way.
+            if i % 3 == 0 {
+                shape.face(&[vec![low[i], low[j], high[i]]]);
+                shape.face(&[vec![low[j], high[j], high[i]]]);
+            } else {
+                shape.face(&[vec![low[i], low[j], high[j]]]);
+                shape.face(&[vec![low[i], high[j], high[i]]]);
+            }
+        }
+        shape.soften(&low, &high);
+        shape.circle(&low, [0.0; 3], 1000.0);
+        shape.circle(&high, [0.0, 0.0, 400.0], 800.0);
+        shape.face(&[reversed(&low)]);
+        shape.face(std::slice::from_ref(&high));
+        shape.body()
+    }
+
+    #[test]
+    fn sides_split_along_a_diagonal_count_joined_or_not() {
+        // The halves are joined when they lie in one plane, and are not when a corner is off it by
+        // more than 0.0001 mm. That is still near enough to the arc.
+        for (off, faces) in [(0.0, 24), (6e-4, 48)] {
+            let body = halved(off);
+            assert!(body.closed);
+            assert_eq!(body.faces.len(), faces + 2);
+            assert_eq!(counts(&body), (0, 1));
+            let found = &body.cones[0];
+            assert_eq!((found.faces.len(), found.rims[0].len()), (faces, 24));
+            // In order along the sweep, with both halves of a side one after the other.
+            for (i, &face) in found.faces.iter().enumerate() {
+                let step = i * 24 / faces;
+                let own = |point: &Point| {
+                    let mut rims = found.rims.iter();
+                    rims.any(|rim| [rim[step], rim[(step + 1) % 24]].contains(point))
+                };
+                assert!(body.faces[face].outer.iter().all(own));
+            }
+        }
+    }
+
+    #[test]
+    fn a_scaled_placement_keeps_only_what_is_still_a_cone() {
+        let mut doc = countersunk().read(true);
+        doc.root = None;
+        let scales = [
+            [2.0, 2.0, 2.0],
+            [-2.0, 2.0, 2.0],
+            [-1.0, 1.0, 1.0],
+            [1.0, 1.0, 3.0],
+            [2.0, 1.0, 1.0],
+        ];
+        for [x, y, z] in scales {
+            let mut transform = [0.0; 16];
+            (transform[0], transform[5], transform[10], transform[15]) = (x, y, z, 1.0);
+            doc.instances.push(Instance {
+                part: 0,
+                parent: None,
+                name: None,
+                transform,
+                layer: None,
+                hidden: false,
+                color: None,
+            });
+        }
+        let rigid = doc.with_rigid_placements(&Limits::default()).unwrap();
+        let body = |i: usize| &rigid.parts[rigid.instances[i].part].bodies[0];
+        let wanted = [(16.0, 6.0), (16.0, 6.0), (8.0, 3.0), (8.0, 9.0)];
+        for (i, (radius, height)) in wanted.into_iter().enumerate() {
+            assert_eq!(counts(body(i)), (1, 1));
+            let cone = &body(i).cones[0];
+            assert_in_order(cone);
+            assert!(close(cone.widest().1, radius) && close(cone.height(), height));
+            // The faces are still the ones it stands for.
+            for (step, &face) in cone.faces.iter().enumerate() {
+                let outer = &body(i).faces[face].outer;
+                assert!(cone.rims.iter().all(|rim| outer.contains(&rim[step])));
+            }
+        }
+        assert_eq!(counts(body(4)), (0, 0));
+        assert_eq!(body(4).faces.len(), 54);
+    }
+
+    #[test]
+    fn a_tapered_hole_that_a_crossing_hole_comes_too_near_stays_faceted() {
+        // The true surfaces are 0.03 mm apart, along the side of the taper.
+        let body = crossing(10.03, 0.5);
+        assert!(body.closed);
+        assert_eq!(counts(&body), (1, 1));
+        // The facets still are apart, and the true surfaces overlap. The cylinder is kept, as if
+        // there were no cones.
+        let body = crossing(9.97, 0.5);
+        assert!(body.closed);
+        assert_eq!(counts(&body), (1, 0));
+    }
+
+    /// A cone 10 mm high from `at` up, from `from` through `sweep` radians, in 15 degree steps.
+    fn upright(at: Point, radii: [f64; 2], from: f64, sweep: f64) -> Cone {
+        let along = |angle: f64| {
+            let (sin, cos) = angle.sin_cos();
+            [cos, sin, 0.0]
+        };
+        let steps = (sweep / (PI / 12.0)).round() as usize;
+        let top = plus(at, [0.0, 0.0, 10.0]);
+        let rim = |center: Point, radius: f64| -> Vec<Point> {
+            (0..steps + usize::from(sweep != TAU))
+                .map(|i| {
+                    let out = along(from + PI / 12.0 * i as f64);
+                    plus(center, out.map(|value| value * radius))
+                })
+                .collect()
+        };
+        Cone {
+            radii,
+            axis: [0.0, 0.0, 1.0],
+            centers: [at, top],
+            start: along(from),
+            sweep,
+            outward: true,
+            faces: (0..steps).collect(),
+            rims: [rim(at, radii[0]), rim(top, radii[1])],
+            shared: [false; 2],
+        }
+    }
+
+    fn clash(one: Any, two: Any) -> bool {
+        let found = clashing(&[one, two], &mut 0).unwrap();
+        assert_eq!(found[0], found[1]);
+        found[0]
+    }
+
+    #[test]
+    fn cones_that_touch_nest_or_are_apart_do_not_clash() {
+        let full = |x: f64, z: f64, radii| upright([x, 0.0, z], radii, 0.0, TAU);
+        let base = full(0.0, 0.0, [10.0, 8.0]);
+        for (other, wanted) in [
+            // Inside its facets, between them and the true surface, and through it.
+            (full(0.0, 0.0, [9.0, 7.0]), false),
+            (full(0.0, 0.0, [9.95, 7.95]), true),
+            (full(0.0, 0.0, [7.0, 9.0]), true),
+            // Beside it, and leaning into it.
+            (full(20.1, 0.0, [10.0, 10.0]), false),
+            (full(18.1, 0.0, [8.0, 10.0]), false),
+            (full(17.9, 0.0, [8.0, 10.0]), true),
+            // On top of it: on the same circle, on a smaller one, and on one that crosses.
+            (full(0.0, 10.0, [8.0, 3.0]), false),
+            (full(0.0, 10.0, [5.0, 6.0]), false),
+            (full(5.0, 10.0, [8.0, 3.0]), true),
+            (full(0.0, 11.0, [20.0, 3.0]), false),
+        ] {
+            assert_eq!(clash(Any::Cone(&base), Any::Cone(&other)), wanted);
+            assert_eq!(clash(Any::Cone(&other), Any::Cone(&base)), wanted);
+        }
+    }
+
+    #[test]
+    fn part_cones_are_only_where_their_sweep_is() {
+        // Two halves of one cone, and two quarters that meet in an S bend.
+        let half = |from| upright([0.0; 3], [10.0, 8.0], from, PI);
+        assert!(!clash(Any::Cone(&half(0.0)), Any::Cone(&half(PI))));
+        assert!(clash(Any::Cone(&half(0.0)), Any::Cone(&half(PI / 2.0))));
+        let one = upright([0.0; 3], [5.0, 4.0], 0.0, PI / 2.0);
+        let two = upright([0.0, 10.0, 0.0], [5.0, 6.0], 1.5 * PI, PI / 2.0);
+        assert!(!clash(Any::Cone(&one), Any::Cone(&two)));
+    }
+
+    #[test]
+    fn a_cone_and_a_cylinder_across_it_clash_unless_apart_or_nested() {
+        let base = upright([0.0; 3], [10.0, 5.0], 0.0, TAU);
+        let lying = |x, z, radius| surface([x, 0.0, z], [1.0, 0.0, 0.0], radius, 0.0, TAU);
+        for (cylinder, wanted) in [
+            // Inside, and then too wide for that.
+            (lying(-5.0, 5.0, 1.0), false),
+            (lying(-5.0, 5.0, 4.0), true),
+            // In through the end alone, which is no part of the cone, and out through the side.
+            (lying(-5.0, -1.0, 2.0), false),
+            (lying(5.0, -1.0, 2.0), true),
+            // Below, and beside.
+            (lying(5.0, -3.0, 2.0), false),
+            (lying(12.0, 5.0, 2.0), false),
+        ] {
+            assert_eq!(clash(Any::Cone(&base), Any::Settled(&cylinder)), wanted);
+        }
+    }
+
+    #[test]
+    fn an_edge_between_a_facet_and_the_cone_is_seen_at_every_height() {
+        let cone = upright([0.0; 3], [10.0, 5.0], 0.0, TAU);
+        let (sin, cos) = (PI / 24.0).sin_cos();
+        // Straight out from the axis through the middle of a facet, at a share of the radius there.
+        let at = |z: f64, share: f64| {
+            let radius = (10.0 - z / 2.0) * share;
+            [radius * cos, radius * sin, z]
+        };
+        let clear = |p: Point, q: Point| cone.clear_of(&[(p, q)], &mut 0);
+        // The facets are at 0.9914 of the radius.
+        assert!(!clear(at(2.0, 0.995), at(8.0, 0.995)));
+        assert!(clear(at(2.0, 0.99), at(8.0, 0.99)));
+        assert!(clear(at(2.0, 1.01), at(8.0, 1.01)));
+        assert!(!clear(at(2.0, 0.5), at(2.0, 2.0)));
+        // It would cross a cylinder of the larger radius, and is outside this cone.
+        assert!(clear([9.95 * cos, 9.95 * sin, 5.0], [9.95 * cos, 9.95 * sin, 9.0]));
+        // Past the tip there is nothing to cross.
+        let pointed = upright([0.0; 3], [10.0, 0.0], 0.0, TAU);
+        assert!(pointed.clear_of(&[([0.0, 0.0, 10.5], [1.0, 1.0, 12.0])], &mut 0));
+    }
+
+    #[test]
+    fn past_the_bound_on_work_nothing_new_is_found() {
+        let cone = upright([0.0; 3], [10.0, 5.0], 0.0, TAU);
+        let mut work = usize::MAX;
+        let (cylinders, cones) = sound(&[], Vec::new(), vec![cone], &[], &mut work);
+        assert!(cylinders.is_empty() && cones.is_empty());
+    }
 }

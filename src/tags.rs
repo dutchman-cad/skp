@@ -90,7 +90,7 @@ pub(crate) struct Budget {
     limit: usize,
     /// Steps spent to match cavities to bodies.
     pub(crate) cavity_work: usize,
-    /// Steps spent to check cylinders, when they are asked for.
+    /// Steps spent to check cylinders and cones, when they are asked for.
     pub(crate) cylinder_work: Option<usize>,
     /// Faces with a tag that has no known name. Counted, not limited.
     pub(crate) unnamed_tags: usize,

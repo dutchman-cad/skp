@@ -6,7 +6,8 @@ use std::collections::{HashMap, HashSet};
 use crate::flat::{self, copy_flaw, flaw};
 use crate::loops::{self, Check, MOST_COMPARED, SHORT};
 use crate::{
-    Body, Cavity, Cylinder, Document, Error, Face, Instance, Limits, Open, OpenReason, Part, Point,
+    Body, Cavity, Cone, Cylinder, Document, Error, Face, Instance, Limits, Open, OpenReason, Part,
+    Point,
 };
 
 type Linear = [[f64; 3]; 3];
@@ -207,12 +208,13 @@ fn bytes(part: &Part) -> usize {
         });
         let tag = body.layer.as_ref().map_or(0, String::len);
         let cylinders = body.cylinders.iter().map(Cylinder::bytes);
+        let round = cylinders.chain(body.cones.iter().map(Cone::bytes));
         // A body that turns open gives each cavity a body and a tag of its own.
         let own = size_of::<Body>().saturating_mul(1 + body.cavities.len());
         let cavities = body.cavities.iter();
         let tags = cavities.map(|cavity| cavity.layer.as_ref().map_or(0, String::len));
         let tags = tag + tags.sum::<usize>();
-        own.saturating_add(tags + faces.sum::<usize>() + cylinders.sum::<usize>())
+        own.saturating_add(tags + faces.sum::<usize>() + round.sum::<usize>())
     });
     let guid = part.guid.as_ref().map_or(0, String::len);
     size_of::<Part>() + part.name.len() + guid + bodies.sum::<usize>()
@@ -293,9 +295,13 @@ fn scaled(
                         }
                     }
                 }
-                // A cylinder that is no longer round is left to its faces.
+                // A cylinder or cone that is no longer round is left to its faces.
                 let cylinders = body.cylinders.iter();
                 body.cylinders = cylinders
+                    .filter_map(|c| c.transformed(|p| apply(rest, p)))
+                    .collect();
+                let cones = body.cones.iter();
+                body.cones = cones
                     .filter_map(|c| c.transformed(|p| apply(rest, p)))
                     .collect();
             }
@@ -349,6 +355,16 @@ struct Shell {
 }
 
 impl Shell {
+    /// Where these faces of the body are now, with `from` as the new place of the first face of
+    /// this shell. Nothing when one is on another shell, or was split.
+    fn places(&self, faces: &[usize], from: usize) -> Option<Vec<usize>> {
+        let now = |&face: &usize| {
+            let now = self.moved.get(face.checked_sub(self.start)?).copied()?;
+            Some(from + now?)
+        };
+        faces.iter().map(now).collect()
+    }
+
     /// The cylinders on this shell, all of whose faces are whole, with `from` as the new place of
     /// its first face.
     fn cylinders<'a>(
@@ -357,13 +373,19 @@ impl Shell {
         from: usize,
     ) -> impl Iterator<Item = Cylinder> + 'a {
         all.iter().filter_map(move |cylinder| {
-            let faces = cylinder.faces.iter().map(|&face| {
-                let now = self.moved.get(face.checked_sub(self.start)?).copied()?;
-                Some(from + now?)
-            });
             Some(Cylinder {
-                faces: faces.collect::<Option<_>>()?,
+                faces: self.places(&cylinder.faces, from)?,
                 ..cylinder.clone()
+            })
+        })
+    }
+
+    /// The cones, likewise.
+    fn cones<'a>(&'a self, all: &'a [Cone], from: usize) -> impl Iterator<Item = Cone> + 'a {
+        all.iter().filter_map(move |cone| {
+            Some(Cone {
+                faces: self.places(&cone.faces, from)?,
+                ..cone.clone()
             })
         })
     }
@@ -458,6 +480,7 @@ fn check_planes(
     let turns_open = body.open.is_none() && flaw.is_some();
     let whole = |(reason, at)| Open::whole(reason, at);
     let cylinders = std::mem::take(&mut body.cylinders);
+    let cones = std::mem::take(&mut body.cones);
     if turns_open {
         body.closed = false;
         body.open = flaw.map(whole);
@@ -466,6 +489,7 @@ fn check_planes(
         let mut shells = shells.into_iter();
         if let Some(mut outer) = shells.next() {
             body.cylinders = outer.cylinders(&cylinders, 0).collect();
+            body.cones = outer.cones(&cones, 0).collect();
             body.faces = std::mem::take(&mut outer.faces);
         }
         out.push(body);
@@ -473,6 +497,7 @@ fn check_planes(
             let (layer, hidden) = looks.next().unwrap_or_default();
             let sound = shell.worst.is_none();
             let mut on: Vec<_> = shell.cylinders(&cylinders, 0).collect();
+            let mut pointed: Vec<_> = shell.cones(&cones, 0).collect();
             if sound {
                 // As a solid of its own it looks the other way, and the side that showed the
                 // hollow is inside it.
@@ -482,11 +507,13 @@ fn check_planes(
                     face.color = None;
                 }
                 on.iter_mut().for_each(|c| c.outward = !c.outward);
+                pointed.iter_mut().for_each(|c| c.outward = !c.outward);
             }
             out.push(Body {
                 faces: shell.faces,
                 cavities: Vec::new(),
                 cylinders: on,
+                cones: pointed,
                 closed: sound,
                 open: shell.worst.map(whole),
                 layer,
@@ -498,6 +525,7 @@ fn check_planes(
     let mut from = 0;
     for (index, mut shell) in shells.into_iter().enumerate() {
         body.cylinders.extend(shell.cylinders(&cylinders, from));
+        body.cones.extend(shell.cones(&cones, from));
         let faces = std::mem::take(&mut shell.faces);
         from += faces.len();
         match index {
@@ -598,6 +626,7 @@ mod tests {
                 ..Cavity::default()
             }],
             cylinders: Vec::new(),
+            cones: Vec::new(),
             closed: false,
             open: None,
             layer: None,
@@ -911,6 +940,7 @@ mod tests {
                 faces: vec![face],
                 cavities: Vec::new(),
                 cylinders: Vec::new(),
+                cones: Vec::new(),
                 closed: false,
                 open: None,
                 layer: None,

@@ -19,6 +19,7 @@
     )
 )]
 
+mod cones;
 mod cylinders;
 mod flat;
 mod folders;
@@ -37,6 +38,7 @@ mod tags;
 
 use std::fmt;
 
+pub use cones::Cone;
 pub use cylinders::Cylinder;
 pub use info::Unit;
 pub use left_out::LeftOut;
@@ -82,6 +84,10 @@ pub struct Body {
     /// The round surfaces among the faces, which stay as they are. Empty unless asked for with
     /// [`Options::cylinders`].
     pub cylinders: Vec<Cylinder>,
+    /// The cones among the faces, such as countersinks and tapered pins, in the same way. Looked
+    /// for together with the cylinders. Read about shared rims at [`Cone`] and [`Cylinder`] before
+    /// using either.
+    pub cones: Vec<Cone>,
     /// True when the faces close into a watertight shell and each has a plane. An open body stays
     /// a surface body; holes are never patched to force a solid. The outer loops of a closed body
     /// run counterclockwise seen from outside.
@@ -289,7 +295,8 @@ impl Default for Limits {
 /// What to report beyond the flat faces. Nothing by default.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Options {
-    /// Report the right circular cylinders the file states, in [`Body::cylinders`].
+    /// Report the right circular cylinders the file states, in [`Body::cylinders`], and the right
+    /// circular cones, in [`Body::cones`].
     pub cylinders: bool,
 }
 

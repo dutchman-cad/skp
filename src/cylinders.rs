@@ -29,7 +29,7 @@ pub(crate) const LEAST_TURN: f64 = 1e-3;
 /// How far a face at the end of a cylinder may be from the plane of its arc, in millimeters.
 const OFF_END: f64 = 1e-4;
 
-/// Bounds the checks around the cylinders of a whole file. Past it, the rest stay faceted.
+/// Bounds the checks around the cylinders and cones of a whole file. Past it, the rest stay faceted.
 const MOST_WORK: usize = 200_000_000;
 
 /// A right circular cylinder, full or partial, in the coordinates of its part, in millimeters.
@@ -40,13 +40,13 @@ const MOST_WORK: usize = 200_000_000;
 /// of a rim then follow the same curve, and a closed body stays watertight. The straight lines at
 /// the two ends of a partial cylinder do not change.
 ///
-/// **At a shared rim** that is different. Where [`Cylinder::shared`] says so, as where a countersink
-/// meets its hole, the faces beside the rim are the slanted facets of a [`Cone`], and a slanted flat
-/// face can't take the arc. When the true surfaces on both sides are used, they meet in the arc, and
-/// nothing else is needed. When only one is, leave the facets of the other as they are, straight
-/// sides included, and close the gap at the rim with flat faces in its plane: one for each straight
-/// side, between it and its arc. A caller that doesn't do this must leave faceted what has a shared
-/// rim.
+/// **At a shared rim** that is different. Where [`Cylinder::shared`] says so, as where a
+/// countersink meets its hole, the faces beside the rim are the slanted facets of a [`Cone`], and a
+/// slanted flat face can't take the arc. When the true surfaces on both sides are used, they meet
+/// in the arc, and nothing else is needed. When only one is, leave the facets of the other as they
+/// are, straight sides included, and close the gap at the rim with flat faces in its plane: one for
+/// each straight side, between it and its arc. A caller that doesn't do this must leave faceted
+/// what has a shared rim.
 ///
 /// Each cylinder can be used or left on its own, whatever is done with the others and the cones.
 /// That is why a tube with a wall thinner than the gap between its outer facets and the true surface
@@ -120,7 +120,7 @@ impl Cylinder {
     }
 
     /// Whether no edge comes between the facets and the true surface, where it would cross it.
-    fn clear_of(&self, segments: &[(Point, Point)], work: &mut usize) -> bool {
+    pub(crate) fn clear_of(&self, segments: &[(Point, Point)], work: &mut usize) -> bool {
         if !spend(work, self.faces.len().saturating_mul(segments.len())) {
             return false;
         }
@@ -658,8 +658,8 @@ fn covers(arc: &ArcCurve, angle: f64, full: bool) -> bool {
     angle > ANGLE && (stated - angle).abs() <= ANGLE
 }
 
-/// One facet along a cylinder or cone: its position in the group, and the generators it is entered and
-/// left through.
+/// One facet along a cylinder or cone: its position in the group, and the generators it is entered
+/// and left through.
 type Step = (usize, EntityId, EntityId);
 
 /// The facets in order, and whether they go all the way around. Nothing when they are not one
@@ -1108,7 +1108,14 @@ pub(crate) mod tests {
         }
 
         /// Makes the edges along `path` an arc about `center`, from `from` radians.
-        pub(crate) fn arc(&mut self, path: &[usize], center: Point, radius: f64, from: f64, sweep: f64) {
+        pub(crate) fn arc(
+            &mut self,
+            path: &[usize],
+            center: Point,
+            radius: f64,
+            from: f64,
+            sweep: f64,
+        ) {
             let id = self.definition.arcs.len() as EntityId + 1;
             for pair in path.windows(2) {
                 self.edge(pair[0], pair[1]).curve_id = Some(id);
@@ -1127,7 +1134,13 @@ pub(crate) mod tests {
         }
 
         /// A ring of `n` corners, counterclockwise, turned by `phase` of one step.
-        pub(crate) fn ring(&mut self, center: Point, radius: f64, n: usize, phase: f64) -> Vec<usize> {
+        pub(crate) fn ring(
+            &mut self,
+            center: Point,
+            radius: f64,
+            n: usize,
+            phase: f64,
+        ) -> Vec<usize> {
             (0..n)
                 .map(|i| {
                     let (sin, cos) = (TAU * (i as f64 + phase) / n as f64).sin_cos();

@@ -1,6 +1,6 @@
 //! Checks the text of `examples/describe.rs` on two of our own files and a document made here.
 
-use dutchman_skp::{Document, Instance, Part};
+use dutchman_skp::{Body, Cone, Document, Instance, Part};
 use std::ffi::OsString;
 use std::path::Path;
 
@@ -38,6 +38,7 @@ fn hidden_and_tagged_boxes_are_counted_and_not_named() {
         "Faces: 24",
         "Holes in faces: 0",
         "Cavities: 0",
+        "Round surfaces among the faces: 0 cylinders, 0 cones",
         "Faces with a fault in the file: 0 too thin, 0 bent, 0 with invalid loops, 0 not checked",
         "Colors: 0 (on 0 faces and 0 placements)",
         "Tags on placements and whole bodies: 2",
@@ -95,6 +96,34 @@ fn faces_that_lose_their_tag_or_show_are_counted() {
     ] {
         has_line(&text, line);
     }
+}
+
+#[test]
+fn cones_are_counted() {
+    let cone = Cone {
+        radii: [5.0, 0.0],
+        axis: [0.0, 0.0, 1.0],
+        centers: [[0.0; 3], [0.0, 0.0, 10.0]],
+        start: [1.0, 0.0, 0.0],
+        sweep: std::f64::consts::TAU,
+        outward: true,
+        faces: Vec::new(),
+        rims: [Vec::new(), Vec::new()],
+        shared: [false; 2],
+    };
+    let doc = Document {
+        parts: vec![Part {
+            name: String::new(),
+            guid: None,
+            bodies: vec![Body {
+                cones: vec![cone],
+                ..Body::default()
+            }],
+        }],
+        ..Document::default()
+    };
+    let text = describe::describe(&doc, false);
+    has_line(&text, "Round surfaces among the faces: 0 cylinders, 1 cone");
 }
 
 #[test]

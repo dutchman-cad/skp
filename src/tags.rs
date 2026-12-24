@@ -177,14 +177,17 @@ mod tests {
     /// A model with a tag of the number 7, and faces with only these numbers.
     fn numbered(numbers: impl Iterator<Item = EntityId>) -> SkpModel {
         let mut model = SkpModel::default();
-        let mut tag = Layer::default();
-        tag.name = "Roof".into();
-        tag.id = Some(7);
-        model.layers.push(tag);
+        model.layers.push(Layer {
+            name: "Roof".into(),
+            id: Some(7),
+            ..Default::default()
+        });
         let mut definition = openskp::Definition::default();
         for (at, number) in numbers.enumerate() {
-            let mut face = Face::default();
-            face.layer_id = Some(number);
+            let face = Face {
+                layer_id: Some(number),
+                ..Default::default()
+            };
             definition.faces.insert(at as EntityId, face);
         }
         model.definitions.insert(1, definition);

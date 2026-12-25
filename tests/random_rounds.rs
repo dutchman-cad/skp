@@ -154,6 +154,8 @@ fn check(lathe: &Lathe) -> Result<(), String> {
             let placed = placed::placed(&asked);
             same("placements", placed.len(), 1)?;
             let size = growth(&placed[0].1).cbrt();
+            // A scale this near to 1 is taken for none, and the part stays as it is.
+            let size = if (size - 1.0).abs() < 1e-6 { 1.0 } else { size };
             same("parts with rigid placements", rigid.parts.len(), 1)?;
             let checked = check_body(lathe, &rigid.parts[0].bodies[0], size);
             checked.map_err(|why| format!("with rigid placements: {why}"))
@@ -169,6 +171,12 @@ fn check_seed(seed: u64) {
     if let Err(why) = check(&lathe) {
         panic!("seed {seed}, {lathe:?}: {why}");
     }
+}
+
+/// It is scaled by a little less than 1, which counts as no scale.
+#[test]
+fn a_shape_scaled_by_next_to_nothing_stays_as_it_is() {
+    check_seed(1_074_172);
 }
 
 /// Rods with steps, tapers, bores, and countersinks. With fewer than 12 sides they stay flat.

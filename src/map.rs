@@ -1098,7 +1098,8 @@ pub(crate) fn hollows(
     let mut shells = Vec::with_capacity(definitions.len());
     for &definition in definitions {
         let faces = definition.faces.values().enumerate();
-        let faces = faces.map(|face| Bounded::new(definition, face, look));
+        let outlines = Outlines::new(definition);
+        let faces = faces.map(|face| Bounded::new(&outlines, face, look));
         shells.push(as_drawn(faces.collect::<Result<_, Error>>()?));
     }
     Ok(holders(&shells, work).unwrap_or_else(|_| vec![None; shells.len()]))
@@ -1118,9 +1119,9 @@ fn as_drawn(mut faces: Vec<Bounded>) -> Shell {
         _ => false,
     });
     let whole = paired && (0..faces.len()).all(|index| groups.first(index) == 0);
-    let members: Vec<usize> = (0..faces.len()).collect();
+    let none_turned = vec![false; faces.len()];
     let closed = whole
-        .then(|| close(&mut faces, &members, &HashMap::new()))
+        .then(|| close(&mut faces, &none_turned))
         .flatten()
         .ok_or_else(|| Open::whole(OpenReason::NoVolume, corner(&faces)));
     Shell { faces, closed }
@@ -1925,9 +1926,10 @@ pub(crate) mod tests {
         let model = &SkpModel::default();
         let tags = &Tags::new(model);
         let look = Look::new(model, tags);
+        let outlines = Outlines::new(&definition);
         let found = |work: slabs::Work| {
             let faces = definition.faces.values().enumerate();
-            let faces = faces.map(|face| Bounded::new(&definition, face, &look).unwrap());
+            let faces = faces.map(|face| Bounded::new(&outlines, face, &look).unwrap());
             let mut budget = Budget::new(&Limits::default());
             budget.slab_work = Some(work);
             let none = (&HashSet::new(), loops::SHORT);

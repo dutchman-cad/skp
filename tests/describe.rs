@@ -100,6 +100,7 @@ fn faces_that_lose_their_tag_or_show_are_counted() {
     let doc = Document {
         shown_hidden_faces: 2,
         untagged_faces: 3,
+        unchecked_slabs: 4,
         unread_tag_folders: true,
         older_faces: Some(OlderFaces {
             read: 612,
@@ -111,6 +112,7 @@ fn faces_that_lose_their_tag_or_show_are_counted() {
     for line in [
         "Faces with a tag that is lost, as others of the same body or cavity differ: 3",
         "Hidden faces that show, as others of the same body or cavity do: 2",
+        "  Closed bodies not looked at for that to the end, as it would take too long: 4",
         "Tag folders that could not be read: what a hidden one hides may show",
         "Faces read: 612 of about 1647 in the file, so part of the design may be missing",
     ] {

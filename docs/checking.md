@@ -151,7 +151,8 @@ Four more tests make their files at random:
   result with what went in.
 - `tests/random_options.rs` does the same for `slabs`, `cells`, and `sew`: rings pulled straight up,
   towers with walls inside, and solids written in many pieces.
-- `tests/random_rounds.rs` does it for `cylinders`: rods with steps, tapers, bores, and countersinks.
+- `tests/random_rounds.rs` does it for `cylinders`, and for the arcs of `slabs`: rods with steps,
+  tapers, bores, and countersinks.
 - `tests/random_damage.rs` damages such files, and checks that reading ends in time, within bounds
   of memory, and without a panic, both without any option and with all of them.
 

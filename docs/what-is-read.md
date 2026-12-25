@@ -110,7 +110,7 @@ SketchUp called tags layers before 2020.
 
 The counts are in `Document::left_out`, except these, which are fields of the `Document`:
 `untagged_faces`, `shown_hidden_faces`, `thin_faces`, `bent_faces`, `invalid_faces`,
-`unchecked_faces`, `older_faces`, and all that start with `unnamed`. What is in a definition counts
+`unchecked_faces`, `unchecked_slabs`, `older_faces`, and all that start with `unnamed`. What is in a definition counts
 once, however often it is placed, except for `unnamed_placement_tags`, and hidden things count too.
 What is in a component placed nowhere is not counted apart from it.
 

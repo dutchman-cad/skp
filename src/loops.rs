@@ -646,9 +646,13 @@ struct Segment {
 
 /// Whether the loops, which lie in one plane, stay clear of themselves and of one another and span
 /// an area. Which of them is inside which does not matter.
-pub(crate) fn apart(loops: &[&[Point]], limit: f64, left: &Cell<usize>) -> bool {
-    let check = || compare_loops(loops, (0, false), (limit, left), &mut |_| true).0;
-    seen_along(loops, limit).is_ok() && check() == Check::Valid
+pub(crate) fn apart(loops: &[&[Point]], limit: f64, left: &Cell<usize>) -> Check {
+    match seen_along(loops, limit) {
+        Ok(_) => compare_loops(loops, (0, false), (limit, left), &mut |_| true).0,
+        // Nothing that could touch, but no area either.
+        Err(Check::Valid) => Check::Invalid,
+        Err(check) => check,
+    }
 }
 
 /// Checks that the loops stay clear of themselves and of one another. The first `outers` are outer

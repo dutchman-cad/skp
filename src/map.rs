@@ -106,6 +106,7 @@ pub(crate) fn document(
     (doc.shown_hidden_faces, doc.untagged_faces) =
         (budget.shown_hidden_faces, budget.untagged_faces);
     (doc.thin_faces, doc.bent_faces) = (budget.thin_faces, budget.bent_faces);
+    doc.unchecked_slabs = budget.slab_work.as_ref().map_or(0, slabs::Work::unchecked);
     doc.cells = budget.cells;
     doc.left_out = crate::left_out::count(model);
     // Both look at the root and at each placed definition once.
@@ -1802,6 +1803,34 @@ pub(crate) mod tests {
         let mut budget = Budget::new(&Limits::default());
         let none = (&HashSet::new(), loops::SHORT);
         bodies(&definition, faces, none, tags, &mut budget).unwrap()
+    }
+
+    #[test]
+    fn a_box_not_looked_at_to_the_end_for_slabs_is_counted() {
+        let definition = shape(&corners([0.0; 3], [10.0; 3]), &box_faces(0));
+        let model = &SkpModel::default();
+        let tags = &Tags::new(model);
+        let look = Look::new(model, tags);
+        let found = |work: slabs::Work| {
+            let faces = definition.faces.values().enumerate();
+            let faces = faces.map(|face| Bounded::new(&definition, face, &look).unwrap());
+            let mut budget = Budget::new(&Limits::default());
+            budget.slab_work = Some(work);
+            let none = (&HashSet::new(), loops::SHORT);
+            let made = bodies(&definition, faces.collect(), none, tags, &mut budget).unwrap();
+            assert!(made.len() == 1 && made[0].closed);
+            (
+                made[0].slabs.is_some(),
+                budget.slab_work.unwrap().unchecked(),
+            )
+        };
+        assert_eq!(found(slabs::Work::new()), (true, 0));
+        let (much, enough) = (1_000_000, loops::MOST_COMPARED);
+        assert_eq!(found(slabs::Work::with(much, enough)), (true, 0));
+        // With too few steps from the start or on the way, and with too few comparisons.
+        assert_eq!(found(slabs::Work::with(0, enough)), (false, 1));
+        assert_eq!(found(slabs::Work::with(60, enough)), (false, 1));
+        assert_eq!(found(slabs::Work::with(much, 3)), (false, 1));
     }
 
     /// [`finish`] the long way: the joins are made first, and made anew from a copy of the faces

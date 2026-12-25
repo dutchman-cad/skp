@@ -294,6 +294,10 @@ pub struct Document {
     /// in very many places, or past the bound on the comparing. Reading has one bound for the whole
     /// file.
     pub unchecked_faces: usize,
+    /// Closed bodies that have no [`Body::slabs`] only because looking for them would take too long,
+    /// counted once per part. They may be plain extrusions all the same. Those that lost theirs in
+    /// a scaled copy for that reason count too. 0 unless asked for with [`Options::slabs`].
+    pub unchecked_slabs: usize,
     /// The unit the file shows lengths in, for display only: the document is in millimeters.
     /// `None` when the file doesn't say, or says it in a way we don't read, as files from before
     /// SketchUp 2021 do.

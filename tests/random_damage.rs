@@ -247,8 +247,12 @@ fn round_targets(shape: &Lathe) -> Vec<Target> {
     let packed = shape.packed();
     let start = packed.windows(4).position(|w| w == b"PK\x03\x04").unwrap();
     let zip = ZipArchive::new(&packed[start..]).unwrap();
-    let entries = (0..zip.len() as u32)
-        .map(|index| (zip.stat(index).unwrap().filename, zip.extract(index).unwrap()));
+    let entries = (0..zip.len() as u32).map(|index| {
+        (
+            zip.stat(index).unwrap().filename,
+            zip.extract(index).unwrap(),
+        )
+    });
     let (mut inside, around): (Vec<Entry>, Vec<Entry>) =
         entries.partition(|(name, _)| name == b"model.dat");
     let (_, inside) = inside.pop().unwrap();
@@ -670,11 +674,7 @@ fn damaged_models_end_in_an_error_or_a_document() {
 #[test]
 fn damaged_models_end_in_an_error_or_a_document_with_every_option() {
     let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
-    sweep(
-        budget::seeds(0, TIME, LEAST),
-        with_more_to_do,
-        EVERY_OPTION,
-    );
+    sweep(budget::seeds(0, TIME, LEAST), with_more_to_do, EVERY_OPTION);
 }
 
 /// The same for as long as asked for.

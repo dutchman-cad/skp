@@ -389,7 +389,11 @@ fn check_pieces(seed: u64) -> Result<(), String> {
         check_faces(&plain)?;
         same("pieces not to join", plain.sewn, Sewn::default())?;
         let mut bodies_before = plain.parts.iter().flat_map(|part| &part.bodies);
-        same("closed pieces", bodies_before.any(|body| body.closed), false)?;
+        same(
+            "closed pieces",
+            bodies_before.any(|body| body.closed),
+            false,
+        )?;
         let pieces = plain.parts.iter().filter(|part| !part.bodies.is_empty());
         same("pieces", pieces.count(), made.count)?;
 

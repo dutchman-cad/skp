@@ -272,7 +272,9 @@ fn check_materials(model: &Model, document: &Document) -> Result<(), String> {
     for (part, definition) in document.parts.iter().zip(parts(model)) {
         let order = definition.shells_in_order();
         let shells = |holder: Option<usize>| {
-            let all = order.iter().map(|&index| (index, &definition.shells[index]));
+            let all = order
+                .iter()
+                .map(|&index| (index, &definition.shells[index]));
             all.filter(move |(_, shell)| shell.holder == holder)
         };
         for (body, (index, shell)) in part.bodies.iter().zip(shells(None)) {
@@ -280,7 +282,11 @@ fn check_materials(model: &Model, document: &Document) -> Result<(), String> {
             same(&name, sorted(&body.faces), wanted_materials(model, shell))?;
             for (cavity, (inner, hollow)) in body.cavities.iter().zip(shells(Some(index))) {
                 let name = format!("materials of shell {inner} of part {}", part.name);
-                same(&name, sorted(&cavity.faces), wanted_materials(model, hollow))?;
+                same(
+                    &name,
+                    sorted(&cavity.faces),
+                    wanted_materials(model, hollow),
+                )?;
             }
         }
     }

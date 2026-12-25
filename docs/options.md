@@ -62,7 +62,15 @@ rings.get_mut(arc.ring)?.1.push(Bend {
     sides: arc.count - usize::from(arc.sweep.abs() < TAU),
 ```
 
-Use all arcs of a level or none of them, as outlines could otherwise touch.
+Use all arcs of a body or none of them. With only some, outlines could touch, or a wall could be
+round in one level and flat in the next, with a thin ledge between them. We leave out the arcs that
+would do that when all are used.
+
+Outlines have no paint. The colors are on `Body::faces`, so a body whose faces differ in color loses
+that when only its outlines are pushed.
+
+`Document::unchecked_slabs` counts the closed bodies that were too much work to look at to the end.
+They have no slabs, though they may be plain extrusions.
 
 With its arcs, the body is a little larger or smaller than the one with flat sides. `slabs_volume`
 in the example works out its volume.

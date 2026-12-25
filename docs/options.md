@@ -151,8 +151,12 @@ Some programs write each face of a solid as a group of its own. Each is then an 
 has very many small open bodies, read it again with `Options { sew: true, ..Options::default() }`.
 `Document::sewn` says how many pieces were joined, and into how many bodies.
 
-No hole is filled, so look at `Body::closed` afterwards, too. Names and attributes of the pieces are
-lost: see [what-is-read.md](what-is-read.md#what-an-option-loses).
+A hollow in pieces becomes a cavity of the solid around it, if both close and the file has every face
+of the hollow looking into it, and every face around it looking out. Otherwise, it is a solid of its
+own inside the other one, as nothing says that it is empty.
+
+No hole is filled, so look at `Body::closed` afterwards, too. Names, descriptions, and attributes of
+the pieces are lost, and counted: see [what-is-read.md](what-is-read.md#what-an-option-loses).
 
 ## A solid for each room: `cells`
 
@@ -198,3 +202,7 @@ out.push(above || itself || by_tag);
 - A list that is `None` is not saved with the scene, which then leaves things as they are.
 - `hidden_elsewhere` counts what the scene hides that we can't name, such as single faces. If it is
   not 0, or `unread_tag_folders` is set, tell the user that more may show than in SketchUp.
+- `section` says whether a section plane cuts in the scene. If it is `SceneSection::Plane`, the
+  plane is the one in `Part::section_planes` whose `scenes` has the place of the scene. Use that in
+  place of `SectionPlane::active`, which is how the file was saved. If it is `Unknown`, tell the
+  user.

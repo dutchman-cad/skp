@@ -57,7 +57,8 @@ impl Document {
             unchecked_slabs: self.unchecked_slabs,
             unit: self.unit,
             version: self.version.clone(),
-            // The instances stay in their places, so what a scene hides does too.
+            // The instances stay in their places, so what a scene hides does too. A section plane
+            // has the scenes it cuts in with it.
             scenes: self.scenes.clone(),
             view: self.view,
             name: self.name.clone(),

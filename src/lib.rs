@@ -67,7 +67,7 @@ pub use left_out::LeftOut;
 pub use materials::Material;
 pub use notes::{Label, Note};
 pub use open::{Open, OpenReason};
-pub use scenes::{Projection, Scene, View};
+pub use scenes::{Projection, Scene, SceneSection, View};
 pub use sew::Sewn;
 pub use slabs::{Outline, OutlineArc, Slab, Slabs};
 pub use turned::Turned;
@@ -305,8 +305,8 @@ pub struct Document {
     /// The SketchUp version in the file's header, such as `25.0.575`. A file saved for an older
     /// SketchUp has that older version.
     pub version: Option<String>,
-    /// The scenes saved in the file, in its order. Past 10,000 of them, [`LeftOut::scenes`] counts
-    /// the rest.
+    /// The scenes saved in the file, in its order. [`LeftOut::scenes`] counts those past 10,000,
+    /// and those that could not be read in a file from before SketchUp 2021.
     pub scenes: Vec<Scene>,
     /// The view the file was saved with, whichever scene was selected. `None` when the file has
     /// none, or one that is no view, as [`Scene::view`] says.
@@ -433,13 +433,17 @@ pub struct Options {
     /// border edges coincide. Some programs write one solid as hundreds of placed groups with a
     /// face or a few each, and without this each of them is an open body.
     ///
-    /// A border edge has one face of its piece. Two of them join when no third one lies there, their
-    /// corners are at most 0.00005 mm apart, and they run opposite ways, or do once whole pieces are
-    /// turned over. That is half the distance below which this reader takes two corners for one, so
-    /// that no two corners it keeps apart are both that near to a third. It is measured in the
-    /// model; where the group around the pieces is itself scaled down, it is that much less there.
-    /// Matched corners take a position that one of them has. Where one long edge faces several short ones,
-    /// it gets the corners between them, if each is that near to it and every stretch then joins.
+    /// A border edge has one face of its piece. Two of them join when no third one lies there, not
+    /// even one that covers only a part of them and meets no other, their corners are at most
+    /// 0.00005 mm apart, and they run opposite ways, or do once whole pieces are turned over. That
+    /// is half the distance below which this reader takes two corners for one, so that no two
+    /// corners it keeps apart are both that near to a third. It is measured in the model; where the
+    /// group around the pieces is itself scaled down, it is that much less there. Matched corners
+    /// take a position that one of them has. Where one long edge faces several short ones, it gets
+    /// the corners between them, if each is that near to it and every stretch then joins.
+    ///
+    /// The hollow of a solid shares no edge with its outside. It becomes a cavity where both close,
+    /// and every face of the hollow looks into it in the file, and every face of the outside out.
     ///
     /// No hole is filled, and no face is added or stretched. The result is
     /// [`closed`](Body::closed) by the same check as every other body, and otherwise says why not in
@@ -452,8 +456,8 @@ pub struct Options {
     /// to its unpainted faces. Cylinders, cones, and slabs, when asked for, are looked for in the
     /// joined body. A placement that a scene hides by itself stays one, and so does one whose part
     /// has a text, a dimension, a guide, a section plane, or, when those are asked for, a wire. The
-    /// descriptions and attributes of what was joined are lost.
-    /// [`Document::sewn`] counts what was joined.
+    /// names, descriptions, and attributes of what was joined are lost. [`Document::sewn`] counts
+    /// them, and what was joined.
     pub sew: bool,
     /// Divide a body with walls inside into closed bodies, one for each room, which each have a
     /// copy of the walls between them. The outside does not change, and the volumes add up to what
@@ -495,7 +499,9 @@ pub fn read_with(bytes: &[u8], limits: &Limits, options: &Options) -> Result<Doc
     let used =
         std::panic::catch_unwind(|| packed::used_entries(bytes, limit)).map_err(stopped)??;
     let bytes = used.as_deref().unwrap_or(bytes);
-    let in_file = (!header::is_packed(bytes)).then(|| face_count::in_older(bytes));
+    let older = !header::is_packed(bytes);
+    let in_file = older.then(|| face_count::in_older(bytes));
+    let older_scenes = if older { scenes::in_older(bytes) } else { 0 };
     // Checked before parsing, so that this copy of the model is freed before OpenSKP unpacks its
     // own. The answer is used further down, as the errors on the way there come first.
     let checked = std::panic::catch_unwind(|| check_model(bytes)).map_err(stopped);
@@ -510,9 +516,11 @@ pub fn read_with(bytes: &[u8], limits: &Limits, options: &Options) -> Result<Doc
     drop(used);
     let mut model = parsed.map_err(|e| Error::Unreadable(e.to_string()))?;
     let mut unread = Vec::new();
+    let mut certain_cuts: &[bool] = &[];
     if let Ok(Some((hidden, by_scene))) = &checked {
         folders::hide(&mut model, hidden);
         unread = by_scene.hide(&mut model.pages, limits.max_name_bytes);
+        certain_cuts = by_scene.certain_cuts(model.pages.len());
     }
     let older_faces = in_file.map(|in_file| OlderFaces {
         read: std::iter::once(model.root())
@@ -522,11 +530,14 @@ pub fn read_with(bytes: &[u8], limits: &Limits, options: &Options) -> Result<Doc
         in_file,
     });
     let mut document = map::document(&model, limits, options)?;
+    let unread_scenes = older_scenes.saturating_sub(model.pages.len());
+    document.left_out.scenes = document.left_out.scenes.saturating_add(unread_scenes);
     drop(model);
     document.older_faces = older_faces;
     for (scene, unread) in document.scenes.iter_mut().zip(unread) {
         scene.unread_tag_folders = unread;
     }
+    scenes::check_sections(&mut document, certain_cuts);
     // OpenSKP can read a damaged file as a model with nothing in it, and says nothing that tells
     // it apart from an empty one.
     let no_body = document.parts.iter().all(|part| part.bodies.is_empty());

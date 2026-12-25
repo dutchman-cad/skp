@@ -16,6 +16,7 @@ use std::process::ExitCode;
 
 use dutchman_skp::{
     Cells, DimensionText, Document, Error, GuideShape, Limits, OpenReason, Options, Projection,
+    SceneSection,
 };
 
 #[path = "common/placed.rs"]
@@ -190,6 +191,20 @@ pub fn describe(doc: &Document, names: bool) -> String {
             "Joined: {} into {}",
             count(doc.sewn.pieces, "placement", "placements"),
             count(doc.sewn.bodies, "body", "bodies"),
+        ));
+        line(format_args!(
+            "  Lost by that: {}, {}, {}",
+            count(
+                doc.sewn.lost_names,
+                "name of a placement",
+                "names of placements"
+            ),
+            count(doc.sewn.lost_descriptions, "description", "descriptions"),
+            count(
+                doc.sewn.lost_attributes,
+                "set of attributes",
+                "sets of attributes"
+            ),
         ));
     }
     if doc.cells != Cells::default() {
@@ -408,6 +423,17 @@ pub fn describe(doc: &Document, names: bool) -> String {
             "Tag folders of scenes that could not be read: tags a scene hides may be missing"
         ));
     }
+    let cuts = |section: SceneSection| {
+        let scenes = doc.scenes.iter();
+        scenes.filter(|scene| scene.section == section).count()
+    };
+    line(format_args!(
+        "Cuts in scenes: {} by a section plane, {} by none, {} not known, {} not saved",
+        cuts(SceneSection::Plane),
+        cuts(SceneSection::NoPlane),
+        cuts(SceneSection::Unknown),
+        cuts(SceneSection::NotSaved),
+    ));
     let view = doc.view.map(|view| view.projection);
     line(format_args!(
         "View the file was saved with: {}",

@@ -19,8 +19,9 @@ use crate::Point;
 /// Part of a sphere or a torus, or a whole one, in the coordinates of its part, in millimeters.
 ///
 /// It is what an arc sweeps when it is turned about an axis: a ball, a dome, an O-ring, a barrel, or
-/// the rounded rim of a turned part. The file states an arc or a circle about the axis for every rim. It
-/// may state the profile, the arc across the rims, or not: see [`Turned::profile_from_file`].
+/// the rounded rim of a turned part. The file states an arc or a circle about the axis for every
+/// rim. It may state the profile, the arc across the rims, or not: see
+/// [`Turned::profile_from_file`].
 ///
 /// The faces it stands for stay in the body as they are, so it can be ignored. Surfaces with the
 /// same [`Turned::set`] share a rim that no flat face lies along, so they are used together, or none

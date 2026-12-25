@@ -93,6 +93,7 @@ fn check_faces(document: &Document) -> Result<(), String> {
         ("bent faces", document.bent_faces),
         ("invalid faces", document.invalid_faces),
         ("unchecked faces", document.unchecked_faces),
+        ("bodies not looked at for outlines", document.unchecked_slabs),
         ("edges left out", document.left_out.edges),
     ];
     for (what, count) in faults {

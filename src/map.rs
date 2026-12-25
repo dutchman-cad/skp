@@ -1778,7 +1778,10 @@ pub(crate) mod tests {
             let none = (&HashSet::new(), loops::SHORT);
             let made = bodies(&definition, faces.collect(), none, tags, &mut budget).unwrap();
             assert!(made.len() == 1 && made[0].closed);
-            (made[0].slabs.is_some(), budget.slab_work.unwrap().unchecked())
+            (
+                made[0].slabs.is_some(),
+                budget.slab_work.unwrap().unchecked(),
+            )
         };
         assert_eq!(found(slabs::Work::new()), (true, 0));
         let (much, enough) = (1_000_000, loops::MOST_COMPARED);

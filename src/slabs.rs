@@ -829,7 +829,10 @@ fn level(
         let (outer, arcs) = take(ring)?;
         let outline = outlines.len();
         places.insert(ring, outline);
-        rounds.extend(arcs.into_iter().map(|(wall, arc)| Round { outline, wall, arc }));
+        rounds.extend(
+            arcs.into_iter()
+                .map(|(wall, arc)| Round { outline, wall, arc }),
+        );
         outlines.push(Outline {
             outer,
             holes: Vec::new(),

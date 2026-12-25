@@ -2,8 +2,8 @@
 
 use dutchman_skp::{
     AttributeSet, Body, Cells, Cone, Cylinder, Dimension, DimensionText, Document, Instance,
-    Material, Note, OlderFaces, Part, Projection, Scene, SectionPlane, Sewn, Turned, Value, View,
-    Wire, WireArc,
+    Material, Note, OlderFaces, Part, Projection, Scene, SceneSection, SectionPlane, Sewn, Turned,
+    Value, View, Wire, WireArc,
 };
 use std::ffi::OsString;
 use std::path::Path;
@@ -100,6 +100,7 @@ fn faces_that_lose_their_tag_or_show_are_counted() {
     let doc = Document {
         shown_hidden_faces: 2,
         untagged_faces: 3,
+        unchecked_slabs: 4,
         unread_tag_folders: true,
         older_faces: Some(OlderFaces {
             read: 612,
@@ -111,6 +112,7 @@ fn faces_that_lose_their_tag_or_show_are_counted() {
     for line in [
         "Faces with a tag that is lost, as others of the same body or cavity differ: 3",
         "Hidden faces that show, as others of the same body or cavity do: 2",
+        "  Closed bodies not looked at for that to the end, as it would take too long: 4",
         "Tag folders that could not be read: what a hidden one hides may show",
         "Faces read: 612 of about 1647 in the file, so part of the design may be missing",
     ] {
@@ -220,6 +222,7 @@ fn scenes_are_counted_and_named_only_when_asked() {
         unread_tag_folders: true,
         hidden_instances: Some(vec![4]),
         hidden_elsewhere: 3,
+        section: SceneSection::Plane,
         shown: true,
     };
     let plain = Scene {
@@ -236,6 +239,7 @@ fn scenes_are_counted_and_named_only_when_asked() {
         "Scenes: 2, 1 with a view",
         "Hidden by scenes, added up over them: 2 tags, 1 placement, 3 other things",
         "Tag folders of scenes that could not be read: tags a scene hides may be missing",
+        "Cuts in scenes: 1 by a section plane, 0 by none, 0 not known, 1 not saved",
         "View the file was saved with: parallel",
     ] {
         has_line(&text, line);
@@ -254,12 +258,17 @@ fn what_was_joined_is_told_only_when_something_was() {
         sewn: Sewn {
             pieces: 6,
             bodies: 1,
+            lost_names: 1,
+            lost_descriptions: 2,
+            lost_attributes: 3,
         },
         ..Document::default()
     };
+    let text = describe::describe(&doc, false);
+    has_line(&text, "Joined: 6 placements into 1 body");
     has_line(
-        &describe::describe(&doc, false),
-        "Joined: 6 placements into 1 body",
+        &text,
+        "  Lost by that: 1 name of a placement, 2 descriptions, 3 sets of attributes",
     );
     let file = fixture("open-box.skp");
     assert_eq!(run(&["--sew", &file]).unwrap(), run(&[&file]).unwrap());

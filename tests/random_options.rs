@@ -93,6 +93,10 @@ fn check_faces(document: &Document) -> Result<(), String> {
         ("bent faces", document.bent_faces),
         ("invalid faces", document.invalid_faces),
         ("unchecked faces", document.unchecked_faces),
+        (
+            "bodies not looked at for outlines",
+            document.unchecked_slabs,
+        ),
         ("edges left out", document.left_out.edges),
     ];
     for (what, count) in faults {
@@ -402,6 +406,7 @@ fn check_pieces(seed: u64) -> Result<(), String> {
         let sewn = Sewn {
             pieces: made.count,
             bodies: made.wholes.len(),
+            ..Sewn::default()
         };
         same("joined", document.sewn, sewn)?;
         let found = bodies(&document);

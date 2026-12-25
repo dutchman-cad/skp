@@ -56,13 +56,15 @@ largest (`unit` in `rigid.rs`). Both are `Unreadable`.
 | 200,000,000 steps to split bent faces, for reading, and again for each call of `with_rigid_placements` | `MOST_SPLIT_WORK` in `flat.rs` | Likewise |
 | 8 planes that a face is compared with, to be joined to neighbors | `MOST_TRIES` in `merge.rs` | The face stays apart |
 | 200,000,000 steps to check cylinders and cones, for the whole file, and as many for parts of balls and rings | `MOST_WORK` in `cylinders.rs` | The rest stay faceted |
-| 200,000,000 steps to find slabs, for the whole file | `MOST_WORK` in `slabs.rs` | The rest of the bodies have none |
-| 2^30 comparisons to check the outlines of slabs, for reading, and again for each call of `with_rigid_placements` | `MOST_COMPARED` in `loops.rs`, counted apart from that above | The rest of the bodies have none |
+| 200,000,000 steps to find slabs, for the whole file | `MOST_WORK` in `slabs.rs` | The rest of the bodies have none, and count in `unchecked_slabs` |
+| 2^30 comparisons to check the outlines of slabs, for reading, and again for each call of `with_rigid_placements` | `MOST_COMPARED` in `loops.rs`, counted apart from that above | The rest of the bodies have none, and count in `unchecked_slabs` |
 | 4 arcs of the file looked at for one side of an outline | `MOST_ARCS` in `slabs.rs` | The others are not looked at, so the side may stay straight |
 | 50 levels in a body made of slabs | `MOST_LEVELS` in `slabs.rs` | The body has no slabs |
 | 200,000,000 steps to divide bodies, for the whole file | `MOST_WORK` in `cells.rs` | The rest stay as they are |
 | 8 rounds to settle which divided shells are cavities, in one part | `MOST_ROUNDS` in `map.rs` | The bodies of that part stay whole |
 | 1,024 steps for each lone edge to find corners on it, and 1,000,000 more for all | `STEPS`, `MORE_STEPS` in `sew.rs` | The edges past it are not split, so fewer pieces join |
+| As many for each border edge, to find lone edges that lie along a part of others | The same | Those past it are not found, so they keep nothing from joining |
+| What reading leaves of the 200,000,000 steps to match cavities to bodies, to find hollows in pieces | `MOST_CAVITY_WORK` in `map.rs` | The hollows past it stay bodies of their own |
 | 10,000 scenes | `MOST_SCENES` in `scenes.rs` | The rest count in `LeftOut::scenes` |
 | 1,000,000 different things, and 10,000,000 placements, hidden by all scenes together | `MOST_IDS`, `MOST_HIDDEN` in `scenes.rs` | The scene counts the rest in `hidden_elsewhere` |
 | 4,000,000 folders, and tags in them, looked at for all scenes together | `MOST_WORK` in `scene_folders.rs` | The scene has `unread_tag_folders` set |

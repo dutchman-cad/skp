@@ -96,6 +96,7 @@ pub(crate) fn document(
     let (mut short, found) = place(&look, limits, &mut budget, &mut hidden, &mut doc)?;
     let (scenes, scenes_past) = scenes::read(model, &hidden, &mut budget)?;
     doc.scenes = scenes;
+    scenes::sections(model, &found, look.older, &mut doc);
     if options.sew {
         sew::sew(&look, &found, &mut short, &mut budget, &mut doc)?;
     }
@@ -106,6 +107,7 @@ pub(crate) fn document(
     (doc.shown_hidden_faces, doc.untagged_faces) =
         (budget.shown_hidden_faces, budget.untagged_faces);
     (doc.thin_faces, doc.bent_faces) = (budget.thin_faces, budget.bent_faces);
+    doc.unchecked_slabs = budget.slab_work.as_ref().map_or(0, slabs::Work::unchecked);
     doc.cells = budget.cells;
     doc.left_out = crate::left_out::count(model);
     // Both look at the root and at each placed definition once.
@@ -1084,6 +1086,46 @@ fn holders<S: Borrow<Shell>>(shells: &[S], work: &mut usize) -> Result<Vec<Optio
     Ok(out)
 }
 
+/// For each of these definitions, the one it is a hollow in, if any, as [`holders`] has it. Only
+/// those count that are one closed shell as they are, with every face of a hollow looking into it
+/// and every face of what is around it looking out. `work` counts over all calls, and past its bound
+/// there are no more hollows.
+pub(crate) fn hollows(
+    definitions: &[&Definition],
+    look: &Look,
+    work: &mut usize,
+) -> Result<Vec<Option<usize>>, Error> {
+    let mut shells = Vec::with_capacity(definitions.len());
+    for &definition in definitions {
+        let faces = definition.faces.values().enumerate();
+        let faces = faces.map(|face| Bounded::new(definition, face, look));
+        shells.push(as_drawn(faces.collect::<Result<_, Error>>()?));
+    }
+    Ok(holders(&shells, work).unwrap_or_else(|_| vec![None; shells.len()]))
+}
+
+/// These faces as one shell. It counts as closed only if they hang together, and each edge joins two
+/// that look to the same side of the shell without any being turned over.
+fn as_drawn(mut faces: Vec<Bounded>) -> Shell {
+    let uses = edge_uses(&faces);
+    let mut groups = Groups::new(faces.len());
+    let mut edges = uses.chunk_by(|a, b| a.edge == b.edge);
+    let paired = edges.all(|users| match users {
+        [a, b] if a.face != b.face && a.forward != b.forward => {
+            groups.join(a.face, b.face);
+            true
+        }
+        _ => false,
+    });
+    let whole = paired && (0..faces.len()).all(|index| groups.first(index) == 0);
+    let members: Vec<usize> = (0..faces.len()).collect();
+    let closed = whole
+        .then(|| close(&mut faces, &members, &HashMap::new()))
+        .flatten()
+        .ok_or_else(|| Open::whole(OpenReason::NoVolume, corner(&faces)));
+    Shell { faces, closed }
+}
+
 fn busy(work: usize) -> Result<(), Error> {
     if work > MOST_CAVITY_WORK {
         return Err(Error::TooComplex {
@@ -1875,6 +1917,34 @@ pub(crate) mod tests {
         let mut budget = Budget::new(&Limits::default());
         let none = (&HashSet::new(), loops::SHORT);
         bodies(&definition, faces, none, tags, &mut budget).unwrap()
+    }
+
+    #[test]
+    fn a_box_not_looked_at_to_the_end_for_slabs_is_counted() {
+        let definition = shape(&corners([0.0; 3], [10.0; 3]), &box_faces(0));
+        let model = &SkpModel::default();
+        let tags = &Tags::new(model);
+        let look = Look::new(model, tags);
+        let found = |work: slabs::Work| {
+            let faces = definition.faces.values().enumerate();
+            let faces = faces.map(|face| Bounded::new(&definition, face, &look).unwrap());
+            let mut budget = Budget::new(&Limits::default());
+            budget.slab_work = Some(work);
+            let none = (&HashSet::new(), loops::SHORT);
+            let made = bodies(&definition, faces.collect(), none, tags, &mut budget).unwrap();
+            assert!(made.len() == 1 && made[0].closed);
+            (
+                made[0].slabs.is_some(),
+                budget.slab_work.unwrap().unchecked(),
+            )
+        };
+        assert_eq!(found(slabs::Work::new()), (true, 0));
+        let (much, enough) = (1_000_000, loops::MOST_COMPARED);
+        assert_eq!(found(slabs::Work::with(much, enough)), (true, 0));
+        // With too few steps from the start or on the way, and with too few comparisons.
+        assert_eq!(found(slabs::Work::with(0, enough)), (false, 1));
+        assert_eq!(found(slabs::Work::with(60, enough)), (false, 1));
+        assert_eq!(found(slabs::Work::with(much, 3)), (false, 1));
     }
 
     /// [`finish`] the long way: the joins are made first, and made anew from a copy of the faces

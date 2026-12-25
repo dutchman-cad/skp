@@ -44,9 +44,12 @@ words are. Which corner or face that point is on is left out.
 Scenes come as named views, in `Document::scenes`: the camera, the names of the tags the scene
 hides, themselves or through a folder, and the placements it hides itself, with a count of the faces,
 edges, and other things it hides beside them. What a scene does not save is `None`.
-`Scene::unread_tag_folders` says when it hides folders that can't be read. The first 10,000 scenes
-are returned, and `LeftOut::scenes` counts the rest. The style, shadows, axes, and active section of
-a scene are not read, and files from before SketchUp 2017 don't say which placements it hides.
+`Scene::unread_tag_folders` says when it hides folders that can't be read. `Scene::section` says
+whether a section plane cuts in the scene, and `SectionPlane::scenes` in which scenes a plane does.
+That is known only for files since SketchUp 2021. The first 10,000 scenes are returned, and
+`LeftOut::scenes` counts the rest, with those that can't be read in older files. The style, shadows,
+and axes of a scene are not read, and files from before SketchUp 2017 don't say which placements it
+hides.
 `Document::view` is the view the file was saved with. The angle of a perspective view is given in
 degrees, but not whether it is measured across or upright, as OpenSKP does not return that.
 
@@ -118,15 +121,17 @@ Neighboring faces that lie in one plane, look the same, and have the same materi
 Some programs write one solid as hundreds of placed groups with a face or a few each, and then each
 of them is an open body. `read_with` with `Options { sew: true, ..Options::default() }` joins such
 pieces into one body where their border edges coincide: the corners are at most 0.00005 mm apart, no
-third border edge lies there, and the pieces agree on which side is out, some of them turned over as
-a whole if need be. A long edge that faces a row of short ones gets the corners between them. Nothing
-is filled, so a body with a hole or a crack stays open and says so. Only placements under one parent,
-with the same tag and hidden state, are joined, and only if their parts are placed once and hold
-nothing closed, nothing nested, nothing drawn beside faces such as texts and guides, and no wires that
-were asked for. Their descriptions and attributes are lost. A placement that a scene hides by
-itself is not joined either. The new part takes the parent's name, and `Document::sewn` counts
-what was joined. In what was joined, a corner moves by the distance to the one it is matched with, at
-most 0.0001 mm.
+third border edge lies there, not even one along a part of it that meets no other, and the pieces
+agree on which side is out, some of them turned over as a whole if need be. A long edge that faces a
+row of short ones gets the corners between them. Nothing is filled, so a body with a hole or a crack
+stays open and says so. A hollow whose faces all look into it becomes a cavity of the solid around
+it, if all faces of that one look out. Only placements under one parent, with the same tag and
+hidden state, are joined, and only if their parts are placed once and hold nothing closed, nothing
+nested, nothing drawn beside faces such as texts and guides, and no wires that were asked for. Their
+names, descriptions, and attributes are lost, and counted. A placement that a scene hides by itself
+is not joined either. The new part takes the parent's name, and `Document::sewn` counts what was
+joined. In what was joined, a corner moves by the distance to the one it is matched with, at most
+0.0001 mm.
 
 CAD kernels refuse some loops that SketchUp allows. Corners less than 0.0001 mm apart on one edge,
 at the largest size the part is placed at,
@@ -214,13 +219,16 @@ a body was made, so this comes from its faces alone. Every face must be parallel
 the direction, as nearly as a face must be to its plane. The body is cut into levels at the heights
 of the faces across it, 50 at most, and each level has its outlines with their holes, with the
 file's own corners. A plain extrusion has one level, and a pocket, a step, or a boss adds more. Of
-several directions, the one with the fewest levels is taken, and among those the one with the longest
-edge along it. The levels must fill the volume of the body and cover its sides, to 0.0001 mm on
-average over its faces and 0.01% of the whole, and the outlines of a level must not touch. Where
-corners lie on an arc the file states, with soft or smooth edges between the sides, the outline names
-the arc; all arcs of a level can be used together, and not each alone. Bodies that are open, have
-cavities, or have a face slanted to every such direction have no slabs, and neither has a scaled copy
-whose outlines are no longer across the direction.
+several directions, the one with the fewest levels is taken, and among those the one with the
+longest edge along it. The levels must fill the volume of the body and cover its sides, to 0.0001 mm
+on average over its faces and 0.01% of the whole, and the outlines of a level must not touch. Where
+corners lie on an arc the file states, with soft or smooth edges between the sides, the outline
+names the arc; all arcs of a body can be used together, and not each alone. A wall that goes on
+through several levels is on an arc in all of them or in none, so a round bar with a notch in its
+upper half can stay straight-sided all the way down. Bodies that are open, have cavities, or have a
+face slanted to every such direction have no slabs, and neither has a scaled copy whose outlines are
+no longer across the direction. There is a bound on the work for one file, and
+`Document::unchecked_slabs` counts the closed bodies that have none only because of it.
 
 ## Guides
 

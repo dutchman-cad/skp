@@ -3,7 +3,7 @@
 //! they are.
 
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::f64::consts::TAU;
 
 use openskp::{Definition, EntityId};
@@ -11,13 +11,14 @@ use openskp::{Definition, EntityId};
 use crate::cylinders::{circle, covers, ANGLE, LEAST_TURN, MOST_TURN, NEAR};
 use crate::flat::{direction, full_size, limit};
 use crate::loops::{self, inside, Check, MOST_COMPARED, SHORT};
-use crate::map::{area_vector, cross, dot, length, minus, Bounded, Side};
+use crate::map::{area_vector, cross, dot, length, minus, Bounded, Groups, Side};
 use crate::Point;
 
 /// The most levels a body may have.
 const MOST_LEVELS: usize = 50;
 
-/// Bounds the steps for a whole file. Past it, the rest of the bodies have no slabs, and are counted.
+/// Bounds the steps for a whole file. Past it, the rest of the bodies have no slabs, and count as
+/// unchecked.
 const MOST_WORK: usize = 200_000_000;
 
 /// What a corner of an outline costs beside a step, as each one is kept in memory.
@@ -78,9 +79,10 @@ pub struct Outline {
     pub outer: Vec<Point>,
     /// Likewise, each running clockwise.
     pub holes: Vec<Vec<Point>>,
-    /// Which corners lie on an arc the file states. All arcs of one level can take the place of
-    /// their straight sides together, without the level's outlines touching. Using only some of
-    /// them may not be sound.
+    /// Which corners lie on an arc the file states. All arcs of a body can take the place of
+    /// their straight sides together, without the outlines of a level touching. Using only some of
+    /// them may not be sound. A wall that goes on through several levels is on an arc in all of
+    /// them or in none, so that no ledge comes between two levels.
     pub arcs: Vec<OutlineArc>,
 }
 
@@ -107,12 +109,34 @@ impl Outline {
     fn rings(&self) -> impl Iterator<Item = &Vec<Point>> {
         std::iter::once(&self.outer).chain(&self.holes)
     }
+
+    /// The rings with the lines that touch each arc at the corners in place of its sides. The true
+    /// arc is between the two, so where neither touches anything, the arcs don't.
+    fn bulged(&self) -> Vec<Vec<Point>> {
+        let mut on: Vec<Vec<&OutlineArc>> = vec![Vec::new(); 1 + self.holes.len()];
+        for arc in &self.arcs {
+            if let Some(on) = on.get_mut(arc.ring) {
+                on.push(arc);
+            }
+        }
+        let rings = self.rings().zip(on);
+        rings.map(|(ring, arcs)| bulged(ring, &arcs)).collect()
+    }
+}
+
+impl OutlineArc {
+    /// How many sides of its ring are on it.
+    fn sides(&self) -> usize {
+        let full = self.sweep.abs() == TAU;
+        self.count.saturating_sub(usize::from(!full))
+    }
 }
 
 impl Slabs {
     /// The levels moved by the linear map `apply`, which must not mirror. `Invalid` when the
     /// outlines are then not across the axis, or come to touch, and `Unchecked` when `left`, which
-    /// bounds the comparing, is not enough to tell. Arcs that are no longer round are left out.
+    /// bounds the comparing, is not enough to tell. Arcs that are no longer round, or come to touch
+    /// something, are left out.
     pub(crate) fn transformed(
         &self,
         apply: impl Fn(Point) -> Point,
@@ -147,10 +171,11 @@ impl Slabs {
             to: level.to * along,
             outlines: level.outlines.iter().map(outline).collect(),
         });
-        let out = Slabs {
+        let mut out = Slabs {
             axis: up.map(|value| value / along),
             levels: levels.collect(),
         };
+        let mut fit = true;
         for level in &out.levels {
             if level.to - level.from < SHORT {
                 return Err(Check::Invalid);
@@ -161,6 +186,22 @@ impl Slabs {
                 Check::Valid => {}
                 check => return Err(check),
             }
+            if !fit || level.outlines.iter().all(|outline| outline.arcs.is_empty()) {
+                continue;
+            }
+            // At a smaller size, an arc can come too near to a side that the outline is clear of.
+            let around: Vec<Vec<Point>> = level.outlines.iter().flat_map(Outline::bulged).collect();
+            let around: Vec<&[Point]> = around.iter().map(Vec::as_slice).collect();
+            match loops::apart(&around, SHORT, left) {
+                Check::Valid => {}
+                Check::Invalid => fit = false,
+                Check::Unchecked => return Err(Check::Unchecked),
+            }
+        }
+        if !fit {
+            // Some walls on them can go on in the other levels.
+            let outlines = out.levels.iter_mut().flat_map(|level| &mut level.outlines);
+            outlines.for_each(|outline| outline.arcs.clear());
         }
         Ok(out)
     }
@@ -376,8 +417,9 @@ impl View {
     }
 
     /// Where an edge passes the height `at`, whether it goes up there, and the corner it makes in
-    /// an outline at the height `from`. Nothing when it doesn't pass it.
-    fn crossing(&self, side: &Side, (from, at): (f64, f64)) -> Option<Crossing> {
+    /// an outline at the height `from`. Nothing when it doesn't pass it. `wall` is the place of the
+    /// wall it is an edge of.
+    fn crossing(&self, side: &Side, wall: usize, (from, at): (f64, f64)) -> Option<Crossing> {
         let (a, b) = (self.height(side.from.1), self.height(side.to.1));
         let rising = b > at;
         if (a > at) == rising {
@@ -396,6 +438,7 @@ impl View {
             there,
             rising,
             node: Node {
+                wall,
                 edge: side.edge,
                 at: corner,
                 flat: self.flat(corner),
@@ -414,6 +457,8 @@ struct Crossing {
 
 /// A corner of an outline, and the side that starts there.
 struct Node {
+    /// The place of the wall that the side is on.
+    wall: usize,
     /// The edge that passes through the level here.
     edge: EntityId,
     at: Point,
@@ -539,7 +584,9 @@ fn levels(
     // Every change of the outline has a face across the axis there, so no two neighboring levels
     // are the same, and there is nothing to join.
     let middle = |(low, high): (f64, f64)| low + (high - low) / 2.0;
+    let mut strips = strips(&walls, &view, work)?;
     let mut levels = Vec::with_capacity(heights.len());
+    let (mut rounds, mut straight) = (Vec::with_capacity(heights.len()), Vec::new());
     let (mut volume, mut around) = (0.0_f64, 0.0_f64);
     for pair in heights.windows(2) {
         let &[low, high] = pair else {
@@ -551,6 +598,7 @@ fn levels(
             &view,
             &walls,
             (from, middle((low.1, high.0))),
+            &mut strips,
             work,
         )?;
         volume += level.area * (to - from);
@@ -560,6 +608,8 @@ fn levels(
             to,
             outlines: level.outlines,
         });
+        rounds.push(level.rounds);
+        straight.extend(level.straight);
     }
 
     let sides: f64 = walls.iter().map(|wall| whole_area(wall.face)).sum();
@@ -567,13 +617,91 @@ fn levels(
     let whole = volume_of(faces);
     let filled = (volume - whole).abs() <= (surface * OFF).min(whole * OFF);
     let covered = (around - sides).abs() <= sides * OFF;
-    (filled && covered).then_some(Found {
+    if !filled || !covered {
+        return None;
+    }
+    give_arcs(&view, &mut levels, rounds, (&mut strips, &straight), work);
+    Some(Found {
         slabs: Slabs {
             axis: view.axis,
             levels,
         },
         longest,
     })
+}
+
+/// The walls in groups that go on from one another along the axis. Two walls that share an edge
+/// which doesn't run along the axis are in one plane.
+fn strips(walls: &[Wall], view: &View, work: &mut Work) -> Option<Groups> {
+    let mut strips = Groups::new(walls.len());
+    let mut on: HashMap<EntityId, usize> = HashMap::new();
+    for (index, wall) in walls.iter().enumerate() {
+        work.spend(wall.face.edges.len())?;
+        for side in &wall.face.edges {
+            if view.upright(side.from.1, side.to.1) {
+                continue;
+            }
+            if let Some(other) = on.insert(side.edge, index) {
+                strips.join(index, other);
+            }
+        }
+    }
+    Some(strips)
+}
+
+/// Gives the outlines the arcs found in each level. An arc is left out when a wall on it is
+/// straight in another level, or one on another arc that is left out, as there would be a ledge
+/// between the two. When the arcs of a level can't be used together, all of them are left out.
+///
+/// The walls of each arc must be one group of `strips`. `straight` has walls with a side that is on
+/// no arc.
+fn give_arcs(
+    view: &View,
+    levels: &mut [Slab],
+    mut rounds: Vec<Vec<Round>>,
+    (strips, straight): (&mut Groups, &[usize]),
+    work: &mut Work,
+) {
+    let mut straight: HashSet<usize> = straight.iter().map(|&wall| strips.first(wall)).collect();
+    // Every time around but the last leaves out all arcs of some level, so there are few.
+    loop {
+        let before = straight.len();
+        for (level, rounds) in levels.iter_mut().zip(&mut rounds) {
+            rounds.retain(|round| !straight.contains(&strips.first(round.wall)));
+            let given = level.outlines.iter().map(|outline| outline.arcs.len());
+            if given.sum::<usize>() == rounds.len() {
+                continue; // The same as when they were checked.
+            }
+            for outline in &mut level.outlines {
+                outline.arcs.clear();
+            }
+            for round in rounds.iter() {
+                if let Some(outline) = level.outlines.get_mut(round.outline) {
+                    outline.arcs.push(round.arc.clone());
+                }
+            }
+            if !rounds.is_empty() && !fit_together(view, &level.outlines, work) {
+                straight.extend(rounds.iter().map(|round| strips.first(round.wall)));
+            }
+        }
+        if straight.len() == before {
+            return;
+        }
+    }
+}
+
+/// Whether all arcs of a level can take the place of their straight sides together.
+fn fit_together(view: &View, outlines: &[Outline], work: &mut Work) -> bool {
+    let flat = |ring: &Vec<Point>| ring.iter().map(|&p| view.flat(p)).collect::<Vec<_>>();
+    let rings: Vec<Vec<Flat>> = outlines.iter().flat_map(Outline::rings).map(flat).collect();
+    let around: Vec<Vec<Point>> = outlines.iter().flat_map(Outline::bulged).collect();
+    if !work.clear(&around) {
+        return false;
+    }
+    let areas: Vec<f64> = rings.iter().map(|ring| area(ring)).collect();
+    let around: Vec<Vec<Flat>> = around.iter().map(flat).collect();
+    let within = nesting(&rings, &areas, work);
+    within.is_some() && within == nesting(&around, &areas, work)
 }
 
 /// The area of a face without its holes.
@@ -618,22 +746,42 @@ fn longest_edge(faces: &[Bounded], areas: &[Point], view: &View) -> Option<f64> 
     Some(longest)
 }
 
+/// An arc of a level that its outline may be given.
+struct Round {
+    /// The place of the outline in its level.
+    outline: usize,
+    /// One of the walls on it. All of them are in one group.
+    wall: usize,
+    arc: OutlineArc,
+}
+
 struct Level {
+    /// Without their arcs.
     outlines: Vec<Outline>,
+    rounds: Vec<Round>,
+    /// The walls with a side that is on none of these arcs.
+    straight: Vec<usize>,
     area: f64,
     /// The length of all rings.
     around: f64,
 }
 
-/// The outlines at the height `at`, with their corners at `from`.
+/// The outlines at the height `at`, with their corners at `from`. Joins the walls of each arc in
+/// `strips`.
 fn level(
     definition: &Definition,
     view: &View,
     walls: &[Wall],
     (from, at): (f64, f64),
+    strips: &mut Groups,
     work: &mut Work,
 ) -> Option<Level> {
     let rings = section(view, walls, (from, at), work)?;
+    // How many sides each wall has here. A tall one can have several.
+    let mut sides: HashMap<usize, usize> = HashMap::new();
+    for node in rings.iter().flatten() {
+        *sides.entry(node.wall).or_default() += 1;
+    }
     let rings: Vec<Vec<Node>> = rings.into_iter().map(straighten).collect::<Option<_>>()?;
     let points = |ring: &Vec<Node>| ring.iter().map(|node| node.at).collect::<Vec<_>>();
     let flat = |ring: &Vec<Point>| ring.iter().map(|&p| view.flat(p)).collect::<Vec<_>>();
@@ -644,24 +792,25 @@ fn level(
     let flats: Vec<Vec<Flat>> = corners.iter().map(flat).collect();
     let areas: Vec<f64> = flats.iter().map(|ring| area(ring)).collect();
     let within = nesting(&flats, &areas, work)?;
-    let mut arcs: Vec<Vec<OutlineArc>> = rings
-        .iter()
-        .map(|ring| arcs(definition, view, ring, from))
-        .collect();
-    if arcs.iter().any(|arcs| !arcs.is_empty()) {
-        // With the lines that touch each arc at the corners in place of its sides. The true arc is
-        // between the two, so where neither touches anything, the arcs don't.
-        let around: Vec<Vec<Point>> = corners
-            .iter()
-            .zip(&arcs)
-            .map(|(ring, arcs)| bulged(ring, arcs))
-            .collect();
-        let flats: Vec<Vec<Flat>> = around.iter().map(flat).collect();
-        let sound = work.clear(&around) && nesting(&flats, &areas, work).as_ref() == Some(&within);
-        if !sound {
-            arcs.iter_mut().for_each(Vec::clear);
+    let mut found: Vec<Vec<(usize, OutlineArc)>> = Vec::with_capacity(rings.len());
+    for ring in &rings {
+        let mut on_ring = Vec::new();
+        for arc in arcs(definition, view, ring, from) {
+            let nodes = ring.iter().cycle().skip(arc.first).take(arc.sides());
+            let mut first = None;
+            for node in nodes {
+                strips.join(*first.get_or_insert(node.wall), node.wall);
+                // A side on an arc was not joined to another, so it is one of those counted.
+                if let Some(count) = sides.get_mut(&node.wall) {
+                    *count = count.saturating_sub(1);
+                }
+            }
+            on_ring.extend(first.map(|wall| (wall, arc)));
         }
+        found.push(on_ring);
     }
+    let straight = sides.into_iter().filter(|&(_, count)| count > 0);
+    let straight = straight.map(|(wall, _)| wall).collect();
 
     let length = |ring: &Vec<Flat>| -> f64 {
         let next = ring.iter().cycle().skip(1);
@@ -669,32 +818,41 @@ fn level(
     };
     let around = flats.iter().map(length).sum();
     let mut outlines: Vec<Outline> = Vec::new();
+    let mut rounds: Vec<Round> = Vec::new();
     let mut places: HashMap<usize, usize> = HashMap::new();
     let mut take = |ring: usize| {
         let corners = std::mem::take(corners.get_mut(ring)?);
-        Some((corners, std::mem::take(arcs.get_mut(ring)?)))
+        Some((corners, std::mem::take(found.get_mut(ring)?)))
     };
     let kinds = || areas.iter().map(|&area| area > 0.0).enumerate();
     for (ring, _) in kinds().filter(|&(_, outer)| outer) {
         let (outer, arcs) = take(ring)?;
-        places.insert(ring, outlines.len());
+        let outline = outlines.len();
+        places.insert(ring, outline);
+        rounds.extend(arcs.into_iter().map(|(wall, arc)| Round { outline, wall, arc }));
         outlines.push(Outline {
             outer,
             holes: Vec::new(),
-            arcs,
+            arcs: Vec::new(),
         });
     }
     for (ring, _) in kinds().filter(|&(_, outer)| !outer) {
         let (hole, arcs) = take(ring)?;
         let around = within.get(ring).copied().flatten()?;
-        let outline = outlines.get_mut(*places.get(&around)?)?;
+        let place = *places.get(&around)?;
+        let outline = outlines.get_mut(place)?;
         outline.holes.push(hole);
         let ring = outline.holes.len();
-        let arcs = arcs.into_iter().map(|arc| OutlineArc { ring, ..arc });
-        outline.arcs.extend(arcs);
+        rounds.extend(arcs.into_iter().map(|(wall, arc)| Round {
+            outline: place,
+            wall,
+            arc: OutlineArc { ring, ..arc },
+        }));
     }
     Some(Level {
         outlines,
+        rounds,
+        straight,
         area: areas.iter().sum(),
         around,
     })
@@ -711,10 +869,11 @@ fn section(
     // By the edge a side starts at: the edge it ends at.
     let mut links: HashMap<EntityId, (EntityId, Node)> = HashMap::new();
     let mut order = Vec::new();
-    for wall in walls.iter().filter(|wall| wall.low <= at && wall.high > at) {
+    let there = |wall: &Wall| wall.low <= at && wall.high > at;
+    for (index, wall) in walls.iter().enumerate().filter(|&(_, wall)| there(wall)) {
         work.spend(wall.face.edges.len())?;
         let crossings = wall.face.edges.iter();
-        let crossings = crossings.filter_map(|side| view.crossing(side, (from, at)));
+        let crossings = crossings.filter_map(|side| view.crossing(side, index, (from, at)));
         let mut crossings: Vec<Crossing> = crossings.collect();
         let place = |crossing: &Crossing| dot(crossing.there, wall.toward);
         crossings.sort_by(|a, b| place(a).total_cmp(&place(b)));
@@ -985,14 +1144,15 @@ fn arc(
 }
 
 /// A ring with each side on an arc replaced by the two lines that touch the arc at its ends.
-fn bulged(ring: &[Point], arcs: &[OutlineArc]) -> Vec<Point> {
+/// The arcs of a document that a caller made can say anything.
+fn bulged(ring: &[Point], arcs: &[&OutlineArc]) -> Vec<Point> {
     let mut centers: Vec<Option<Point>> = vec![None; ring.len()];
     for arc in arcs {
-        let full = arc.sweep.abs() == TAU;
-        let sides = if full { arc.count } else { arc.count - 1 };
-        for side in 0..sides {
-            let slot = (arc.first + side).checked_rem(ring.len());
-            if let Some(slot) = slot.and_then(|side| centers.get_mut(side)) {
+        let Some(first) = arc.first.checked_rem(ring.len()) else {
+            continue;
+        };
+        for side in 0..arc.sides().min(ring.len()) {
+            if let Some(slot) = centers.get_mut((first + side) % ring.len()) {
                 *slot = Some(arc.center);
             }
         }
@@ -1020,7 +1180,7 @@ mod tests {
     use std::f64::consts::PI;
 
     use super::*;
-    use crate::cylinders::tests::{bar, crossing_holes, quarter, Shape};
+    use crate::cylinders::tests::{bar, crossing_holes, holed, quarter, Shape};
     use crate::{Document, Instance, Limits, Options};
 
     const UP: Point = [0.0, 0.0, 1.0];
@@ -1445,6 +1605,134 @@ mod tests {
         ));
     }
 
+    /// A round bar of radius 10 and height 20. Its upper half is cut flat from the corner at 45
+    /// degrees to the one at 315. Its upper edge is on an arc if `stated`.
+    fn half_flat(stated: bool) -> Shape {
+        let mut shape = Shape::default();
+        let low = shape.ring([0.0; 3], 10.0, 24, 0.0);
+        let mid = shape.ring([0.0, 0.0, 10.0], 10.0, 24, 0.0);
+        let high = shape.ring([0.0, 0.0, 20.0], 10.0, 24, 0.0);
+        for i in 0..24 {
+            let j = (i + 1) % 24;
+            // The faces beside the cut have a corner of it on their side.
+            let mut wall = vec![low[i], low[j]];
+            match i {
+                3 => wall.extend([high[j], high[i], mid[i]]),
+                20 => wall.extend([mid[j], high[j], high[i]]),
+                4..20 => wall.extend([high[j], high[i]]),
+                _ => wall.extend([mid[j], mid[i]]),
+            }
+            shape.face(&[wall]);
+        }
+        shape.face(&[vec![mid[21], mid[3], high[3], high[21]]]);
+        shape.face(&[reversed(&low)]);
+        shape.face(&[[21, 22, 23, 0, 1, 2, 3].map(|i| mid[i]).to_vec()]);
+        shape.face(&[high[3..=21].to_vec()]);
+        for i in 0..24 {
+            match i {
+                3 | 21 => {
+                    shape.edge(low[i], mid[i]).soft = true;
+                    shape.edge(mid[i], high[i]).soft = true;
+                }
+                4..21 => shape.edge(low[i], high[i]).soft = true,
+                _ => shape.edge(low[i], mid[i]).soft = true,
+            }
+        }
+        shape.circle(&low, [0.0; 3], 10.0);
+        if stated {
+            let center = [0.0, 0.0, 20.0];
+            shape.arc(&high[3..=21], center, 10.0, PI / 4.0, 1.5 * PI);
+        }
+        shape
+    }
+
+    /// How many corners are on each arc of each level.
+    fn arc_counts(slabs: &Slabs) -> Vec<Vec<usize>> {
+        let levels = slabs.levels.iter().map(|level| {
+            let arcs = level.outlines.iter().flat_map(|outline| &outline.arcs);
+            arcs.map(|arc| arc.count).collect()
+        });
+        levels.collect()
+    }
+
+    #[test]
+    fn a_wall_through_two_levels_is_on_an_arc_in_both_or_in_none() {
+        for (stated, arcs) in [(true, [vec![24], vec![19]]), (false, [vec![], vec![]])] {
+            let found = slabs(half_flat(stated)).unwrap();
+            assert_eq!(layout(&found), [(0.0, 10.0, 1, 0), (10.0, 20.0, 1, 0)]);
+            assert_eq!(arc_counts(&found), arcs);
+        }
+    }
+
+    #[test]
+    fn walls_that_share_an_edge_across_the_axis_are_on_arcs_together() {
+        for (stated, arcs) in [(true, [vec![24], vec![24]]), (false, [vec![], vec![]])] {
+            // A round bar with a square pocket down to a line drawn around it. The faces below the
+            // line are hidden, so they are not joined to those above.
+            let mut shape = Shape::default();
+            let rings = [0.0, 10.0, 20.0].map(|z| shape.ring([0.0, 0.0, z], 10.0, 24, 0.0));
+            let [low, line, high] = &rings;
+            shape.sides(low, line);
+            for face in shape.definition.faces.values_mut() {
+                face.hidden = true;
+            }
+            shape.sides(line, high);
+            shape.soften(low, line);
+            shape.soften(line, high);
+            let pocket = rectangle([-3.0; 2], [3.0; 2]);
+            let [floor, rim] = hole(&mut shape, &pocket, (10.0, 20.0));
+            shape.face(&[reversed(low)]);
+            shape.face(&[high.clone(), reversed(&rim)]);
+            shape.face(&[floor]);
+            shape.circle(low, [0.0; 3], 10.0);
+            if stated {
+                shape.circle(high, [0.0, 0.0, 20.0], 10.0);
+            }
+            let found = slabs(shape).unwrap();
+            assert_eq!(layout(&found), [(0.0, 10.0, 1, 0), (10.0, 20.0, 1, 1)]);
+            assert_eq!(arc_counts(&found), arcs);
+        }
+    }
+
+    #[test]
+    fn arcs_that_come_too_near_to_a_side_in_a_small_copy_are_left_out() {
+        // The middle of a facet looks at the side of the box, 5.05 mm from the center of the hole.
+        let found = slabs(holed([40.0 - 5.05, 15.0], 0.5)).unwrap();
+        assert_eq!(arc_counts(&found), [[24]]);
+        let sized = |size: f64| {
+            let apply = |p: Point| p.map(|value| value * size);
+            found.transformed(apply, &Cell::new(MOST_COMPARED)).unwrap()
+        };
+        assert_eq!(arc_counts(&sized(0.1)), [[24]]);
+        let small = sized(0.01);
+        assert_eq!(layout(&small), [(0.0, 0.1, 1, 1)]);
+        assert_eq!(arc_counts(&small), [[0_usize; 0]]);
+    }
+
+    #[test]
+    fn arcs_that_say_nothing_sensible_are_passed_over() {
+        let ring = vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+        let arc = |ring, first, count| OutlineArc {
+            ring,
+            first,
+            count,
+            center: [0.5, 0.5, 0.0],
+            radius: 1.0,
+            sweep: 1.0,
+        };
+        let outline = Outline {
+            outer: ring.clone(),
+            holes: vec![Vec::new()],
+            arcs: vec![arc(0, 5, 0), arc(1, 0, 3), arc(7, 0, 3)],
+        };
+        assert_eq!(outline.bulged(), [ring.clone(), Vec::new()]);
+        let far = Outline {
+            arcs: vec![arc(0, usize::MAX, usize::MAX)],
+            ..outline
+        };
+        assert_eq!(far.bulged()[0].len(), 6);
+    }
+
     /// A closed body between a ring and a smaller one above it.
     fn tapered(low: &[Flat], high: &[Flat]) -> Shape {
         let mut shape = Shape::default();
@@ -1566,6 +1854,7 @@ mod tests {
     #[test]
     fn a_corner_on_a_straight_side_is_left_out_and_a_slight_bend_stays() {
         let node = |edge: EntityId, [x, y]: Flat| Node {
+            wall: 0,
             edge,
             at: [x, y, 0.0],
             flat: [x, y],

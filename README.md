@@ -218,7 +218,9 @@ several directions, the one with the fewest levels is taken, and among those the
 edge along it. The levels must fill the volume of the body and cover its sides, to 0.0001 mm on
 average over its faces and 0.01% of the whole, and the outlines of a level must not touch. Where
 corners lie on an arc the file states, with soft or smooth edges between the sides, the outline names
-the arc; all arcs of a level can be used together, and not each alone. Bodies that are open, have
+the arc; all arcs of a body can be used together, and not each alone. A wall that goes on through
+several levels is on an arc in all of them or in none, so a round bar with a notch in its upper half
+can stay straight-sided all the way down. Bodies that are open, have
 cavities, or have a face slanted to every such direction have no slabs, and neither has a scaled copy
 whose outlines are no longer across the direction. There is a bound on the work for one file, and
 `Document::unchecked_slabs` counts the closed bodies that have none only because of it.

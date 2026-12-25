@@ -37,9 +37,10 @@ pub struct LeftOut {
     /// Section planes without a usable place or direction. The others are in
     /// [`Part::section_planes`](crate::Part::section_planes).
     pub section_planes: usize,
-    /// Saved scenes past 10,000. The others are in [`Document::scenes`](crate::Document::scenes).
-    /// In [`Error::NoFaces`](crate::Error::NoFaces), which returns no document, every one of them.
-    /// Those that OpenSKP can't read are not counted.
+    /// Saved scenes past 10,000, and those that OpenSKP can't read in a file from before SketchUp
+    /// 2021, by the number the file gives. The others are in
+    /// [`Document::scenes`](crate::Document::scenes). In [`Error::NoFaces`](crate::Error::NoFaces),
+    /// which returns no document, every one of them.
     pub scenes: usize,
     /// Components, not groups, that are placed neither at the model root nor in anything placed
     /// there.

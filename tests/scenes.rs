@@ -3,9 +3,10 @@
 mod common;
 
 use common::{
-    camera, listed, number, pack, placement, record, scenes, shape, Polygon, Saved, HEADER,
+    camera, doubles, listed, number, pack, placement, record, scenes, shape, Polygon, Saved, HEADER,
 };
-use dutchman_skp::{read, Document, Error, LeftOut, Limits, Projection, Scene};
+use dutchman_skp::{read, Document, Error, LeftOut, Limits, Projection, Scene, SceneSection};
+use openskp::create::{create, FaceOptions, PolylineOptions, SceneOptions, SkpBuilder};
 
 /// Every property that a scene can save.
 const ALL: u32 = 0x1ff;
@@ -69,6 +70,7 @@ fn two_scenes() -> Vec<u8> {
         hidden: &[2001, 2100, 108],
         hidden_tags: &[NOTES],
         hidden_folders: &[],
+        cutting: None,
     };
     let plan = Saved {
         id: 5001,
@@ -78,6 +80,7 @@ fn two_scenes() -> Vec<u8> {
         hidden: &[],
         hidden_tags: &[],
         hidden_folders: &[],
+        cutting: None,
     };
     scenes(5001, &[front, plan])
 }
@@ -174,6 +177,7 @@ fn hiding(folders: &[u8], flags: u32, hidden: &[&[u32]]) -> Vec<Scene> {
             hidden: &[],
             hidden_tags: &[14],
             hidden_folders: folders,
+            cutting: None,
         })
         .collect();
     let corners: Vec<[f64; 3]> = (0..8)
@@ -240,4 +244,126 @@ fn a_scene_says_when_its_hidden_folders_can_not_be_read() {
         let tags = vec!["Four".to_owned()];
         assert_eq!(found[1].hidden_tags, Some(tags));
     }
+}
+
+/// The cut of each scene in a file with the section planes 900 and 901, and the scenes that name
+/// each of the two. Each scene has these flags, and its list of planes that cut as `cutting`.
+fn cuts(cutting: &[(u32, Option<&[u32]>)]) -> (Vec<SceneSection>, [Vec<usize>; 2]) {
+    let plane = |id, height: f64| {
+        let parts = [
+            number(0xDE05, id),
+            record(0x5D44, &doubles(&[0.0, 0.0, 1.0, -height])),
+        ];
+        record(0x5C44, &parts.concat())
+    };
+    let planes = [plane(900, 1.0), plane(901, 2.0)].concat();
+    let saved: Vec<Saved> = (5000..)
+        .zip(cutting)
+        .map(|(id, &(flags, cutting))| Saved {
+            id,
+            name: "Cut",
+            flags,
+            camera: Vec::new(),
+            hidden: &[],
+            hidden_tags: &[],
+            hidden_folders: &[],
+            cutting,
+        })
+        .collect();
+    let corners: Vec<[f64; 3]> = (0..8)
+        .map(|i| [i & 1, i >> 1 & 1, i >> 2].map(f64::from))
+        .collect();
+    let faces = BOX.map(|face| Polygon::plain(&face));
+    let mut root = shape(100, 500, &corners, &faces);
+    root.extend(record(0x9313, &planes));
+    let records = [record(0xF601, &root), scenes(5000, &saved)];
+    let model = record(0xF401, &records.concat());
+    let file = pack(&HEADER, &[(b"model.dat".to_vec(), model)]);
+    let doc = read(&file, &Limits::default()).unwrap();
+    let [low, high] = doc.parts[0].section_planes.as_slice() else {
+        panic!("{:?}", doc.parts[0].section_planes);
+    };
+    let sections = doc.scenes.iter().map(|scene| scene.section);
+    let scenes = [low.scenes.clone(), high.scenes.clone()];
+    (sections.collect(), scenes)
+}
+
+#[test]
+fn the_plane_that_cuts_in_each_scene_of_a_packed_file_is_read() {
+    use SceneSection::{NoPlane, NotSaved, Plane};
+    let (found, scenes) = cuts(&[
+        (ALL, Some(&[901])),
+        (ALL, Some(&[])),
+        (0x001, Some(&[900])),
+        (0x040, Some(&[901])),
+        (ALL, Some(&[900])),
+    ]);
+    assert_eq!(found, [Plane, NoPlane, NotSaved, Plane, Plane]);
+    assert_eq!(scenes, [vec![4], vec![0, 3]]);
+}
+
+#[test]
+fn a_list_of_cuts_that_is_missing_or_names_more_than_one_is_not_known() {
+    let lists = [None, Some(&[900, 901][..]), Some(&[77][..])];
+    let (found, scenes) = cuts(&lists.map(|list| (ALL, list)));
+    assert_eq!(found, [SceneSection::Unknown; 3]);
+    assert_eq!(scenes, [vec![], vec![]]);
+}
+
+/// A file from before SketchUp 2021 with two scenes, and a square or only a line.
+fn older(with_square: bool) -> SkpBuilder {
+    let mut skp = create();
+    if with_square {
+        let square = [[0., 0., 0.], [1., 0., 0.], [1., 1., 0.], [0., 1., 0.]];
+        skp.add_face(&square, &FaceOptions::default()).unwrap();
+    } else {
+        let line = [[0.0; 3], [1.0, 0.0, 0.0]];
+        skp.add_polyline(&line, &PolylineOptions::default())
+            .unwrap();
+    }
+    for name in ["First", "Second"] {
+        let options = SceneOptions::default();
+        skp.add_scene(name, [0.0, -10.0, 5.0], [0.0; 3], &options)
+            .unwrap();
+    }
+    skp
+}
+
+/// The file with a bit in what its scene `name` saves that OpenSKP doesn't know, so that it can't
+/// read the scenes.
+fn with_unknown_bit(mut file: Vec<u8>, name: &str) -> Vec<u8> {
+    let mut before = vec![0xff, 0xfe, 0xff, name.len() as u8];
+    before.extend(name.encode_utf16().flat_map(u16::to_le_bytes));
+    // No description, and then the bits.
+    before.extend([0xff, 0xfe, 0xff, 0, 0x7f, 0, 0, 0]);
+    let at = file.windows(before.len()).position(|part| part == before);
+    let bits = at.unwrap() + before.len() - 4;
+    file[bits + 1] = 0x10;
+    file
+}
+
+#[test]
+fn an_older_file_does_not_say_which_plane_cuts_in_a_scene() {
+    let file = older(true).to_bytes().unwrap();
+    let doc = read(&file, &Limits::default()).unwrap();
+    assert_eq!(doc.left_out, LeftOut::default());
+    let found: Vec<_> = doc.scenes.iter().map(|scene| scene.section).collect();
+    assert_eq!(found, [SceneSection::Unknown; 2]);
+}
+
+#[test]
+fn scenes_of_an_older_file_that_can_not_be_read_are_counted() {
+    let lost = LeftOut {
+        scenes: 2,
+        ..LeftOut::default()
+    };
+    for name in ["First", "Second"] {
+        let file = with_unknown_bit(older(true).to_bytes().unwrap(), name);
+        let doc = read(&file, &Limits::default()).unwrap();
+        assert_eq!((doc.scenes.len(), doc.left_out), (0, lost), "{name}");
+    }
+    let file = with_unknown_bit(older(false).to_bytes().unwrap(), "First");
+    let refused = read(&file, &Limits::default());
+    let held = LeftOut { edges: 1, ..lost };
+    assert_eq!(refused, Err(Error::NoFaces(held)));
 }

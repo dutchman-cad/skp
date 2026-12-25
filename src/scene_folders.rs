@@ -3,6 +3,9 @@
 //!
 //! The record of a scene has a list of folder IDs in the form of its list of tag IDs, and a folder
 //! has its ID in the form of that of a tag.
+//!
+//! The list of the section planes that cut in a scene has that form, too. OpenSKP gives the first
+//! one alone, and nothing for a list that is empty, missing, or damaged, so we look at it here.
 
 use std::collections::{HashMap, HashSet};
 
@@ -22,11 +25,12 @@ const SCENE_LIST: u16 = 0x616D;
 
 const SCENE: u16 = 0x4871;
 const HIDDEN_FOLDERS: u16 = 0x5971;
+const CUTTING: u16 = 0x5171;
 
 /// How many folders, and tags in them, may be looked at for all scenes together.
 const MOST_WORK: usize = 4_000_000;
 
-/// What each scene hides through folders.
+/// What each scene hides through folders, and whether its cut is certain.
 #[derive(Default)]
 pub(crate) struct ByScene {
     /// The names of all tags.
@@ -34,16 +38,19 @@ pub(crate) struct ByScene {
     /// For each scene up to the bound, places in `names`, or `None` where its folders can't be
     /// read.
     scenes: Vec<Option<Vec<usize>>>,
-    /// How many scenes there are.
-    count: usize,
+    /// For each scene there is, whether its list of section planes is whole and has one at most.
+    cuts: Vec<bool>,
     /// Some scene hides a folder.
     any: bool,
 }
 
 pub(crate) fn read(model: &[u8]) -> ByScene {
-    let lists = scenes(model);
+    let (lists, cuts): (Vec<&[u8]>, Vec<bool>) = scenes(model).into_iter().unzip();
     if lists.iter().all(|list| list.is_empty()) {
-        return ByScene::default();
+        return ByScene {
+            cuts,
+            ..ByScene::default()
+        };
     }
     let tree = first(model, MODEL).and_then(Tree::new);
     let mut left = MOST_WORK;
@@ -60,21 +67,23 @@ pub(crate) fn read(model: &[u8]) -> ByScene {
     ByScene {
         scenes,
         names: tree.map(|tree| tree.names).unwrap_or_default(),
-        count: lists.len(),
+        cuts,
         any: true,
     }
 }
 
-/// The list of hidden folders of each scene. The scenes are found just as OpenSKP finds them, so
-/// that both have the same ones in the same order.
-fn scenes(model: &[u8]) -> Vec<&[u8]> {
+/// The list of hidden folders of each scene, and whether its cut is certain. The scenes are found
+/// just as OpenSKP finds them, so that both have the same ones in the same order.
+fn scenes(model: &[u8]) -> Vec<(&[u8], bool)> {
     let node = first(model, MODEL).and_then(|model| first(model, SCENES));
     let mut found = Vec::new();
     for (_, lists) in items(node.unwrap_or_default(), SCENE_LISTS) {
         for (_, list) in items(lists, SCENE_LIST) {
             for (_, scene) in items(list, SCENE) {
                 if whole(scene) {
-                    found.push(first(scene, HIDDEN_FOLDERS).unwrap_or_default());
+                    let folders = first(scene, HIDDEN_FOLDERS).unwrap_or_default();
+                    let cut = first(scene, CUTTING).is_some_and(one_at_most);
+                    found.push((folders, cut));
                 }
             }
         }
@@ -105,6 +114,14 @@ fn ids(mut list: &[u8]) -> Option<HashSet<u64>> {
         list = rest;
     }
     Some(found)
+}
+
+/// Whether a list of such IDs is whole and has one at most.
+fn one_at_most(list: &[u8]) -> bool {
+    list.split_first().is_none_or(|(&length, id)| {
+        // An empty ID is none.
+        id.len() == usize::from(length) && number(id).is_some()
+    })
 }
 
 struct Folder {
@@ -203,6 +220,16 @@ fn own_id(record: &[u8]) -> Option<u64> {
 }
 
 impl ByScene {
+    /// Whether the cut of each scene is certain. Nothing when OpenSKP has another number of them,
+    /// as which scene is which isn't known then.
+    pub(crate) fn certain_cuts(&self, scenes: usize) -> &[bool] {
+        if scenes == self.cuts.len() {
+            &self.cuts
+        } else {
+            &[]
+        }
+    }
+
     /// Adds the tags in hidden folders to those each scene hides. Stops once more than `most`
     /// bytes of names are added, as they then count past the limit on names when they are mapped.
     /// Returns for each scene whether it hides folders that could not be read.
@@ -212,7 +239,7 @@ impl ByScene {
             return unread;
         }
         // Which scene is which isn't known then.
-        let same = pages.len() == self.count;
+        let same = pages.len() == self.cuts.len();
         let mut used = 0_usize;
         let scenes = self.scenes.iter().zip(pages).zip(&mut unread);
         for ((tags, page), unread) in scenes {

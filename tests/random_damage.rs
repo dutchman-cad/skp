@@ -8,6 +8,10 @@
 //! those that don't. `tests/damaged.rs` says which gaps are known, so such a case fails here only
 //! where there is no gap: for a cut end, and for damage to the container.
 //!
+//! The same is done with every option on, for models with something to do for each of them: lines,
+//! walls inside bodies, and solids in pieces. The options change what is counted, so there only the
+//! panics and the bounds are checked.
+//!
 //! A usual run takes a few seconds, from the same seed each time. To run longer, or to repeat a
 //! failure: `cargo test --test random_damage -- --ignored --nocapture`, with
 //!
@@ -18,15 +22,19 @@
 #[path = "common/budget.rs"]
 mod budget;
 mod common;
+#[path = "common/pieces.rs"]
+mod pieces;
 #[path = "common/random.rs"]
 mod random;
+#[path = "common/rooms.rs"]
+mod rooms;
 #[path = "common/turn.rs"]
 mod turn;
 #[path = "common/written.rs"]
 mod written;
 
 use common::{pack, Entry, HEADER};
-use dutchman_skp::{read, Document, Error, Limits};
+use dutchman_skp::{read_with, Document, Error, Limits, Options};
 use random::{Model, Random, Wanted};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::collections::BTreeMap;
@@ -51,6 +59,15 @@ const CASE_TIME: Duration = Duration::from_secs(30);
 
 /// The most memory that reading one file may take at a time.
 const MOST_MEMORY: usize = 512 << 20;
+
+const EVERY_OPTION: Options = Options {
+    cylinders: true,
+    wires: true,
+    slabs: true,
+    sew: true,
+    cells: true,
+    attributes: true,
+};
 
 fn limits() -> Limits {
     Limits {
@@ -464,7 +481,7 @@ struct Reader {
 }
 
 impl Reader {
-    fn new() -> Reader {
+    fn new(options: Options) -> Reader {
         let (files, to_read) = channel::<Vec<u8>>();
         let (answer, answers) = channel();
         std::thread::spawn(move || {
@@ -472,7 +489,7 @@ impl Reader {
                 let before = IN_USE.load(Ordering::Relaxed);
                 MOST_IN_USE.store(before, Ordering::Relaxed);
                 let result = catch_unwind(AssertUnwindSafe(|| -> Result<Counts, Error> {
-                    let document = read(&file, &limits())?;
+                    let document = read_with(&file, &limits(), &options)?;
                     // This may refuse the document, but not panic.
                     let _ = document.with_rigid_placements(&limits());
                     Ok(Counts::of(&document))
@@ -502,10 +519,8 @@ impl Reader {
     }
 }
 
-/// Damages the models of these seeds in every way. Fails for a loss where there is no known gap,
-/// and lists the others.
-fn sweep(seeds: impl IntoIterator<Item = u64>) {
-    let trace = std::env::var_os("RANDOM_DAMAGE_TRACE").is_some();
+/// A model with tags, colors, and parts in parts.
+fn usual(seed: u64) -> Model {
     let wanted = Wanted {
         trees: true,
         looks: true,
@@ -513,13 +528,38 @@ fn sweep(seeds: impl IntoIterator<Item = u64>) {
         cuts: false,
         lines: false,
     };
+    Model::random(seed, wanted)
+}
+
+/// A model with lines, one with walls inside its bodies, or one with solids in pieces, in turns.
+fn with_more_to_do(seed: u64) -> Model {
+    match seed % 3 {
+        0 => {
+            let wanted = Wanted {
+                trees: true,
+                looks: true,
+                cuts: true,
+                lines: true,
+            };
+            Model::random(seed, wanted)
+        }
+        1 => rooms::towers(seed).model,
+        _ => pieces::pieces(seed).model,
+    }
+}
+
+/// Damages the models of these seeds in every way, and reads them with these options. Without any,
+/// it fails for a loss where there is no known gap, and lists the others.
+fn sweep(seeds: impl IntoIterator<Item = u64>, make: fn(u64) -> Model, options: Options) {
+    let trace = std::env::var_os("RANDOM_DAMAGE_TRACE").is_some();
+    let compared = options == Options::default();
     watch_panics();
-    let reader = Reader::new();
+    let reader = Reader::new(options);
     let (mut models, mut refused, mut stopped) = (0, 0, Vec::new());
     let mut losses: BTreeMap<(&str, Damage), Vec<String>> = BTreeMap::new();
     for seed in seeds {
         models += 1;
-        let model = Model::random(seed, wanted);
+        let model = make(seed);
         for (index, target) in targets(&model).iter().enumerate() {
             let name = format!("seed {seed}, {}", target.name);
             let whole = reader.read(target.file(target.whole.clone()), &name);
@@ -543,7 +583,7 @@ fn sweep(seeds: impl IntoIterator<Item = u64>) {
                             stopped.push(name);
                         }
                     }
-                    Ok(counts) if counts.hides_a_loss(&whole) => {
+                    Ok(counts) if compared && counts.hides_a_loss(&whole) => {
                         let loss = format!("{name}: {counts:?} of {whole:?}");
                         losses.entry((target.name, damage)).or_default().push(loss);
                     }
@@ -575,7 +615,17 @@ static ALONE: Mutex<()> = Mutex::new(());
 #[test]
 fn damaged_models_end_in_an_error_or_a_document() {
     let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
-    sweep(budget::seeds(0, TIME, LEAST));
+    sweep(budget::seeds(0, TIME, LEAST), usual, Options::default());
+}
+
+#[test]
+fn damaged_models_end_in_an_error_or_a_document_with_every_option() {
+    let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
+    sweep(
+        budget::seeds(0, TIME, LEAST),
+        with_more_to_do,
+        EVERY_OPTION,
+    );
 }
 
 /// The same for as long as asked for.
@@ -586,5 +636,18 @@ fn many_damaged_models_end_in_an_error_or_a_document() {
     let first = budget::number_from("RANDOM_DAMAGE_SEED", 1_000_000);
     let time = budget::number_from("RANDOM_DAMAGE_SECONDS", 600);
     println!("from seed {first}, for {time} seconds");
-    sweep(budget::seeds(first, Duration::from_secs(time), 1));
+    let time = Duration::from_secs(time);
+    sweep(budget::seeds(first, time, 1), usual, Options::default());
+}
+
+/// And with every option, for as long again.
+#[test]
+#[ignore = "takes minutes; see the top of the file"]
+fn many_damaged_models_end_in_an_error_or_a_document_with_every_option() {
+    let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
+    let first = budget::number_from("RANDOM_DAMAGE_SEED", 1_000_000);
+    let time = budget::number_from("RANDOM_DAMAGE_SECONDS", 600);
+    println!("every option, from seed {first}, for {time} seconds");
+    let time = Duration::from_secs(time);
+    sweep(budget::seeds(first, time, 1), with_more_to_do, EVERY_OPTION);
 }

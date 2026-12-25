@@ -121,7 +121,7 @@ others only add.
 
 | Option | What is lost | Counted |
 |---|---|---|
-| `sew` | The names, GUIDs, descriptions, and attributes of the pieces and of their placements. Paint on a placement goes to its faces, and the tag and the hidden mark stay | `Document::sewn` has how many pieces were joined |
+| `sew` | The names, GUIDs, descriptions, and attributes of the pieces and of their placements. Paint on a placement goes to its faces, and the tag and the hidden mark stay | `Document::sewn` has how many pieces were joined, and how many names of placements, descriptions, and sets of attributes are lost. GUIDs and the names of parts are not counted apart, as every piece has them |
 | `cells` | The tag and paint of a face that lies exactly on another one | `Cells::doubled_faces` |
 
 Anything that is in no table is not seen. If you miss something, please open an issue.

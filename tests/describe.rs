@@ -256,12 +256,17 @@ fn what_was_joined_is_told_only_when_something_was() {
         sewn: Sewn {
             pieces: 6,
             bodies: 1,
+            lost_names: 1,
+            lost_descriptions: 2,
+            lost_attributes: 3,
         },
         ..Document::default()
     };
+    let text = describe::describe(&doc, false);
+    has_line(&text, "Joined: 6 placements into 1 body");
     has_line(
-        &describe::describe(&doc, false),
-        "Joined: 6 placements into 1 body",
+        &text,
+        "  Lost by that: 1 name of a placement, 2 descriptions, 3 sets of attributes",
     );
     let file = fixture("open-box.skp");
     assert_eq!(run(&["--sew", &file]).unwrap(), run(&[&file]).unwrap());

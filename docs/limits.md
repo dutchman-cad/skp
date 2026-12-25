@@ -63,6 +63,8 @@ largest (`unit` in `rigid.rs`). Both are `Unreadable`.
 | 200,000,000 steps to divide bodies, for the whole file | `MOST_WORK` in `cells.rs` | The rest stay as they are |
 | 8 rounds to settle which divided shells are cavities, in one part | `MOST_ROUNDS` in `map.rs` | The bodies of that part stay whole |
 | 1,024 steps for each lone edge to find corners on it, and 1,000,000 more for all | `STEPS`, `MORE_STEPS` in `sew.rs` | The edges past it are not split, so fewer pieces join |
+| As many for each border edge, to find lone edges that lie along a part of others | The same | Those past it are not found, so they keep nothing from joining |
+| What reading leaves of the 200,000,000 steps to match cavities to bodies, to find hollows in pieces | `MOST_CAVITY_WORK` in `map.rs` | The hollows past it stay bodies of their own |
 | 10,000 scenes | `MOST_SCENES` in `scenes.rs` | The rest count in `LeftOut::scenes` |
 | 1,000,000 different things, and 10,000,000 placements, hidden by all scenes together | `MOST_IDS`, `MOST_HIDDEN` in `scenes.rs` | The scene counts the rest in `hidden_elsewhere` |
 | 4,000,000 folders, and tags in them, looked at for all scenes together | `MOST_WORK` in `scene_folders.rs` | The scene has `unread_tag_folders` set |

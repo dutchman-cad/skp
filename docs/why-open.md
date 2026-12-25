@@ -20,6 +20,8 @@ cargo run -q --release --example describe -- file.skp       # how many bodies ha
 cargo run -q --release --example why_open -- file.skp       # each open body, with places
 ```
 
+Both take `--sew` and `--cells`, for the bodies that are open with those options.
+
 The second one prints the names of files and parts, so do not post its text for a private file.
 
 The repairs below say what has to change in the shape, not which SketchUp tool does it. For a group

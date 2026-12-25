@@ -118,13 +118,14 @@ Neighboring faces that lie in one plane, look the same, and have the same materi
 Some programs write one solid as hundreds of placed groups with a face or a few each, and then each
 of them is an open body. `read_with` with `Options { sew: true, ..Options::default() }` joins such
 pieces into one body where their border edges coincide: the corners are at most 0.00005 mm apart, no
-third border edge lies there, and the pieces agree on which side is out, some of them turned over as
-a whole if need be. A long edge that faces a row of short ones gets the corners between them. Nothing
-is filled, so a body with a hole or a crack stays open and says so. Only placements under one parent,
-with the same tag and hidden state, are joined, and only if their parts are placed once and hold
+third border edge lies there, not even one along a part of it that meets no other, and the pieces
+agree on which side is out, some of them turned over as a whole if need be. A long edge that faces a row of short ones gets the corners between them. Nothing
+is filled, so a body with a hole or a crack stays open and says so. A hollow whose faces all look into
+it becomes a cavity of the solid around it, if all faces of that one look out. Only placements under
+one parent, with the same tag and hidden state, are joined, and only if their parts are placed once and hold
 nothing closed, nothing nested, nothing drawn beside faces such as texts and guides, and no wires that
-were asked for. Their descriptions and attributes are lost. A placement that a scene hides by
-itself is not joined either. The new part takes the parent's name, and `Document::sewn` counts
+were asked for. Their names, descriptions, and attributes are lost, and counted. A placement that a
+scene hides by itself is not joined either. The new part takes the parent's name, and `Document::sewn` counts
 what was joined. In what was joined, a corner moves by the distance to the one it is matched with, at
 most 0.0001 mm.
 

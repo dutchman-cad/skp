@@ -429,13 +429,17 @@ pub struct Options {
     /// border edges coincide. Some programs write one solid as hundreds of placed groups with a
     /// face or a few each, and without this each of them is an open body.
     ///
-    /// A border edge has one face of its piece. Two of them join when no third one lies there, their
-    /// corners are at most 0.00005 mm apart, and they run opposite ways, or do once whole pieces are
-    /// turned over. That is half the distance below which this reader takes two corners for one, so
+    /// A border edge has one face of its piece. Two of them join when no third one lies there, not
+    /// even one that covers only a part of them and meets no other, their corners are at most
+    /// 0.00005 mm apart, and they run opposite ways, or do once whole pieces are turned over. That is half the distance below which this reader takes two corners for one, so
     /// that no two corners it keeps apart are both that near to a third. It is measured in the
     /// model; where the group around the pieces is itself scaled down, it is that much less there.
-    /// Matched corners take a position that one of them has. Where one long edge faces several short ones,
-    /// it gets the corners between them, if each is that near to it and every stretch then joins.
+    /// Matched corners take a position that one of them has. Where one long edge faces several short
+    /// ones, it gets the corners between them, if each is that near to it and every stretch then
+    /// joins.
+    ///
+    /// The hollow of a solid shares no edge with its outside. It becomes a cavity where both close,
+    /// and every face of the hollow looks into it in the file, and every face of the outside out.
     ///
     /// No hole is filled, and no face is added or stretched. The result is
     /// [`closed`](Body::closed) by the same check as every other body, and otherwise says why not in
@@ -448,8 +452,8 @@ pub struct Options {
     /// to its unpainted faces. Cylinders, cones, and slabs, when asked for, are looked for in the
     /// joined body. A placement that a scene hides by itself stays one, and so does one whose part
     /// has a text, a dimension, a guide, a section plane, or, when those are asked for, a wire. The
-    /// descriptions and attributes of what was joined are lost.
-    /// [`Document::sewn`] counts what was joined.
+    /// names, descriptions, and attributes of what was joined are lost. [`Document::sewn`] counts
+    /// them, and what was joined.
     pub sew: bool,
     /// Divide a body with walls inside into closed bodies, one for each room, which each have a
     /// copy of the walls between them. The outside does not change, and the volumes add up to what

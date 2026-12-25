@@ -1081,6 +1081,46 @@ fn holders<S: Borrow<Shell>>(shells: &[S], work: &mut usize) -> Result<Vec<Optio
     Ok(out)
 }
 
+/// For each of these definitions, the one it is a hollow in, if any, as [`holders`] has it. Only
+/// those count that are one closed shell as they are, with every face of a hollow looking into it
+/// and every face of what is around it looking out. `work` counts over all calls, and past its bound
+/// there are no more hollows.
+pub(crate) fn hollows(
+    definitions: &[&Definition],
+    look: &Look,
+    work: &mut usize,
+) -> Result<Vec<Option<usize>>, Error> {
+    let mut shells = Vec::with_capacity(definitions.len());
+    for &definition in definitions {
+        let faces = definition.faces.values().enumerate();
+        let faces = faces.map(|face| Bounded::new(definition, face, look));
+        shells.push(as_drawn(faces.collect::<Result<_, Error>>()?));
+    }
+    Ok(holders(&shells, work).unwrap_or_else(|_| vec![None; shells.len()]))
+}
+
+/// These faces as one shell. It counts as closed only if they hang together, and each edge joins two
+/// that look to the same side of the shell without any being turned over.
+fn as_drawn(mut faces: Vec<Bounded>) -> Shell {
+    let uses = edge_uses(&faces);
+    let mut groups = Groups::new(faces.len());
+    let mut edges = uses.chunk_by(|a, b| a.edge == b.edge);
+    let paired = edges.all(|users| match users {
+        [a, b] if a.face != b.face && a.forward != b.forward => {
+            groups.join(a.face, b.face);
+            true
+        }
+        _ => false,
+    });
+    let whole = paired && (0..faces.len()).all(|index| groups.first(index) == 0);
+    let members: Vec<usize> = (0..faces.len()).collect();
+    let closed = whole
+        .then(|| close(&mut faces, &members, &HashMap::new()))
+        .flatten()
+        .ok_or_else(|| Open::whole(OpenReason::NoVolume, corner(&faces)));
+    Shell { faces, closed }
+}
+
 fn busy(work: usize) -> Result<(), Error> {
     if work > MOST_CAVITY_WORK {
         return Err(Error::TooComplex {

@@ -402,6 +402,7 @@ fn check_pieces(seed: u64) -> Result<(), String> {
         let sewn = Sewn {
             pieces: made.count,
             bodies: made.wholes.len(),
+            ..Sewn::default()
         };
         same("joined", document.sewn, sewn)?;
         let found = bodies(&document);

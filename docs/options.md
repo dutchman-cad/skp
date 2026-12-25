@@ -143,8 +143,12 @@ Some programs write each face of a solid as a group of its own. Each is then an 
 has very many small open bodies, read it again with `Options { sew: true, ..Options::default() }`.
 `Document::sewn` says how many pieces were joined, and into how many bodies.
 
-No hole is filled, so look at `Body::closed` afterwards, too. Names and attributes of the pieces are
-lost: see [what-is-read.md](what-is-read.md#what-an-option-loses).
+A hollow in pieces becomes a cavity of the solid around it, if both close and the file has every face
+of the hollow looking into it, and every face around it looking out. Otherwise, it is a solid of its
+own inside the other one, as nothing says that it is empty.
+
+No hole is filled, so look at `Body::closed` afterwards, too. Names, descriptions, and attributes of
+the pieces are lost, and counted: see [what-is-read.md](what-is-read.md#what-an-option-loses).
 
 ## A solid for each room: `cells`
 

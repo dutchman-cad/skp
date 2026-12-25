@@ -51,7 +51,7 @@ const MOST_WORK: usize = 200_000_000;
 /// Each cylinder can be used or left on its own, whatever is done with the others and the cones.
 /// That is why a tube with a wall thinner than the gap between its outer facets and the true surface
 /// has none: its true inner surface would cut through the outer facets if it were used alone. It is
-/// also why a cylinder that shares a rim with part of a ball or a ring is not in
+/// also why a cylinder that goes with part of a ball or a ring is not in
 /// [`Body::cylinders`](crate::Body::cylinders), but in [`Turned::beside`](crate::Turned::beside).
 ///
 /// The corners lie on the circle, so the facets lie inside it: by at most 3.4% of the radius
@@ -84,7 +84,8 @@ pub struct Cylinder {
     pub rims: [Vec<Point>; 2],
     /// Whether the faces beside each rim are the slanted facets of a [`Cone`], and not flat in the
     /// plane of that end. That cone is in [`Body::cones`](crate::Body::cones), unless it had to
-    /// stay faceted.
+    /// stay faceted. Always false in [`Turned::beside`](crate::Turned::beside), whose set says what
+    /// goes together.
     pub shared: [bool; 2],
 }
 
@@ -752,7 +753,7 @@ pub(crate) fn fits_beside(
 }
 
 /// One end of what may be a cylinder or a cone.
-struct End<'a> {
+pub(crate) struct End<'a> {
     center: Point,
     /// Zero at the tip of a cone.
     radius: f64,
@@ -761,7 +762,7 @@ struct End<'a> {
 }
 
 impl<'a> End<'a> {
-    fn arc(definition: &'a Definition, id: EntityId) -> Option<Self> {
+    pub(crate) fn arc(definition: &'a Definition, id: EntityId) -> Option<Self> {
         let arc = definition.arcs.get(&id)?;
         let Circle {
             center,
@@ -775,7 +776,7 @@ impl<'a> End<'a> {
         })
     }
 
-    fn tip(center: Point) -> Self {
+    pub(crate) fn tip(center: Point) -> Self {
         End {
             center,
             radius: 0.0,
@@ -842,21 +843,32 @@ impl Round {
     }
 }
 
-/// The cylinder these facets between two arcs make, when every one of them and every face at its
-/// ends agree. An end that is `joined` to another round surface may have any faces.
-pub(crate) fn cylinder(
+/// What one strip of facets stands for.
+pub(crate) enum Strip {
+    Cylinder(Cylinder),
+    Cone(Cone),
+}
+
+/// The cylinder or cone these facets between two ends make, when every one of them and every face at
+/// its ends agree. An end that is `joined` to another round surface may have any faces.
+pub(crate) fn strip(
     definition: &Definition,
-    (first, second): (EntityId, EntityId),
+    ends: [End; 2],
     facets: &[Facet],
     all: &[&Bounded],
     uses: &Uses,
     (closed, mut joined): (bool, [bool; 2]),
     work: &mut usize,
-) -> Option<Cylinder> {
-    let ends = [End::arc(definition, first)?, End::arc(definition, second)?];
+) -> Option<Strip> {
+    let [one, _] = &ends;
+    let first = one.arc.map(|(id, ..)| id);
     let round = round(definition, ends, facets, all, uses, closed)?;
+    // Only cones may have facets of two triangles.
+    if round.straight && facets.iter().any(|facet| facet.second.is_some()) {
+        return None;
+    }
     let [low, _] = round.arcs;
-    if low != Some(first) {
+    if low != first {
         joined.reverse();
     }
     let mut checked = [HashSet::new(), HashSet::new()];
@@ -871,7 +883,13 @@ pub(crate) fn cylinder(
             .get_mut(end)
             .is_some_and(|checked| fits_beside((all, uses), side, closed, off, checked, work))
     });
-    (round.straight && flat).then(|| round.cylinder([false; 2]))
+    flat.then(|| {
+        if round.straight {
+            Strip::Cylinder(round.cylinder([false; 2]))
+        } else {
+            Strip::Cone(round.cone([false; 2]))
+        }
+    })
 }
 
 /// The cylinder or cone these facets make, when every one of them agrees.

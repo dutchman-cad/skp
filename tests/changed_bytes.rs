@@ -429,6 +429,9 @@ fn check_round(body: &Body) -> Result<(), String> {
     let cylinders = body.cylinders.iter().chain(beside);
     let faces = cylinders.clone().map(|cylinder| &cylinder.faces);
     let faces = faces.chain(body.turned.iter().map(|turned| &turned.faces));
+    let beside = body.turned.iter().flat_map(|turned| &turned.beside_cones);
+    let cones = body.cones.iter().chain(beside);
+    let faces = faces.chain(cones.clone().map(|cone| &cone.faces));
     for &face in faces.flatten() {
         ensure(face < count, "a round surface of a missing face")?;
         ensure(!standing[face], "a face on two round surfaces")?;
@@ -438,10 +441,22 @@ fn check_round(body: &Body) -> Result<(), String> {
     for cylinder in cylinders {
         ensure(round(cylinder.radius), "a cylinder without a radius")?;
     }
+    for cone in cones {
+        let [from, to] = cone.radii;
+        let tip = |radius: f64| radius == 0.0;
+        ensure(
+            (round(from) || tip(from)) && (round(to) || tip(to)) && from != to,
+            "a cone without two radii",
+        )?;
+    }
     for turned in &body.turned {
         ensure(round(turned.profile_radius), "a profile without a radius")?;
         let ring = turned.ring_radius;
-        ensure(ring == 0.0 || round(ring), "a ring without a radius")?;
+        // Below zero on a barrel, whose widest place is still on this side of the axis.
+        ensure(
+            ring.is_finite() && ring + turned.profile_radius > 0.0,
+            "a ring without a radius",
+        )?;
         let vectors = [turned.center, turned.axis, turned.start];
         let numbers = vectors.iter().flatten();
         ensure(

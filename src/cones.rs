@@ -37,11 +37,14 @@ pub(crate) const LEAST_HEIGHT: f64 = 1e-3;
 /// leave faceted what has a shared rim.
 ///
 /// A rim is shared only where it is a hard edge. A soft or smooth one says that one surface goes on
-/// over it, as on a ball or a rounded rim made of rings. Those stay faceted.
+/// over it, as on a ball or a rounded rim made of rings. Those stay faceted, unless they are part of
+/// a ball or a ring, as at [`Turned`](crate::Turned).
 ///
 /// Each cone can be used or left on its own, whatever is done with the others and the cylinders. So
 /// one that could cut through another round surface of the body, or through its facets, is not
-/// reported.
+/// reported. One that goes with part of a ball or a ring can't, so it is not in
+/// [`Body::cones`](crate::Body::cones), but in
+/// [`Turned::beside_cones`](crate::Turned::beside_cones).
 ///
 /// The corners lie on the circles, so the facets lie inside the cone: by at most 3.4% of the radius
 /// at that height, and 0.86% at SketchUp's usual 24 sides to a circle. See [`Cone::volume_change`]
@@ -76,7 +79,8 @@ pub struct Cone {
     pub rims: [Vec<Point>; 2],
     /// Whether the faces beside each rim are the slanted facets of a [`Cylinder`] or another cone,
     /// and not flat in the plane of that end. That surface is reported too, unless it had to stay
-    /// faceted. Never at a tip.
+    /// faceted. Never at a tip, and never in [`Turned::beside_cones`](crate::Turned::beside_cones),
+    /// whose set says what goes together.
     pub shared: [bool; 2],
 }
 
@@ -143,7 +147,7 @@ impl Cone {
     }
 
     /// Whether no edge comes between the facets and the true surface, where it would cross it.
-    fn clear_of(&self, segments: &[(Point, Point)], work: &mut usize) -> bool {
+    pub(crate) fn clear_of(&self, segments: &[(Point, Point)], work: &mut usize) -> bool {
         if !spend(work, self.faces.len().saturating_mul(segments.len())) {
             return false;
         }
@@ -434,6 +438,11 @@ impl Any<'_> {
 /// Whether a cylinder and a cone could cut through each other, or through each other's facets.
 pub(crate) fn may_cross(cylinder: &Cylinder, cone: &Cone) -> bool {
     Any::Cylinder(cylinder).clashes(&Any::Cone(cone))
+}
+
+/// Whether two cones could.
+pub(crate) fn both_may_cross(one: &Cone, two: &Cone) -> bool {
+    Any::Cone(one).clashes(&Any::Cone(two))
 }
 
 impl Surface for Any<'_> {

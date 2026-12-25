@@ -44,9 +44,12 @@ words are. Which corner or face that point is on is left out.
 Scenes come as named views, in `Document::scenes`: the camera, the names of the tags the scene
 hides, themselves or through a folder, and the placements it hides itself, with a count of the faces,
 edges, and other things it hides beside them. What a scene does not save is `None`.
-`Scene::unread_tag_folders` says when it hides folders that can't be read. The first 10,000 scenes
-are returned, and `LeftOut::scenes` counts the rest. The style, shadows, axes, and active section of
-a scene are not read, and files from before SketchUp 2017 don't say which placements it hides.
+`Scene::unread_tag_folders` says when it hides folders that can't be read. `Scene::section` says
+whether a section plane cuts in the scene, and `SectionPlane::scenes` in which scenes a plane does.
+That is known only for files since SketchUp 2021. The first 10,000 scenes are returned, and
+`LeftOut::scenes` counts the rest, with those that can't be read in older files. The style, shadows,
+and axes of a scene are not read, and files from before SketchUp 2017 don't say which placements it
+hides.
 `Document::view` is the view the file was saved with. The angle of a perspective view is given in
 degrees, but not whether it is measured across or upright, as OpenSKP does not return that.
 

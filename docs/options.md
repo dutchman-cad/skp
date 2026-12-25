@@ -186,3 +186,7 @@ out.push(above || itself || by_tag);
 - A list that is `None` is not saved with the scene, which then leaves things as they are.
 - `hidden_elsewhere` counts what the scene hides that we can't name, such as single faces. If it is
   not 0, or `unread_tag_folders` is set, tell the user that more may show than in SketchUp.
+- `section` says whether a section plane cuts in the scene. If it is `SceneSection::Plane`, the
+  plane is the one in `Part::section_planes` whose `scenes` has the place of the scene. Use that in
+  place of `SectionPlane::active`, which is how the file was saved. If it is `Unknown`, tell the
+  user.

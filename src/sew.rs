@@ -53,6 +53,9 @@ pub struct Sewn {
     pub lost_attributes: usize,
 }
 
+/// An edge, by the places of its two ends.
+type Ends = (usize, usize);
+
 /// One placement that may be joined to others.
 struct Piece<'a> {
     instance: usize,
@@ -307,7 +310,7 @@ impl Places {
     }
 
     /// The two places of a stretch, the lower number first.
-    fn ends(&self, stretch: &Stretch) -> (usize, usize) {
+    fn ends(&self, stretch: &Stretch) -> Ends {
         let (a, b) = (self.of(stretch.from), self.of(stretch.to));
         (a.min(b), a.max(b))
     }
@@ -639,13 +642,13 @@ impl<'a> Net<'a> {
         }
         // Where a lone edge lies along edges that met, if only for a part of its length, it is not
         // certain which of them belong together, so none of them joins.
-        let mut taken: Vec<(usize, usize)> = whole
+        let mut taken: Vec<Ends> = whole
             .iter()
             .filter(|&(_, &(times, _))| times > 1)
             .map(|(&ends, _)| ends)
             .collect();
         taken.sort_unstable();
-        let lone: Vec<(usize, usize)> = alone.iter().map(|lone| places.ends(lone)).collect();
+        let lone: Vec<Ends> = alone.iter().map(|lone| places.ends(lone)).collect();
         let (contested, along) = self.contested(&taken, &lone, tolerance);
         pairs.retain(|&[one, _]| {
             let ends = stretches.get(one).map(|stretch| places.ends(stretch));
@@ -711,10 +714,10 @@ impl<'a> Net<'a> {
     /// a corner. Edges are given by the places of their ends.
     fn contested(
         &self,
-        taken: &[(usize, usize)],
-        lone: &[(usize, usize)],
+        taken: &[Ends],
+        lone: &[Ends],
         tolerance: f64,
-    ) -> (HashSet<(usize, usize)>, HashSet<(usize, usize)>) {
+    ) -> (HashSet<Ends>, HashSet<Ends>) {
         let (mut contested, mut along) = (HashSet::new(), HashSet::new());
         if taken.is_empty() || lone.is_empty() {
             return (contested, along);
@@ -737,13 +740,13 @@ impl<'a> Net<'a> {
     /// one another for more than a corner. Stops when there are no steps left.
     fn overlaps(
         &self,
-        long: &[(usize, usize)],
-        others: &[(usize, usize)],
+        long: &[Ends],
+        others: &[Ends],
         tolerance: f64,
         steps: &mut usize,
-        found: &mut dyn FnMut((usize, usize), (usize, usize)),
+        found: &mut dyn FnMut(Ends, Ends),
     ) {
-        let mut at: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
+        let mut at: BTreeMap<usize, Vec<Ends>> = BTreeMap::new();
         for &(from, to) in others {
             at.entry(from).or_default().push((from, to));
             at.entry(to).or_default().push((from, to));
@@ -773,8 +776,8 @@ impl<'a> Net<'a> {
     }
 
     /// Whether two edges, by the places of their ends, share more than one place.
-    fn along(&self, one: (usize, usize), two: (usize, usize), tolerance: f64) -> bool {
-        let on = |corner: usize, (from, to): (usize, usize)| {
+    fn along(&self, one: Ends, two: Ends, tolerance: f64) -> bool {
+        let on = |corner: usize, (from, to): Ends| {
             let base = self.at(from);
             let along = minus(self.at(to), base);
             let between = || on_line(self.at(corner), base, along, tolerance).is_some();
@@ -786,8 +789,8 @@ impl<'a> Net<'a> {
     }
 
     /// The size of cells that these edges together pass through only a few of for each.
-    fn cell_size(&self, edges: &[(usize, usize)], tolerance: f64) -> f64 {
-        let reach = |&(from, to): &(usize, usize)| length(minus(self.at(to), self.at(from)));
+    fn cell_size(&self, edges: &[Ends], tolerance: f64) -> f64 {
+        let reach = |&(from, to): &Ends| length(minus(self.at(to), self.at(from)));
         let total: f64 = edges.iter().map(reach).sum();
         (total / (4.0 * edges.len() as f64)).max(8.0 * tolerance)
     }
@@ -795,7 +798,7 @@ impl<'a> Net<'a> {
     /// These stretches, each split at the places among their ends that lie on it, in order.
     fn split(&self, alone: &[Stretch], places: &Places, tolerance: f64) -> Vec<Stretch> {
         let ends = |stretch: &Stretch| [places.of(stretch.from), places.of(stretch.to)];
-        let lone: Vec<(usize, usize)> = alone.iter().map(|lone| places.ends(lone)).collect();
+        let lone: Vec<Ends> = alone.iter().map(|lone| places.ends(lone)).collect();
         let size = self.cell_size(&lone, tolerance);
         let corners: BTreeSet<usize> = alone.iter().flat_map(ends).collect();
         let mut cells: HashMap<[i64; 3], Vec<usize>> = HashMap::new();
@@ -996,8 +999,8 @@ impl<'a> Net<'a> {
 type Side = (usize, [usize; 2], bool, Option<usize>);
 
 /// By the two places at its ends, how many of these stretches are there, and the first two.
-fn meetings(stretches: &[Stretch], places: &Places) -> HashMap<(usize, usize), (usize, Pair)> {
-    let mut out: HashMap<(usize, usize), (usize, Pair)> = HashMap::new();
+fn meetings(stretches: &[Stretch], places: &Places) -> HashMap<Ends, (usize, Pair)> {
+    let mut out: HashMap<Ends, (usize, Pair)> = HashMap::new();
     for (index, stretch) in stretches.iter().enumerate() {
         let (times, first) = out.entry(places.ends(stretch)).or_insert((0, [index; 2]));
         if let Some(slot) = first.get_mut(*times) {

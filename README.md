@@ -148,9 +148,10 @@ with `Options { cells: true, ..Options::default() }` divides it into closed bodi
 room, which each have their own copy of the walls between them. The outside does not change, and the
 volumes add up to what it holds. Solids drawn as one that touch along edges only come apart in the
 same way. A wall that ends inside a room, with a free edge, divides nothing: the body closes without
-it, and the wall is a surface body of its own. Of faces drawn twice over the same edges one stays,
-when the body closes with it, and the tag and paint of the other are lost. `Document::cells` counts
-all of these. The body stays as it is when two faces around an edge are less than 0.0001 radians
+it, and the wall is a surface body of its own. So is a face with the outside on both sides and no free
+edge, such as one that covers an end of a hole through a solid. Of faces drawn twice over the same edges
+one stays, when the body closes with it, and the tag and paint of the other are lost.
+`Document::cells` counts all of these. The body stays as it is when two faces around an edge are less than 0.0001 radians
 apart, or so close that their order is not certain, when a solid would touch itself along an edge,
 when the outside has a gap or a fin, and when a face around a room is too thin or bent.
 

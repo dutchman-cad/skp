@@ -39,8 +39,9 @@ pub struct Cells {
     /// [`Document::invalid_faces`](crate::Document::invalid_faces) and
     /// [`Document::unchecked_faces`](crate::Document::unchecked_faces).
     pub shared_faces: usize,
-    /// Faces of walls that end inside a room, with a free edge, and so divide nothing, and of walls
-    /// inside a cavity. They are surface bodies now, beside the closed body around them.
+    /// Faces of walls that end inside a room, with a free edge, and so divide nothing, of lids with
+    /// the outside on both sides, and of walls inside a cavity. They are surface bodies now, beside
+    /// the closed body.
     pub loose_faces: usize,
     /// Faces that lay exactly on another one, over the same edges, and were left out, as the body
     /// closes with one of them. The one that stays is one that shows, if any does, and then one
@@ -211,16 +212,21 @@ pub(crate) fn split(
     let mut shells = rooms.shells(piece, &mut solids)?;
     let closed = shells.len();
     let loose = walls.shells(piece, &roles, &rooms, &shells, &mut cells)?;
-    let loose_faces = sources(loose.iter());
+    let mut loose_faces = sources(loose.iter());
     shells.extend(loose);
+    let lids = rooms.lids.iter().filter_map(|&index| piece.get(index));
+    let lids = surfaces(lids.collect());
+    loose_faces += sources(lids.iter());
+    shells.extend(lids);
     let shared_faces = rooms.shared(piece, &BTreeSet::new());
     let dropped = piece.iter().zip(&roles).filter(
         |(_, role)| matches!(role, Role::Double(of) if roles.get(*of) == Some(&Role::Kept)),
     );
     let doubled_faces = different(dropped.map(|(face, _)| face.source).collect());
-    // Blocks are apart anyway, so only more solids than blocks came apart at an edge.
+    // What only a lid held together was apart anyway, so only more solids than that came apart at
+    // an edge.
     let apart = (0..closed).filter(|&room| solids.first(room) == room);
-    let touching = apart.count() > rooms.outer.len();
+    let touching = apart.count() > rooms.pieces(piece);
     Some(Split {
         closed,
         shells,
@@ -665,13 +671,16 @@ struct Rooms {
     outer: BTreeMap<usize, Room>,
     /// The others, by name.
     inner: BTreeMap<usize, Room>,
-    /// The cells in front of and behind each face that is kept.
+    /// The cells in front of and behind each face that is around a bounded cell.
     beside: Vec<Option<(usize, usize)>>,
+    /// The faces with the outside on both sides and no free edge, such as one that covers an end of
+    /// a hole through a solid. All others close without them.
+    lids: Vec<usize>,
 }
 
 impl Rooms {
-    /// Nothing unless each face that is kept has another cell on either side, and all cells of a
-    /// block but one hold a volume.
+    /// Nothing unless each face that is kept has another cell on either side, or the outside on
+    /// both, and all cells of a block but one hold a volume.
     fn new(
         piece: &[Bounded],
         roles: &[Role],
@@ -681,6 +690,7 @@ impl Rooms {
         let base = *piece.first()?.face.outer.first()?;
         let mut inner: BTreeMap<usize, Room> = BTreeMap::new();
         let mut beside = Vec::with_capacity(piece.len());
+        let mut lids = Vec::new();
         for (index, (bounded, role)) in piece.iter().zip(roles).enumerate() {
             if *role != Role::Kept {
                 beside.push(None);
@@ -688,7 +698,9 @@ impl Rooms {
             }
             let (front, back) = (cells.first(2 * index), cells.first(2 * index + 1));
             if front == back {
-                return None;
+                beside.push(None);
+                lids.push(index);
+                continue;
             }
             beside.push(Some((front, back)));
             let (volume, size) = swept(bounded, base);
@@ -711,11 +723,25 @@ impl Rooms {
         let mut seen = BTreeSet::new();
         let one_each = outer.values().all(|room| seen.insert(room.block));
         let known = inner.values().all(|room| seen.contains(&room.block));
-        (one_each && known && !inner.is_empty()).then_some(Rooms {
+        // One with a room on both sides makes that room touch itself.
+        let mut covers = lids.iter().map(|&index| cells.first(2 * index));
+        let outside = covers.all(|cell| outer.contains_key(&cell));
+        (one_each && known && outside && !inner.is_empty()).then_some(Rooms {
             outer,
             inner,
             beside,
+            lids,
         })
+    }
+
+    /// How many pieces the faces around the bounded cells are, by the edges they share.
+    fn pieces(&self, piece: &[Bounded]) -> usize {
+        let faces = piece.iter().zip(&self.beside);
+        let faces = faces.filter_map(|(face, beside)| beside.map(|_| face));
+        let faces: Vec<&Bounded> = faces.collect();
+        let mut groups = hanging(&faces);
+        let firsts = (0..faces.len()).filter(|&face| groups.first(face) == face);
+        firsts.count()
     }
 
     /// The bounded cells, by their place, joined where they share a wall.
@@ -827,21 +853,31 @@ impl Rooms {
     fn walls(&self, piece: &[Bounded], blocks: &BTreeSet<usize>) -> Vec<Shell> {
         let faces = self.between(piece);
         let faces = faces.filter(|(block, _)| blocks.contains(block));
-        let faces: Vec<&Bounded> = faces.map(|(_, face)| face).collect();
-        let mut groups = Groups::new(faces.len());
-        let mut users: HashMap<EntityId, usize> = HashMap::new();
-        for (index, face) in faces.iter().enumerate() {
-            for side in &face.edges {
-                groups.join(*users.entry(side.edge).or_insert(index), index);
-            }
-        }
-        let mut walls: BTreeMap<usize, Vec<Bounded>> = BTreeMap::new();
-        for (index, face) in faces.into_iter().enumerate() {
-            let wall = walls.entry(groups.first(index)).or_default();
-            wall.push(face.clone());
-        }
-        walls.into_values().map(surface).collect()
+        surfaces(faces.map(|(_, face)| face).collect())
     }
+}
+
+/// The faces in groups that share edges.
+fn hanging(faces: &[&Bounded]) -> Groups {
+    let mut groups = Groups::new(faces.len());
+    let mut users: HashMap<EntityId, usize> = HashMap::new();
+    for (index, face) in faces.iter().enumerate() {
+        for side in &face.edges {
+            groups.join(*users.entry(side.edge).or_insert(index), index);
+        }
+    }
+    groups
+}
+
+/// These faces as open shells, those that share an edge in one.
+fn surfaces(faces: Vec<&Bounded>) -> Vec<Shell> {
+    let mut groups = hanging(&faces);
+    let mut walls: BTreeMap<usize, Vec<Bounded>> = BTreeMap::new();
+    for (index, face) in faces.into_iter().enumerate() {
+        let wall = walls.entry(groups.first(index)).or_default();
+        wall.push(face.clone());
+    }
+    walls.into_values().map(surface).collect()
 }
 
 /// The volume between a face and `base`, and its area times how far it is.
@@ -1047,6 +1083,65 @@ mod tests {
     fn a_fin_outside_keeps_the_body_as_it_is() {
         let one = |[x, y, _]: [usize; 3]| usize::from((x, y) == (0, 0));
         same(Grid::new([2, 2, 1], one).with(0, [1, 1, 0]).definition());
+    }
+
+    /// A block of three by three by two with a hole through it, and a lid on the upper end.
+    fn lidded() -> Grid {
+        let around = |[x, y, _]: [usize; 3]| usize::from((x, y) != (1, 1));
+        Grid::new([3, 3, 2], around).with(2, [1, 1, 2])
+    }
+
+    #[test]
+    fn a_lid_on_a_hole_becomes_a_surface() {
+        check(&lidded(), &[16.0], 1, loose(1));
+        let doc = read(lidded().definition(), true);
+        let lid = bodies(&doc).iter().find(|body| !body.closed).unwrap();
+        assert_eq!(lid.open.unwrap().reason, OpenReason::OneFace);
+        assert_eq!(lid.faces.len(), 1);
+        // One halfway down, too, and one drawn twice.
+        let around = |[x, y, _]: [usize; 3]| usize::from((x, y) != (1, 1));
+        let inside = Grid::new([3, 3, 2], around).with(2, [1, 1, 1]);
+        check(&inside, &[16.0], 1, loose(1));
+        let found = Cells {
+            doubled_faces: 1,
+            ..loose(1)
+        };
+        check(&lidded().with(2, [1, 1, 2]), &[16.0], 1, found);
+    }
+
+    #[test]
+    fn lids_on_both_ends_of_a_hole_make_a_room() {
+        check(&lidded().with(2, [1, 1, 0]), &[16.0, 2.0], 0, walls(8));
+    }
+
+    #[test]
+    fn a_lid_of_two_faces_is_one_surface() {
+        let around = |[x, y, _]: [usize; 3]| usize::from(y != 1 || x == 0 || x == 3);
+        let grid = Grid::new([4, 3, 1], around);
+        let grid = grid.with(2, [1, 1, 1]).with(2, [2, 1, 1]);
+        check(&grid, &[10.0], 1, loose(2));
+    }
+
+    #[test]
+    fn a_lid_with_a_gap_keeps_the_body_as_it_is() {
+        let around = |[x, y, _]: [usize; 3]| usize::from(y != 1 || x == 0 || x == 3);
+        same(Grid::new([4, 3, 1], around).with(2, [1, 1, 1]).definition());
+    }
+
+    #[test]
+    fn a_lid_between_a_rod_and_a_tube_leaves_two_solids() {
+        let at = |[x, y, _]: [usize; 3]| match (x, y) {
+            (2, 2) => 2,
+            (1..=3, 1..=3) => 0,
+            _ => 1,
+        };
+        let mut grid = Grid::new([5, 5, 1], at);
+        for (x, y) in (0..9).map(|i| (1 + i % 3, 1 + i / 3)) {
+            if (x, y) != (2, 2) {
+                grid = grid.with(2, [x, y, 1]);
+            }
+        }
+        check(&grid, &[16.0, 1.0], 1, loose(8));
     }
 
     #[test]

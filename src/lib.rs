@@ -465,7 +465,9 @@ pub struct Options {
     /// it holds. Solids drawn as one that touch along edges only come apart, too.
     ///
     /// A wall that ends inside a room, with a free edge, divides nothing, and becomes a surface
-    /// body of its own. Of faces that lie exactly on each other, one stays.
+    /// body of its own. So does a face with the outside on both sides and no free edge, such as one
+    /// that covers an end of a hole through a solid. Of faces that lie exactly on each other, one
+    /// stays.
     ///
     /// The body stays as it is where the faces around an edge have no certain order, a solid would
     /// touch itself along an edge, the outside has a gap or a fin, or a face is too thin or bent.

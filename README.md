@@ -183,11 +183,11 @@ only the cone stays faceted. Cones are held against other round surfaces by a co
 cylinders, so some that are close but apart stay faceted too. SketchUp 3 files have no soft edges to
 go by, so neither cylinders nor cones are found in them.
 
-The same option reports balls, domes, O-rings, and rounded rims, whole or in part, in `Body::turned`:
-parts of spheres and tori, which SketchUp makes by turning an arc about an axis. Every rim has to be
-an arc of the file about that one axis, one step of at most 30 degrees along the profile from the
-next, with soft or smooth edges between, every corner on the surface, and no facet missing or cut
-into. The profile across the rims has to be an arc as well. Where the file states it on every line
+The same option reports balls, domes, O-rings, barrels, and rounded rims, whole or in part, in
+`Body::turned`: parts of spheres and tori, which SketchUp makes by turning an arc about an axis.
+Every rim has to be an arc of the file about that one axis, one step of at most 30 degrees along the
+profile from the next, with soft or smooth edges between, every corner on the surface, and no facet
+missing or cut into. The profile across the rims has to be an arc as well. Where the file states it on every line
 across the rims, `Turned::profile_from_file` is true. Where it does not, the profile is worked out
 from the exact corners: those of at least four rims have to lie on one circle, to a millionth of its
 radius, and with only four the steps have to be equal, as four rims of an egg can be on one circle
@@ -200,7 +200,12 @@ in `Turned::beside`, and not in `Body::cylinders`, where each can be used alone.
 without a crease, to 0.001 radians, or where the rim between them is a hard edge. When a rim runs into
 anything else that is not flat in its plane, or into a cone over a soft crease, none of them is part
 of a set. Also left out are surfaces that other edges or round surfaces of the body come close to, as
-the true surface could cross them, and profiles whose center is beyond the axis, as on a barrel.
+the true surface could cross them.
+
+On a barrel or a lemon, the center of the profile is beyond the axis, and `Turned::ring_radius` is
+below 0. Such a flat arc is easily taken for another curve. So where the file does not state it, the
+rims must also be evenly spaced along it, and their corners on it to a millionth of the widest rim.
+`Turned::volume_change` gives the difference in volume, as for cylinders and cones.
 
 With `Options { slabs: true, ..Default::default() }`, `Body::slabs` says which closed bodies are
 outlines pushed along one direction, as most parts drawn in SketchUp are. The file does not keep how

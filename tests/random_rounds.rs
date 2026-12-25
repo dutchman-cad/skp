@@ -1,5 +1,6 @@
 //! Shapes turned about an axis, made at random, with the cylinders and cones that are read from
-//! them compared with those they were made of. A failure names the seed of its shape.
+//! them, and the arcs of the outlines to push, compared with those they were made of. A failure
+//! names the seed of its shape.
 //!
 //! A usual run takes a few seconds, from the same seed each time. To run longer, or to repeat a
 //! failure: `cargo test --test random_rounds -- --ignored --nocapture`, with
@@ -32,9 +33,10 @@ use std::time::Duration;
 const TIME: Duration = Duration::from_secs(3);
 const LEAST: u64 = 40;
 
-fn document(bytes: &[u8], cylinders: bool) -> Result<Document, String> {
+fn document(bytes: &[u8], asked: bool) -> Result<Document, String> {
     let options = Options {
-        cylinders,
+        cylinders: asked,
+        slabs: asked,
         ..Options::default()
     };
     read_with(bytes, &Limits::default(), &options).map_err(|why| why.to_string())
@@ -104,9 +106,47 @@ fn check_surfaces(
     Ok(())
 }
 
+/// A shape without a taper has a level for each of its cylinders outside, with a full circle for
+/// each ring. The circles make up the true volume.
+fn check_outlines(lathe: &Lathe, body: &Body, size: f64) -> Result<(), String> {
+    let Some((levels, rings)) = lathe.levels() else {
+        return same("outlines of a taper", body.slabs.is_some(), false);
+    };
+    let slabs = body.slabs.as_ref();
+    let slabs = slabs.ok_or_else(|| "no outlines".to_owned())?;
+    same("levels", slabs.levels.len(), levels)?;
+    let (straight, _) = lathe.surfaces();
+    let is_round = !straight.is_empty();
+    let mut volume = 0.0;
+    for level in &slabs.levels {
+        same("outlines of a level", level.outlines.len(), 1)?;
+        let outline = &level.outlines[0];
+        same("rings of a level", 1 + outline.holes.len(), rings)?;
+        for ring in std::iter::once(&outline.outer).chain(&outline.holes) {
+            same("corners of a ring", ring.len(), lathe.sides as usize)?;
+        }
+        let arcs = if is_round { rings } else { 0 };
+        same("arcs of a level", outline.arcs.len(), arcs)?;
+        for (index, arc) in outline.arcs.iter().enumerate() {
+            same("ring of an arc", arc.ring, index)?;
+            same("corners on an arc", arc.count, lathe.sides as usize)?;
+            // The outer ring goes around the axis one way, and the hole the other way.
+            let sweep = if index == 0 { TAU } else { -TAU };
+            same("sweep of an arc", arc.sweep, sweep)?;
+            volume += sweep / 2.0 * arc.radius * arc.radius * (level.to - level.from);
+        }
+    }
+    if is_round {
+        let (_, round) = lathe.volumes();
+        same_volume("with true outlines", volume, round * size * size * size)?;
+    }
+    Ok(())
+}
+
 /// A body with all its round surfaces, `size` times as large as it was made.
 fn check_body(lathe: &Lathe, body: &Body, size: f64) -> Result<(), String> {
     same("reason to be open", body.open, None)?;
+    check_outlines(lathe, body, size)?;
     let grown = size * size * size;
     let (flat, round) = lathe.volumes();
     let own = volume(&body.faces);
@@ -140,10 +180,12 @@ fn check(lathe: &Lathe) -> Result<(), String> {
                 same("parts", document.parts.len(), 1)?;
                 same("bodies", document.parts[0].bodies.len(), 1)?;
                 same("edges left out", document.left_out.edges, 0)?;
+                same("bodies not looked at", document.unchecked_slabs, 0)?;
             }
             let (before, body) = (&plain.parts[0].bodies[0], &asked.parts[0].bodies[0]);
             let round = before.cylinders.len() + before.cones.len();
             same("round surfaces not asked for", round, 0)?;
+            same("outlines not asked for", before.slabs.is_some(), false)?;
             ensure(before.faces == body.faces, || {
                 "the option changed the faces".into()
             })?;

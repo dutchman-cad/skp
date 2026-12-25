@@ -139,6 +139,18 @@ impl Lathe {
         pairs.filter(|&(one, two)| round(one) && round(two)).count()
     }
 
+    /// How many levels the shape has when it is outlines pushed along its axis, and how many rings
+    /// each of them has. Nothing when it has a taper. Every step outside is between two levels, and
+    /// a bore goes through all.
+    pub fn levels(&self) -> Option<(usize, usize)> {
+        let sides = self.sides_around();
+        if sides.iter().any(|side| side.radii[0] != side.radii[1]) {
+            return None;
+        }
+        let levels = sides.iter().filter(|side| side.outward).count();
+        Some((levels, 1 + usize::from(self.bored)))
+    }
+
     /// The volume with flat sides, and with true surfaces in place of those that count as round.
     pub fn volumes(&self) -> (f64, f64) {
         // For each side of the outline, a third of its height times the squares of its radii.

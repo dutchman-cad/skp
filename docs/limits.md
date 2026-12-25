@@ -56,8 +56,8 @@ largest (`unit` in `rigid.rs`). Both are `Unreadable`.
 | 200,000,000 steps to split bent faces, for reading, and again for each call of `with_rigid_placements` | `MOST_SPLIT_WORK` in `flat.rs` | Likewise |
 | 8 planes that a face is compared with, to be joined to neighbors | `MOST_TRIES` in `merge.rs` | The face stays apart |
 | 200,000,000 steps to check cylinders and cones, for the whole file, and as many for parts of balls and rings | `MOST_WORK` in `cylinders.rs` | The rest stay faceted |
-| 200,000,000 steps to find slabs, for the whole file | `MOST_WORK` in `slabs.rs` | The rest of the bodies have none |
-| 2^30 comparisons to check the outlines of slabs, for reading, and again for each call of `with_rigid_placements` | `MOST_COMPARED` in `loops.rs`, counted apart from that above | The rest of the bodies have none |
+| 200,000,000 steps to find slabs, for the whole file | `MOST_WORK` in `slabs.rs` | The rest of the bodies have none, and count in `unchecked_slabs` |
+| 2^30 comparisons to check the outlines of slabs, for reading, and again for each call of `with_rigid_placements` | `MOST_COMPARED` in `loops.rs`, counted apart from that above | The rest of the bodies have none, and count in `unchecked_slabs` |
 | 4 arcs of the file looked at for one side of an outline | `MOST_ARCS` in `slabs.rs` | The others are not looked at, so the side may stay straight |
 | 50 levels in a body made of slabs | `MOST_LEVELS` in `slabs.rs` | The body has no slabs |
 | 200,000,000 steps to divide bodies, for the whole file | `MOST_WORK` in `cells.rs` | The rest stay as they are |

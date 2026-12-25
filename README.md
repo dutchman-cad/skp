@@ -220,7 +220,8 @@ average over its faces and 0.01% of the whole, and the outlines of a level must 
 corners lie on an arc the file states, with soft or smooth edges between the sides, the outline names
 the arc; all arcs of a level can be used together, and not each alone. Bodies that are open, have
 cavities, or have a face slanted to every such direction have no slabs, and neither has a scaled copy
-whose outlines are no longer across the direction.
+whose outlines are no longer across the direction. There is a bound on the work for one file, and
+`Document::unchecked_slabs` counts the closed bodies that have none only because of it.
 
 ## Guides
 

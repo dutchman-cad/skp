@@ -179,6 +179,12 @@ pub fn describe(doc: &Document, names: bool) -> String {
         levels().filter(|&levels| levels == 1).count(),
         levels().filter(|&levels| levels > 1).count(),
     ));
+    if doc.unchecked_slabs > 0 {
+        line(format_args!(
+            "  Closed bodies not looked at for that to the end, as it would take too long: {}",
+            doc.unchecked_slabs
+        ));
+    }
     if doc.sewn.pieces > 0 {
         line(format_args!(
             "Joined: {} into {}",

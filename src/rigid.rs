@@ -54,6 +54,7 @@ impl Document {
             bent_faces: self.bent_faces,
             invalid_faces: self.invalid_faces,
             unchecked_faces: self.unchecked_faces,
+            unchecked_slabs: self.unchecked_slabs,
             unit: self.unit,
             version: self.version.clone(),
             // The instances stay in their places, so what a scene hides does too.
@@ -152,6 +153,7 @@ impl Document {
             out.bent_faces += found.bent.len();
             out.invalid_faces += found.invalid.len();
             out.unchecked_faces += found.unchecked.len();
+            out.unchecked_slabs += found.slabs.len();
         }
         Ok((out, compare - work.compare.get()))
     }
@@ -213,6 +215,9 @@ fn uniform(rest: &Linear) -> Option<f64> {
 /// The faces of one part that scaled copies newly fault, by their place among all of its faces.
 #[derive(Default)]
 struct Found {
+    /// The bodies whose slabs were lost as there was not enough left to check them, by their place
+    /// in the part.
+    slabs: HashSet<usize>,
     thin: HashSet<usize>,
     bent: HashSet<usize>,
     invalid: HashSet<usize>,
@@ -327,7 +332,7 @@ fn scaled(
         let mut bodies = Vec::with_capacity(part.bodies.len());
         let copies = std::mem::take(&mut part.bodies);
         let mut start = 0;
-        for (mut body, source) in copies.into_iter().zip(&source.bodies) {
+        for (at, (mut body, source)) in copies.into_iter().zip(&source.bodies).enumerate() {
             if moved {
                 if let Some(open) = &mut body.open {
                     open.at = apply(rest, open.at);
@@ -358,7 +363,11 @@ fn scaled(
                     .collect();
                 // Slabs whose outlines are no longer across their axis are left to the faces too.
                 let slabs = body.slabs.take();
-                body.slabs = slabs.and_then(|s| s.transformed(|p| apply(rest, p), &work.slabs));
+                let slabs = slabs.map(|s| s.transformed(|p| apply(rest, p), &work.slabs));
+                if matches!(slabs, Some(Err(Check::Unchecked))) {
+                    found.slabs.insert(at);
+                }
+                body.slabs = slabs.and_then(Result::ok);
                 body.turned = turned::whole_sets(&body.turned, |turned| {
                     turned.transformed(|p| apply(rest, p))
                 });

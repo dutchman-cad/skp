@@ -10,14 +10,14 @@ use openskp::{Definition, EntityId};
 
 use crate::cylinders::{circle, covers, ANGLE, LEAST_TURN, MOST_TURN, NEAR};
 use crate::flat::{direction, full_size, limit};
-use crate::loops::{self, inside, MOST_COMPARED, SHORT};
+use crate::loops::{self, inside, Check, MOST_COMPARED, SHORT};
 use crate::map::{area_vector, cross, dot, length, minus, Bounded, Side};
 use crate::Point;
 
 /// The most levels a body may have.
 const MOST_LEVELS: usize = 50;
 
-/// Bounds the steps for a whole file. Past it, the rest of the bodies have no slabs.
+/// Bounds the steps for a whole file. Past it, the rest of the bodies have no slabs, and are counted.
 const MOST_WORK: usize = 200_000_000;
 
 /// What a corner of an outline costs beside a step, as each one is kept in memory.
@@ -110,21 +110,21 @@ impl Outline {
 }
 
 impl Slabs {
-    /// The levels moved by the linear map `apply`, which must not mirror, or nothing when the
-    /// outlines are then not across the axis, or come to touch. Arcs that are no longer round are
-    /// left out. `left` bounds the comparing.
+    /// The levels moved by the linear map `apply`, which must not mirror. `Invalid` when the
+    /// outlines are then not across the axis, or come to touch, and `Unchecked` when `left`, which
+    /// bounds the comparing, is not enough to tell. Arcs that are no longer round are left out.
     pub(crate) fn transformed(
         &self,
         apply: impl Fn(Point) -> Point,
         left: &Cell<usize>,
-    ) -> Option<Slabs> {
+    ) -> Result<Slabs, Check> {
         let view = View::along(self.axis);
         let (x, y, up) = (apply(view.x), apply(view.y), apply(self.axis));
         let (size, along) = (length(x), length(up));
         let square = |a: Point, b: Point| dot(a, b).abs() <= NEAR * length(a) * length(b);
         let upright = square(x, up) && square(y, up);
         if !upright || size <= 0.0 || along <= 0.0 || !(size + along).is_finite() {
-            return None;
+            return Err(Check::Invalid);
         }
         let round = square(x, y) && (length(y) - size).abs() <= NEAR * size;
         let moved = |ring: &Vec<Point>| ring.iter().map(|&p| apply(p)).collect::<Vec<_>>();
@@ -151,12 +151,18 @@ impl Slabs {
             axis: up.map(|value| value / along),
             levels: levels.collect(),
         };
-        let sound = out.levels.iter().all(|level| {
+        for level in &out.levels {
+            if level.to - level.from < SHORT {
+                return Err(Check::Invalid);
+            }
             let rings = level.outlines.iter().flat_map(Outline::rings);
             let rings: Vec<&[Point]> = rings.map(Vec::as_slice).collect();
-            level.to - level.from >= SHORT && loops::apart(&rings, SHORT, left)
-        });
-        sound.then_some(out)
+            match loops::apart(&rings, SHORT, left) {
+                Check::Valid => {}
+                check => return Err(check),
+            }
+        }
+        Ok(out)
     }
 
     /// About how much memory a copy takes.
@@ -176,6 +182,10 @@ impl Slabs {
 pub(crate) struct Work {
     steps: usize,
     compare: Cell<usize>,
+    /// Some answer about the body at hand is only that there was not enough left to tell.
+    ran_out: Cell<bool>,
+    /// The bodies without slabs for that reason.
+    unchecked: usize,
 }
 
 impl Work {
@@ -183,30 +193,70 @@ impl Work {
         Work {
             steps: 0,
             compare: Cell::new(MOST_COMPARED),
+            ran_out: Cell::new(false),
+            unchecked: 0,
         }
+    }
+
+    /// With only so much left.
+    #[cfg(test)]
+    pub(crate) fn with(steps: usize, compare: usize) -> Self {
+        Work {
+            steps: MOST_WORK - steps,
+            compare: Cell::new(compare),
+            ..Work::new()
+        }
+    }
+
+    /// How many bodies may be made of slabs, but were not looked at to the end.
+    pub(crate) fn unchecked(&self) -> usize {
+        self.unchecked
     }
 
     fn spend(&mut self, steps: usize) -> Option<()> {
         self.steps = self.steps.saturating_add(steps);
-        (self.steps <= MOST_WORK).then_some(())
+        if self.steps > MOST_WORK {
+            self.ran_out.set(true);
+            return None;
+        }
+        Some(())
     }
 
-    /// Whether these rings stay clear of themselves and of one another.
+    /// Whether these rings are known to stay clear of themselves and of one another.
     fn clear(&self, rings: &[Vec<Point>]) -> bool {
         let rings: Vec<&[Point]> = rings.iter().map(Vec::as_slice).collect();
-        loops::apart(&rings, SHORT, &self.compare)
+        let check = loops::apart(&rings, SHORT, &self.compare);
+        if check == Check::Unchecked {
+            self.ran_out.set(true);
+        }
+        check == Check::Valid
     }
 }
 
 /// The levels of a closed body without cavities, whose faces look outward, or nothing when it is
-/// not surely made of any.
+/// not surely made of any. One that was not looked at to the end is counted, and has none: a
+/// direction with fewer levels, or an arc, could have been missed.
 pub(crate) fn find(definition: &Definition, faces: &[Bounded], work: &mut Work) -> Option<Slabs> {
+    work.ran_out.set(false);
+    let found = best(definition, faces, work);
+    if work.ran_out.get() {
+        work.unchecked += 1;
+        return None;
+    }
+    found
+}
+
+fn best(definition: &Definition, faces: &[Bounded], work: &mut Work) -> Option<Slabs> {
     let sides = faces.iter().map(|face| face.edges.len());
     work.spend(sides.sum())?;
     let areas: Vec<Point> = faces.iter().map(|f| area_vector(&f.face.outer)).collect();
     let mut best: Option<Found> = None;
     for axis in axes(&areas) {
-        let Some(found) = levels(definition, faces, &areas, View::along(axis), work) else {
+        let found = levels(definition, faces, &areas, View::along(axis), work);
+        if work.ran_out.get() {
+            return None;
+        }
+        let Some(found) = found else {
             continue;
         };
         let better = best.as_ref().is_none_or(|best| {
@@ -1121,6 +1171,22 @@ mod tests {
         assert!(plain.parts[0].bodies[0].slabs.is_none());
         assert!(asked.parts[0].bodies[0].slabs.take().is_some());
         assert_eq!(plain, asked);
+    }
+
+    #[test]
+    fn a_copy_says_whether_its_slabs_are_wrong_or_not_checked() {
+        let found = slabs(prism(&rectangle([0.0; 2], [40.0, 30.0]), 50.0)).unwrap();
+        let moved = |apply: fn(Point) -> Point, left: usize| {
+            let copy = found.transformed(apply, &Cell::new(left));
+            copy.map(|copy| copy == found)
+        };
+        assert_eq!(moved(|p| p, MOST_COMPARED), Ok(true));
+        assert_eq!(moved(|p| p, 3), Err(Check::Unchecked));
+        let leaning = |[x, y, z]: Point| [x + z / 2.0, y, z];
+        assert_eq!(moved(leaning, MOST_COMPARED), Err(Check::Invalid));
+        // Its sides would be too near to one another.
+        let thin = |[x, y, z]: Point| [x * 1e-6, y, z];
+        assert_eq!(moved(thin, MOST_COMPARED), Err(Check::Invalid));
     }
 
     #[test]

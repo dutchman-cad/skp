@@ -115,8 +115,11 @@ Parts of balls and rings with the same `Turned::set` go together, with the cylin
 use only what the file states, leave out each set in which `Turned::profile_from_file` is false for
 one.
 
-`Cylinder::volume_change` and `Cone::volume_change` say how much the volume of the body grows. For a
-hole, that is below zero.
+`Turned::ring_radius` is 0 for a ball, and below 0 for a barrel, whose arc has its center beyond the
+axis. A kernel that has no such surface can turn the arc of the profile about the axis instead.
+
+`volume_change` of a `Cylinder`, a `Cone`, or a `Turned` says how much the volume of the body grows.
+For a hole, that is below zero. For a set, add up those of all its surfaces.
 
 ## Drawn lines: `wires`
 

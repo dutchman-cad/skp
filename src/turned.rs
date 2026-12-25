@@ -1,7 +1,7 @@
 //! Parts of balls and rings made by turning an arc about an axis: grids of soft or smooth facets
 //! whose rims are the file's own arcs on one axis, one step along the profile apart. The profile is
-//! an arc of the file too, or else every corner is on one circle. Nothing is fitted by trying, and
-//! the faces stay as they are.
+//! an arc of the file too, or else every corner is on one circle. Its center may be beyond the axis,
+//! as on a barrel. Nothing is fitted by trying, and the faces stay as they are.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::f64::consts::TAU;
@@ -18,8 +18,8 @@ use crate::Point;
 
 /// Part of a sphere or a torus, or a whole one, in the coordinates of its part, in millimeters.
 ///
-/// It is what an arc sweeps when it is turned about an axis: a ball, a dome, an O-ring, or the
-/// rounded rim of a turned part. The file states an arc or a circle about the axis for every rim. It
+/// It is what an arc sweeps when it is turned about an axis: a ball, a dome, an O-ring, a barrel, or
+/// the rounded rim of a turned part. The file states an arc or a circle about the axis for every rim. It
 /// may state the profile, the arc across the rims, or not: see [`Turned::profile_from_file`].
 ///
 /// The faces it stands for stay in the body as they are, so it can be ignored. Surfaces with the
@@ -48,7 +48,8 @@ use crate::Point;
 ///
 /// The corners lie on the true surface. The facets are off it by at most 3.4% of
 /// [`Turned::profile_radius`] and 3.4% of the distance from the axis together, and a quarter of that
-/// at SketchUp's usual 24 sides to a circle.
+/// at SketchUp's usual 24 sides to a circle. See [`Turned::volume_change`] for the difference in
+/// volume.
 ///
 /// A placement scaled unevenly makes it neither a sphere nor a torus.
 /// [`Document::with_rigid_placements`](crate::Document::with_rigid_placements) leaves out the sets
@@ -62,6 +63,11 @@ pub struct Turned {
     /// How far the center of the profile is from the axis: 0 for a sphere, and the major radius of a
     /// torus. It can be less than [`Turned::profile_radius`]. The torus would then cross itself at
     /// the axis, but this part of it does not reach there.
+    ///
+    /// Below 0, the center is that far beyond the axis, seen from the surface, as on a barrel or a
+    /// lemon. This is the inner part of a torus that crosses itself. It may end on the axis, in a
+    /// point like the tip of a cone. A kernel that takes no such torus can turn the arc of the
+    /// profile about the axis instead.
     pub ring_radius: f64,
     /// The radius of the profile: that of the sphere, or the minor radius of the torus.
     pub profile_radius: f64,
@@ -84,9 +90,10 @@ pub struct Turned {
     ///
     /// When it is false, the file states the arcs along the rims only. The profile is then worked
     /// out from the exact corners, and not stated in the file: the corners of at least four rims,
-    /// poles not counted, are all on one circle, to a millionth of its radius. It could still have
-    /// been drawn as a line with corners there. Leave out sets with such a surface to use only what
-    /// the file states.
+    /// poles not counted, are all on one circle, to a millionth of its radius. On a barrel that is a
+    /// millionth of its widest rim, if that is less, and the rims are evenly spaced along the circle.
+    /// It could still have been drawn as a line with corners there. Leave out sets with such a
+    /// surface to use only what the file states.
     pub profile_from_file: bool,
     /// The flat faces on this surface, as positions in [`Body::all_faces`](crate::Body::all_faces):
     /// from the first rim to the last, and along the sweep between two rims. Two triangles that make
@@ -108,6 +115,65 @@ pub struct Turned {
 }
 
 impl Turned {
+    /// How much the volume of a closed body grows, in cubic millimeters, when this surface takes the
+    /// place of its faces. It is negative for a hollow. The rest of the set is not in it: add that of
+    /// every other surface with the same [`Turned::set`], and of the cylinders and cones beside them.
+    pub fn volume_change(&self) -> f64 {
+        // Cut across the axis, a facet is a straight line between two points at one distance r from
+        // the axis, as its corners are at the same two angles on both rims. So for a facet that turns
+        // by t, the area between the axis and the facet is r^2 sin(t) / 2, and that up to the true
+        // surface is s^2 t / 2, with s its own distance from the axis at that height. What is left
+        // is to add these up along the axis. A part of the profile that goes down counts below zero,
+        // as the inner side of a ring does.
+        let (ring, radius) = (self.ring_radius, self.profile_radius);
+        // The integral of s^2 along the axis: s is ring + radius cos(a), and the height changes by
+        // radius cos(a) for each radian of the angle a on the profile.
+        let up_to = |a: f64| {
+            let (sin, cos) = a.sin_cos();
+            let ball = radius * radius * (sin - sin * sin * sin / 3.0);
+            radius * (ring * ring * sin + ring * radius * (a + sin * cos) + ball)
+        };
+        let round = up_to(self.profile_start + self.profile_sweep) - up_to(self.profile_start);
+        // Between two rims, r changes evenly with the height.
+        let straight: f64 = self
+            .profile_steps()
+            .iter()
+            .map(|&([x, low], [y, high])| {
+                let (a, b) = (x + ring, y + ring);
+                (high - low) * (a * a + a * b + b * b) / 3.0
+            })
+            .sum();
+        let turns = self.turns().into_iter();
+        let slivers = turns.map(|t| (t * round - t.sin() * straight) / 2.0);
+        let sign = if self.outward { 1.0 } else { -1.0 };
+        sign * slivers.sum::<f64>()
+    }
+
+    /// By how much each facet turns about the axis. That is the same on every rim but at a pole,
+    /// which has none.
+    fn turns(&self) -> Vec<f64> {
+        let radial = |&point: &Point| flat(minus(point, self.center), self.axis);
+        let Some(rim) = self.rims.iter().find(|rim| rim.len() > 1) else {
+            return Vec::new();
+        };
+        let next = rim.iter().cycle().skip(1);
+        let full = self.sweep >= TAU - ANGLE;
+        let steps = rim.iter().zip(next).take(rim.len() - usize::from(!full));
+        steps
+            .map(|(a, b)| turn(radial(a), radial(b), self.axis).abs())
+            .collect()
+    }
+
+    /// Where each rim and the next one are on the profile, as [`Turned::across`] has it.
+    fn profile_steps(&self) -> Vec<([f64; 2], [f64; 2])> {
+        let firsts = self.rims.iter().filter_map(|rim| rim.first());
+        let firsts: Vec<[f64; 2]> = firsts.map(|&point| self.across(point)).collect();
+        let next = firsts.iter().copied().cycle().skip(1);
+        let whole = self.profile_sweep >= TAU - ANGLE;
+        let count = firsts.len().saturating_sub(usize::from(!whole));
+        firsts.iter().copied().zip(next).take(count).collect()
+    }
+
     /// All corners on the rims, those of the cylinders and cones beside it included.
     pub(crate) fn points(&self) -> impl Iterator<Item = &Point> {
         let beside = self.beside.iter().flat_map(|cylinder| &cylinder.rims);
@@ -205,26 +271,13 @@ impl Turned {
 
     /// How far a facet is from the true surface at most.
     fn gap(&self) -> f64 {
-        let radial = |&point: &Point| flat(minus(point, self.center), self.axis);
-        let (mut widest, mut around) = (0.0_f64, 0.0_f64);
-        for rim in &self.rims {
-            widest = widest.max(rim.first().map_or(0.0, |point| length(radial(point))));
-        }
-        // Every rim has the same steps. A pole has none.
-        if let Some(rim) = self.rims.iter().find(|rim| rim.len() > 1) {
-            let next = rim.iter().cycle().skip(1);
-            let full = self.sweep >= TAU - ANGLE;
-            let steps = rim.iter().zip(next).take(rim.len() - usize::from(!full));
-            let steps = steps.map(|(a, b)| turn(radial(a), radial(b), self.axis).abs());
-            around = steps.fold(0.0, f64::max);
-        }
         let firsts = self.rims.iter().filter_map(|rim| rim.first());
-        let firsts: Vec<[f64; 2]> = firsts.map(|&point| self.across(point)).collect();
-        let next = firsts.iter().cycle().skip(1);
-        let whole = self.profile_sweep >= TAU - ANGLE;
-        let steps = firsts.iter().zip(next);
-        let steps = steps.take(firsts.len().saturating_sub(usize::from(!whole)));
-        let along = steps.map(|(&a, &b)| angle(a, b).abs()).fold(0.0, f64::max);
+        let widest = firsts
+            .map(|&point| length(flat(minus(point, self.center), self.axis)))
+            .fold(0.0, f64::max);
+        let around = self.turns().into_iter().fold(0.0, f64::max);
+        let steps = self.profile_steps().into_iter();
+        let along = steps.map(|(a, b)| angle(a, b).abs()).fold(0.0, f64::max);
         let off = |radius: f64, step: f64| radius * (1.0 - (step / 2.0).cos());
         off(widest, around) + off(self.profile_radius, along)
     }
@@ -1243,9 +1296,9 @@ impl Grid {
         let poles = [low, high];
         let poles = poles.iter().filter(|end| matches!(end, End::Pole(_)));
         let poles = poles.count();
-        // Beyond the axis, or with a point on it that is no pole of a sphere, it is a torus that
-        // crosses itself.
-        if out < 0.0 || (poles > 0 && out > 0.0) {
+        // Up to a point on the axis that is no pole of a sphere, it is a torus that crosses itself.
+        // With the center beyond the axis, it is the inner part of one, which may end in a point.
+        if poles > 0 && out > 0.0 {
             return None;
         }
 
@@ -1268,16 +1321,25 @@ impl Grid {
         }
 
         let center = plus(self.base, self.axis.map(|value| value * up));
-        let side = self.facing(faces, &strips, &circle, center, work)?;
+        // The circle of a barrel can be so much larger than the barrel that a millionth of its radius
+        // says little.
+        let widest = rims.iter().map(|&[radius, _]| radius);
+        let size = if out < 0.0 {
+            widest.fold(0.0_f64, f64::max).min(circle.radius)
+        } else {
+            circle.radius
+        };
+        let side = self.facing(faces, &strips, &circle, (center, size * NEAR), work)?;
         let stated = self.stated(faces, &strips, &steps, &circle, center)?;
         let arcs = rims.len() - poles - usize::from(whole);
         // An ellipse can have four points on a circle, but never five. Where it does, the steps
-        // between them differ, unlike those of an arc drawn in SketchUp.
+        // between them differ, unlike those of an arc drawn in SketchUp. A flat curve of another kind
+        // can be near a circle beyond the axis all along, but then its steps differ as well.
         let sizes = steps.iter().map(|step| step.abs());
         let (least, most) = sizes.fold((f64::MAX, 0.0_f64), |(least, most), size| {
             (least.min(size), most.max(size))
         });
-        let sure = rims.len() > 4 || most - least <= 4.0 * ANGLE;
+        let sure = (rims.len() > 4 && out >= 0.0) || most - least <= 4.0 * ANGLE;
         if !(stated || (arcs >= 4 && sure)) {
             return None;
         }
@@ -1340,13 +1402,14 @@ impl Grid {
     }
 
     /// Above zero when all facets look away from the center of the profile, and below when all look
-    /// toward it. Nothing when they don't agree, look different, or have a corner off the surface.
+    /// toward it. Nothing when they don't agree, look different, or have a corner off the surface by
+    /// more than `near`.
     fn facing(
         &self,
         faces: &Faces,
         strips: &[&Vec<Cell>],
         circle: &Profile,
-        center: Point,
+        (center, near): (Point, f64),
         work: &mut usize,
     ) -> Option<f64> {
         let [out, _] = circle.center;
@@ -1362,7 +1425,7 @@ impl Grid {
             let off = |&from: &Point| {
                 let across = length(flat(from, self.axis)) - out;
                 let distance = across.hypot(dot(from, self.axis));
-                (distance - circle.radius).abs() > circle.radius * NEAR
+                (distance - circle.radius).abs() > near
             };
             if from.iter().flatten().any(off) {
                 return None;
@@ -1394,7 +1457,7 @@ impl Grid {
         center: Point,
     ) -> Option<bool> {
         let [out, _] = circle.center;
-        let near = (out + circle.radius) * NEAR;
+        let near = (out.abs() + circle.radius) * NEAR;
         let mut every = true;
         // By arc: the angle covered on it. A circle through both poles of a ball has two lines.
         let mut covered: HashMap<EntityId, f64> = HashMap::new();
@@ -1930,6 +1993,146 @@ mod tests {
 
     fn ball(radius: f64) -> Lathe {
         lathe(&arc([0.0; 2], radius, -90.0, 90.0, 12), USUAL)
+    }
+
+    /// The volume inside the faces of a closed body, cavities taken out.
+    fn volume(body: &Body) -> f64 {
+        let cone = |face: &crate::Face| -> f64 {
+            let (first, rest) = face.outer.split_first().unwrap();
+            let pairs = rest.windows(2);
+            pairs
+                .map(|pair| dot(*first, cross(pair[0], pair[1])) / 6.0)
+                .sum()
+        };
+        body.all_faces().map(cone).sum()
+    }
+
+    /// How much a body without holes in its faces grows when all its sets are used.
+    fn growth(body: &Body) -> f64 {
+        let turned = body.turned.iter().map(|found| {
+            let beside = found.beside.iter().map(Cylinder::volume_change);
+            let cones = found.beside_cones.iter().map(Cone::volume_change);
+            found.volume_change() + beside.sum::<f64>() + cones.sum::<f64>()
+        });
+        turned.sum()
+    }
+
+    /// Whether two volumes in the thousands are the same.
+    fn same(a: f64, b: f64) -> bool {
+        (a - b).abs() < 1e-5
+    }
+
+    #[test]
+    fn the_change_in_volume_leads_to_that_of_the_true_shape() {
+        let true_volume = |body: &Body| {
+            assert!(body.closed && !body.turned.is_empty());
+            volume(body) + growth(body)
+        };
+        let whole = 4.0 / 3.0 * PI * 1000.0;
+        assert!(same(true_volume(&ball(10.0).body()), whole));
+        let quarter = slice(-90.0, 12, PI / 2.0).body();
+        assert!(same(true_volume(&quarter), whole / 4.0));
+        let eighth = slice(0.0, 6, PI / 2.0).body();
+        assert!(same(true_volume(&eighth), whole / 8.0));
+        // The inner half of a ring takes volume away.
+        let mut points = arc([20.0, 0.0], 3.0, 10.0, 370.0, 24);
+        points.pop();
+        let way = Way {
+            closed: true,
+            ..USUAL
+        };
+        let ring = 2.0 * PI * PI * 20.0 * 9.0;
+        assert!(same(true_volume(&lathe(&points, way).body()), ring));
+        // A rod with a rounded rim, whose radius is 7 + sqrt(9 - z^2) at the height z of the rim.
+        let rounded = PI * (1500.0 + 147.0 + 31.5 * PI + 18.0);
+        assert!(same(true_volume(&capped(&rod()).body()), rounded));
+        // The taper below a rounded rim. Its cut-off cone is worked out from the two radii.
+        let points = tapered(12.0);
+        let ([a, low], [b, high]) = (points[0], points[1]);
+        let taper = PI * (high - low) * (a * a + a * b + b * b) / 3.0;
+        // The rim goes from 15 to 90 degrees.
+        let (sin, cos) = 15_f64.to_radians().sin_cos();
+        let from = 49.0 * 3.0 * sin + 21.0 * (PI / 12.0 + sin * cos) * 3.0;
+        let from = from + 27.0 * (sin - sin.powi(3) / 3.0);
+        let to = 147.0 + 63.0 * PI / 2.0 + 18.0;
+        let wanted = taper + PI * (to - from);
+        assert!(same(true_volume(&capped(&points).body()), wanted));
+        // A hollow in a box grows, so the body shrinks.
+        let mut made = ball(10.0);
+        turn_over(&mut made.shape);
+        made.add(&arc([0.0; 2], 20.0, -90.0, 90.0, 12), USUAL);
+        assert!(same(true_volume(&made.body()), 7.0 * whole));
+    }
+
+    /// The volume in a profile that is turned about the axis, added up from thin disks. `wide` is its
+    /// radius at a height.
+    fn disks(wide: impl Fn(f64) -> f64, from: f64, to: f64) -> f64 {
+        const STEPS: usize = 200_000;
+        let thin = (to - from) / STEPS as f64;
+        let radii = (0..STEPS).map(|i| wide(from + thin * (i as f64 + 0.5)));
+        radii.map(|radius| PI * radius * radius * thin).sum()
+    }
+
+    #[test]
+    fn a_barrel_has_the_center_of_its_profile_beyond_the_axis() {
+        let points = arc([-20.0, 0.0], 30.0, -30.0, 30.0, 6);
+        let body = capped(&points).body();
+        assert!(body.closed && body.cones.is_empty());
+        let found = only(&body);
+        assert!(close(found.ring_radius, -20.0) && close(found.profile_radius, 30.0));
+        assert!(close(found.profile_sweep, PI / 3.0) && found.sweep == TAU);
+        assert_eq!((found.rims.len(), found.faces.len()), (7, 6 * 24));
+        assert!(found.outward && !found.profile_from_file);
+        let wide = |z: f64| (900.0 - z * z).sqrt() - 20.0;
+        let whole = disks(wide, -15.0, 15.0);
+        assert!(same(volume(&body) + found.volume_change(), whole));
+        // With a waist in place of the belly, the center is outside, and it is part of a ring.
+        let mut points = arc([30.0, 0.0], 20.0, 150.0, 210.0, 6);
+        points.reverse();
+        let body = capped(&points).body();
+        assert!(body.closed);
+        let waist = only(&body);
+        assert!(close(waist.ring_radius, 30.0) && !waist.outward);
+        let wide = |z: f64| 30.0 - (400.0 - z * z).sqrt();
+        let whole = disks(wide, -10.0, 10.0);
+        assert!(same(volume(&body) + waist.volume_change(), whole));
+    }
+
+    #[test]
+    fn a_lemon_ends_in_a_point_at_both_ends() {
+        // The arc meets the axis at a height of 12.
+        let end = (5_f64 / 13.0).acos().to_degrees();
+        let body = lathe(&arc([-5.0, 0.0], 13.0, -end, end, 9), USUAL).body();
+        assert!(body.closed);
+        let found = only(&body);
+        assert!(close(found.ring_radius, -5.0) && close(found.profile_radius, 13.0));
+        assert_eq!((found.rims[0].len(), found.rims[9].len()), (1, 1));
+        assert_eq!(found.faces.len(), 9 * 24);
+        let whole = disks(|z| (169.0 - z * z).sqrt() - 5.0, -12.0, 12.0);
+        assert!(same(volume(&body) + found.volume_change(), whole));
+    }
+
+    #[test]
+    fn a_bulge_that_is_no_arc_stays_faceted() {
+        // Part of an ellipse, which is near a circle at its flat side.
+        for scale in [1.3, 0.8, 1.001] {
+            let points = arc([-20.0, 0.0], 30.0, -30.0, 30.0, 6).into_iter();
+            let points: Vec<_> = points.map(|[x, z]| [x, z * scale]).collect();
+            let body = capped(&points).body();
+            assert!(body.closed && body.turned.is_empty(), "{scale}");
+        }
+        // Uneven steps are not what SketchUp draws, unless the file states the arc.
+        let made = || {
+            let mut points = arc([-20.0, 0.0], 30.0, -30.0, 0.0, 3);
+            points.extend(arc([-20.0, 0.0], 30.0, 0.0, 30.0, 4).into_iter().skip(1));
+            capped(&points)
+        };
+        assert!(made().body().turned.is_empty());
+        let mut stated = made();
+        stated.profile_arcs((0, 7), [-20.0, 0.0]);
+        let body = stated.body();
+        let found = only(&body);
+        assert!(found.profile_from_file && close(found.ring_radius, -20.0));
     }
 
     /// The only surface of a body, after checks that hold for any.
@@ -2619,6 +2822,33 @@ mod tests {
             assert!(body(copy).turned.is_empty() && body(copy).cylinders.is_empty());
             assert_eq!(body(copy).faces.len(), body(0).faces.len());
         }
+    }
+
+    #[test]
+    fn scaled_copies_keep_a_cone_with_its_rim_and_a_barrel() {
+        let scales = [
+            [2.0, 2.0, 2.0],
+            [-2.0, 2.0, 2.0],
+            [1.0, 1.0, 3.0],
+            [2.0, 1.0, 1.0],
+        ];
+        let doc = placed(capped(&tapered(12.0)), &scales);
+        let body = |i: usize| &doc.parts[doc.instances[i].part].bodies[0];
+        let long = 12.0 * 15_f64.to_radians().cos();
+        for copy in [0, 1] {
+            let found = only(body(copy));
+            let cone = &found.beside_cones[0];
+            assert!(close(found.ring_radius, 14.0) && close(cone.height(), 2.0 * long));
+            assert!(body(copy).cones.is_empty());
+        }
+        // A cone scaled along its axis is still one, but it can't be used without the rim.
+        for copy in [2, 3] {
+            assert!(body(copy).turned.is_empty() && body(copy).cones.is_empty());
+        }
+        let barrel = capped(&arc([-20.0, 0.0], 30.0, -30.0, 30.0, 6));
+        let doc = placed(barrel, &scales);
+        let found = only(&doc.parts[doc.instances[1].part].bodies[0]);
+        assert!(close(found.ring_radius, -40.0) && close(found.profile_radius, 60.0));
     }
 
     #[test]

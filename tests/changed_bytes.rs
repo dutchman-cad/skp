@@ -452,7 +452,11 @@ fn check_round(body: &Body) -> Result<(), String> {
     for turned in &body.turned {
         ensure(round(turned.profile_radius), "a profile without a radius")?;
         let ring = turned.ring_radius;
-        ensure(ring == 0.0 || round(ring), "a ring without a radius")?;
+        // Below zero on a barrel, whose widest place is still on this side of the axis.
+        ensure(
+            ring.is_finite() && ring + turned.profile_radius > 0.0,
+            "a ring without a radius",
+        )?;
         let vectors = [turned.center, turned.axis, turned.start];
         let numbers = vectors.iter().flatten();
         ensure(

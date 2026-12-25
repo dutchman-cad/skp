@@ -106,7 +106,7 @@ surface stays faceted, and nothing is lost.
 
 | Constant | Value | What it decides | Why this size |
 |---|---|---|---|
-| `NEAR` | 1e-6 of the radius | How far a corner may be from its arc, two radii from each other, and the like | No reason given |
+| `NEAR` | 1e-6 of the radius | How far a corner may be from its arc, two radii from each other, and the like. Across the rims of a barrel, 1e-6 of the widest rim if that is less | No reason given for the size. The arc of a barrel can be far larger than the barrel |
 | `ANGLE` | 1e-6 radians | How far angles may be off: axes that are parallel, and arcs that cover what the faces do | No reason given |
 | `AT_END` | 1e-5 radians | Arcs that meet this near to where both end do not cross | No reason given |
 | `MOST_TURN` | 30 degrees | The most one facet may turn, so 12 sides to a full turn at least | So that a hexagon stays a hexagon |

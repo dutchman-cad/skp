@@ -431,12 +431,12 @@ pub struct Options {
     ///
     /// A border edge has one face of its piece. Two of them join when no third one lies there, not
     /// even one that covers only a part of them and meets no other, their corners are at most
-    /// 0.00005 mm apart, and they run opposite ways, or do once whole pieces are turned over. That is half the distance below which this reader takes two corners for one, so
-    /// that no two corners it keeps apart are both that near to a third. It is measured in the
-    /// model; where the group around the pieces is itself scaled down, it is that much less there.
-    /// Matched corners take a position that one of them has. Where one long edge faces several short
-    /// ones, it gets the corners between them, if each is that near to it and every stretch then
-    /// joins.
+    /// 0.00005 mm apart, and they run opposite ways, or do once whole pieces are turned over. That
+    /// is half the distance below which this reader takes two corners for one, so that no two
+    /// corners it keeps apart are both that near to a third. It is measured in the model; where the
+    /// group around the pieces is itself scaled down, it is that much less there. Matched corners
+    /// take a position that one of them has. Where one long edge faces several short ones, it gets
+    /// the corners between them, if each is that near to it and every stretch then joins.
     ///
     /// The hollow of a solid shares no edge with its outside. It becomes a cavity where both close,
     /// and every face of the hollow looks into it in the file, and every face of the outside out.

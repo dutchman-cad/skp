@@ -9,6 +9,8 @@
 
 #[path = "common/budget.rs"]
 mod budget;
+#[path = "common/checks.rs"]
+mod checks;
 mod common;
 #[path = "../examples/common/placed.rs"]
 mod placed;
@@ -19,41 +21,16 @@ mod turn;
 #[path = "common/written.rs"]
 mod written;
 
+use checks::{determinant, ensure, growth, parts, same, same_volume, volume, Named};
 use dutchman_skp::{read, read_with, Document, Limits, Options, Wire};
 use placed::{Bounds, Matrix};
 use random::{apply, Definition, Line, Model, Paint, Point, Shell, Wanted, IDENTITY};
 use std::collections::BTreeMap;
-use std::fmt::Debug;
 use std::time::Duration;
 
 /// How long each test runs, and the fewest models it makes.
 const TIME: Duration = Duration::from_secs(3);
 const LEAST: u64 = 20;
-
-fn ensure(holds: bool, what: impl FnOnce() -> String) -> Result<(), String> {
-    if holds {
-        Ok(())
-    } else {
-        Err(what())
-    }
-}
-
-fn same<T: PartialEq + Debug>(what: &str, got: T, wanted: T) -> Result<(), String> {
-    ensure(got == wanted, || {
-        format!("{what}: {got:?}, expected {wanted:?}")
-    })
-}
-
-/// Names the seed when a check panics, where there is no error to name it in.
-struct Named(u64);
-
-impl Drop for Named {
-    fn drop(&mut self) {
-        if std::thread::panicking() {
-            eprintln!("seed {}", self.0);
-        }
-    }
-}
 
 type Check = fn(&Model) -> Result<(), String>;
 
@@ -86,44 +63,6 @@ fn in_both(model: &Model, check: impl Fn(&Document) -> Result<(), String>) -> Re
 }
 
 // ── parts and bodies ────────────────────────────────────────────────────
-
-/// The definitions that become parts, in the order of the document.
-fn parts(model: &Model) -> Vec<&Definition> {
-    let root = model.root.holds_any().then_some(&model.root);
-    let mut placed: Vec<usize> = Vec::new();
-    for (_, place) in model.placed() {
-        if !placed.contains(&place.part) {
-            placed.push(place.part);
-        }
-    }
-    let placed = placed.into_iter().map(|part| &model.parts[part]);
-    root.into_iter().chain(placed).collect()
-}
-
-/// The volume inside these faces, which is negative when they look inward.
-fn volume<'a>(faces: impl IntoIterator<Item = &'a dutchman_skp::Face>) -> f64 {
-    let mut six = 0.0;
-    let mut base = None;
-    for face in faces {
-        // Measured from a corner, as far from the origin rounding would show.
-        let base = *base.get_or_insert(face.outer[0]);
-        for around in std::iter::once(&face.outer).chain(&face.holes) {
-            let near = |p: Point| [0, 1, 2].map(|axis| p[axis] - base[axis]);
-            let [a, b, c] = near(around[0]);
-            for pair in around.windows(2) {
-                let ([d, e, f], [g, h, i]) = (near(pair[0]), near(pair[1]));
-                six += a * (e * i - f * h) + b * (f * g - d * i) + c * (d * h - e * g);
-            }
-        }
-    }
-    six / 6.0
-}
-
-fn same_volume(what: &str, got: f64, wanted: f64) -> Result<(), String> {
-    ensure((got - wanted).abs() <= wanted * 1e-6, || {
-        format!("{what}: volume {got}, expected {wanted}")
-    })
-}
 
 /// The bodies of one part: closed or open, the faces, the hollows, and what they enclose.
 fn check_bodies(
@@ -289,24 +228,68 @@ fn colors(faces: impl IntoIterator<Item = Option<Paint>>) -> BTreeMap<Option<Pai
     out
 }
 
+/// The material that each face of a shell shows, in order.
+fn wanted_materials(model: &Model, shell: &Shell) -> Vec<Option<usize>> {
+    let outward = shell.fronts_look_out();
+    let shown = model.joined(shell).into_iter().map(|face| {
+        if shell.closed {
+            face.look.outside
+        } else if outward {
+            face.front()
+        } else {
+            // Both sides of any other open shell show, and the front counts first.
+            face.front().or(face.back())
+        }
+    });
+    let mut shown: Vec<_> = shown.collect();
+    shown.sort_unstable();
+    shown
+}
+
 /// What the reader has to say of a shell.
 fn wanted_look(model: &Model, shell: &Shell) -> Look {
     let tag = shell.faces[0].look.tag;
     let shared = shell.faces.iter().all(|face| face.look.tag == tag);
     let hidden = shell.faces.iter().all(|face| model.is_hidden(face));
-    let outward = shell.fronts_look_out();
-    let faces = model.joined(shell).into_iter().map(|face| {
-        if shell.closed {
-            model.paint(face.look.outside)
-        } else if outward {
-            model.paint(face.front())
-        } else {
-            // Both sides of any other open shell show, and the front counts first.
-            model.paint(face.front().or(face.back()))
-        }
-    });
+    let shown = wanted_materials(model, shell).into_iter();
     let tag = model.tag_name(tag.filter(|_| shared));
-    (tag, hidden, colors(faces))
+    (tag, hidden, colors(shown.map(|index| model.paint(index))))
+}
+
+/// The list of materials, and which of them each face and placement has. Two can have one color, so
+/// the colors don't say it.
+fn check_materials(model: &Model, document: &Document) -> Result<(), String> {
+    let listed = document.materials.iter();
+    let listed: Vec<_> = listed.map(|m| (m.name.clone(), m.color)).collect();
+    let made = 0..model.materials.len();
+    let made = made.map(|index| (format!("Paint{index}"), model.paint(Some(index)).unwrap()));
+    same("materials", listed, made.collect())?;
+    let sorted = |faces: &[dutchman_skp::Face]| {
+        let mut found: Vec<_> = faces.iter().map(|face| face.material).collect();
+        found.sort_unstable();
+        found
+    };
+    for (part, definition) in document.parts.iter().zip(parts(model)) {
+        let order = definition.shells_in_order();
+        let shells = |holder: Option<usize>| {
+            let all = order.iter().map(|&index| (index, &definition.shells[index]));
+            all.filter(move |(_, shell)| shell.holder == holder)
+        };
+        for (body, (index, shell)) in part.bodies.iter().zip(shells(None)) {
+            let name = format!("materials of shell {index} of part {}", part.name);
+            same(&name, sorted(&body.faces), wanted_materials(model, shell))?;
+            for (cavity, (inner, hollow)) in body.cavities.iter().zip(shells(Some(index))) {
+                let name = format!("materials of shell {inner} of part {}", part.name);
+                same(&name, sorted(&cavity.faces), wanted_materials(model, hollow))?;
+            }
+        }
+    }
+    for (index, (instance, (_, place))) in document.instances.iter().zip(model.placed()).enumerate()
+    {
+        let name = format!("material of placement {index}");
+        same(&name, instance.material, place.paint)?;
+    }
+    Ok(())
 }
 
 /// The tags, what is hidden, and the colors of every shell and placement, and the counts of what a
@@ -580,16 +563,6 @@ impl Measured {
     }
 }
 
-fn determinant(rows: &random::Linear) -> f64 {
-    let [[a, b, c], [d, e, f], [g, h, i]] = *rows;
-    a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g)
-}
-
-/// How many times larger a placement makes a volume, whatever way around.
-fn growth(m: &Matrix) -> f64 {
-    determinant(&[0, 1, 2].map(|row| [m[row], m[row + 4], m[row + 8]])).abs()
-}
-
 // ── both formats ────────────────────────────────────────────────────────
 
 /// The file as a document, without what it says only of itself.
@@ -697,6 +670,7 @@ fn check_all(model: &Model) -> Result<(), String> {
         check_placements(model, document)?;
         Measured::of_document(document).check(&placed)?;
         check_looks(model, document)?;
+        check_materials(model, document)?;
         same("faces as placed", seen_in_document(document), seen.clone())?;
         let rigid = check_rigid(document, &placed)?;
         let what = "faces with rigid placements";

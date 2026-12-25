@@ -18,7 +18,7 @@ pub type Paint = [u8; 4];
 pub type Linear = [[f64; 3]; 3];
 
 /// Corners around a center, counterclockwise seen from above.
-type Ring = Vec<[f64; 2]>;
+pub type Ring = Vec<[f64; 2]>;
 
 pub const IDENTITY: Linear = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
 
@@ -59,7 +59,7 @@ impl Random {
         from[self.below(from.len())]
     }
 
-    fn shuffle<T>(&mut self, items: &mut [T]) {
+    pub fn shuffle<T>(&mut self, items: &mut [T]) {
         for last in (1..items.len()).rev() {
             items.swap(last, self.below(last + 1));
         }
@@ -77,6 +77,8 @@ pub struct Wanted {
     pub looks: bool,
     /// Flat areas cut into several faces, which the reader joins where they look the same.
     pub cuts: bool,
+    /// Lines that no face uses.
+    pub lines: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -168,6 +170,8 @@ pub struct Shell {
     pub volume: f64,
     /// The shell this one is a hollow in.
     pub holder: Option<usize>,
+    /// It is a closed ring pulled straight up, with nothing hollow in it.
+    pub pushed: bool,
 }
 
 impl Shell {
@@ -211,6 +215,23 @@ impl Shell {
     }
 }
 
+/// A line of edges that no face uses. No two of them share a point.
+#[derive(Debug, Clone)]
+pub struct Line {
+    /// The corners in order, without the first one again at the end of a closed line.
+    pub points: Vec<Point>,
+    pub closed: bool,
+    pub tag: Option<usize>,
+    pub hidden: bool,
+}
+
+impl Line {
+    /// How many edges it has.
+    pub fn sides(&self) -> usize {
+        self.points.len() - usize::from(!self.closed)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Place {
     /// The part that is placed.
@@ -231,10 +252,16 @@ pub struct Definition {
     pub shells: Vec<Shell>,
     /// Every face as its shell and its place in there, in the order the file has them.
     pub order: Vec<(usize, usize)>,
+    pub lines: Vec<Line>,
     pub places: Vec<Place>,
 }
 
 impl Definition {
+    /// Whether it holds anything itself, beside what is placed in it.
+    pub fn holds_any(&self) -> bool {
+        !self.shells.is_empty() || !self.lines.is_empty()
+    }
+
     /// The shells in the order of their first faces in the file.
     pub fn shells_in_order(&self) -> Vec<usize> {
         let mut seen = Vec::new();
@@ -426,12 +453,44 @@ impl Model {
         if random.once_in(2) {
             random.shuffle(&mut order);
         }
+        // Without lines no number is drawn for them, so that the other models stay as they are.
+        let lines = if wanted.lines {
+            self.lines(random, &shells)
+        } else {
+            Vec::new()
+        };
         Definition {
             name: String::new(),
             shells,
             order,
+            lines,
             places: (0..places).map(|_| self.place(random, wanted)).collect(),
         }
+    }
+
+    /// Up to three lines. The first one may start at a corner of a shape.
+    fn lines(&self, random: &mut Random, shells: &[Shell]) -> Vec<Line> {
+        let mut out = Vec::new();
+        for index in 0..random.below(4) {
+            let closed = random.once_in(2);
+            let least = if closed { 3 } else { 2 };
+            let count = least + random.below(5);
+            let mut points: Vec<Point> = (0..count)
+                .map(|_| std::array::from_fn(|_| random.between(-300.0, 300.0)))
+                .collect();
+            if let Some(shell) = shells.first().filter(|_| index == 0) {
+                if random.once_in(2) {
+                    points[0] = shell.corners[random.below(shell.corners.len())];
+                }
+            }
+            out.push(Line {
+                points,
+                closed,
+                tag: Self::some(random, &self.tags),
+                hidden: random.once_in(4),
+            });
+        }
+        out
     }
 
     fn some<T>(random: &mut Random, of: &[T]) -> Option<usize> {
@@ -465,7 +524,8 @@ impl Model {
         }
     }
 
-    fn place(&self, random: &mut Random, wanted: Wanted) -> Place {
+    /// Any of the parts there are so far, turned and moved, and stretched if there are trees.
+    pub fn place(&self, random: &mut Random, wanted: Wanted) -> Place {
         let mut linear = rotation(random);
         if wanted.trees {
             let mut factor = || random.between(0.5, 2.5);
@@ -499,7 +559,7 @@ impl Model {
 // ── shapes ──────────────────────────────────────────────────────────────
 
 /// A turn about any axis, from four numbers that are not all small. One in four is none.
-fn rotation(random: &mut Random) -> Linear {
+pub fn rotation(random: &mut Random) -> Linear {
     if random.once_in(4) {
         return IDENTITY;
     }
@@ -536,7 +596,7 @@ pub fn apply(linear: &Linear, [x, y, z]: Point) -> Point {
 
 /// Corners at even angles around `center`, each at its own distance from it. No three in a row are
 /// nearly on one line, so that the walls on them stay apart.
-fn star(random: &mut Random, center: [f64; 2], (near, far): (f64, f64)) -> Ring {
+pub fn star(random: &mut Random, center: [f64; 2], (near, far): (f64, f64)) -> Ring {
     let sides = random.pick(&[3, 4, 6, 8, 12, 24]);
     loop {
         let regular = random.once_in(3);
@@ -566,7 +626,8 @@ fn minus([a, b]: [f64; 2], [x, y]: [f64; 2]) -> [f64; 2] {
     [a - x, b - y]
 }
 
-fn area(ring: &[[f64; 2]]) -> f64 {
+/// The area inside a ring, below zero when it runs clockwise.
+pub fn area(ring: &[[f64; 2]]) -> f64 {
     let next = ring.iter().cycle().skip(1);
     let pairs = ring.iter().zip(next);
     pairs.map(|(a, b)| a[0] * b[1] - a[1] * b[0]).sum::<f64>() / 2.0
@@ -629,6 +690,7 @@ impl Pulled {
             closed: true,
             volume: (area(&self.rings[0]) - holes) * (self.high - self.low) * grown / 3.0,
             holder: None,
+            pushed: self.taper == 1.0,
         }
     }
 
@@ -712,9 +774,10 @@ fn shape(random: &mut Random, cuts: bool) -> Vec<Shell> {
         let shell = &mut shells[0];
         let gone = random.below(shell.faces.len());
         shell.faces.remove(gone);
-        (shell.closed, shell.volume) = (false, 0.0);
+        (shell.closed, shell.volume, shell.pushed) = (false, 0.0, false);
     }
     if hollow {
+        shells[0].pushed = false;
         let hollows = 1 + random.below(2);
         for index in 0..hollows {
             let ring = opening(random, index, hollows);
@@ -735,7 +798,7 @@ fn shape(random: &mut Random, cuts: bool) -> Vec<Shell> {
             // The material is around it, not in it.
             let loops = shell.faces.iter_mut().flat_map(|face| &mut face.loops);
             loops.for_each(|around| around.reverse());
-            shell.holder = Some(0);
+            (shell.holder, shell.pushed) = (Some(0), false);
             shells.push(shell);
         }
         if hollows == 1 && random.once_in(2) {
@@ -799,7 +862,7 @@ fn flip(random: &mut Random, shells: &mut [Shell]) {
 }
 
 /// Up to three shapes, each turned, in a row and clear of each other.
-fn shells(random: &mut Random, wanted: Wanted) -> Vec<Shell> {
+pub fn shells(random: &mut Random, wanted: Wanted) -> Vec<Shell> {
     let mut out: Vec<Shell> = Vec::new();
     for index in 0..1 + random.below(3) {
         let first = out.len();

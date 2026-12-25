@@ -134,13 +134,32 @@ impl Cylinder {
         if !spend(work, self.faces.len().saturating_mul(segments.len())) {
             return false;
         }
+        // An edge that is nowhere between the two ends crosses at no facet.
+        let beside: Vec<(Point, Point)> = segments
+            .iter()
+            .copied()
+            .filter(|&(p, q)| part_above(self.between(p, q)).is_some())
+            .collect();
         self.chords().all(|(a, b)| {
             let toward = unit(plus(self.radial(a), self.radial(b)));
             let reach = dot(self.radial(a), toward);
-            segments
+            beside
                 .iter()
                 .all(|&(p, q)| !self.crosses(toward, reach, p, q))
         })
+    }
+
+    /// How far above the lower end and below the upper end the line from `p` to `q` starts, and how
+    /// both change along it, for [`part_above`].
+    fn between(&self, p: Point, q: Point) -> [(f64, f64); 2] {
+        let [center, _] = self.centers;
+        let tolerance = self.radius * NEAR;
+        let up = dot(minus(p, center), self.axis);
+        let rise = dot(minus(q, p), self.axis);
+        [
+            (up + tolerance, rise),
+            (self.height() + tolerance - up, -rise),
+        ]
     }
 
     /// Whether the line from `p` to `q` passes beyond the facet that is `reach` from the axis
@@ -148,14 +167,12 @@ impl Cylinder {
     fn crosses(&self, toward: Point, reach: f64, p: Point, q: Point) -> bool {
         let [center, _] = self.centers;
         let tolerance = self.radius * NEAR;
+        let [lower, upper] = self.between(p, q);
         let (p, step) = (minus(p, center), minus(q, p));
         // Between the two ends, and beyond the facet.
         let above = [
-            (dot(p, self.axis) + tolerance, dot(step, self.axis)),
-            (
-                self.height() + tolerance - dot(p, self.axis),
-                -dot(step, self.axis),
-            ),
+            lower,
+            upper,
             (dot(p, toward) - reach - tolerance, dot(step, toward)),
         ];
         let Some((low, high)) = part_above(above) else {
@@ -1929,6 +1946,44 @@ pub(crate) mod tests {
         let upright = surface([0.0; 3], [0.0, 0.0, 1.0], 1.0, 0.0, TAU);
         assert!(!upright.apart(&slanted(1.5)));
         assert!(upright.apart(&slanted(2.5)));
+    }
+
+    /// Lines in and around a surface of radius 10 and height 10 at the origin, many of them level,
+    /// and many that start or end at the height of an end or next to it.
+    pub(crate) fn lines_about(count: usize) -> Vec<(Point, Point)> {
+        let mut state = 7_u64;
+        let mut next = |choices: u64| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (state >> 33) % choices
+        };
+        let heights = [
+            -3.0, -1e-5, -5e-6, 0.0, 4.0, 10.0, 10.000005, 10.00001, 13.0,
+        ];
+        let mut point = || {
+            let [x, y] = [0; 2].map(|_| next(3001) as f64 / 100.0 - 15.0);
+            [x, y, heights[next(9) as usize]]
+        };
+        (0..count).map(|_| (point(), point())).collect()
+    }
+
+    #[test]
+    fn edges_beyond_the_ends_are_passed_over_without_a_change() {
+        let mut seen = [0; 2];
+        for sweep in [TAU, PI / 2.0] {
+            let round = surface([0.0; 3], [0.0, 0.0, 1.0], 10.0, 0.0, sweep);
+            for line in lines_about(2000) {
+                let plainly = round.chords().all(|(a, b)| {
+                    let toward = unit(plus(round.radial(a), round.radial(b)));
+                    let reach = dot(round.radial(a), toward);
+                    !round.crosses(toward, reach, line.0, line.1)
+                });
+                assert_eq!(round.clear_of(&[line], &mut 0), plainly, "{line:?}");
+                seen[usize::from(plainly)] += 1;
+            }
+        }
+        assert!(seen[0] > 100 && seen[1] > 100, "{seen:?}");
     }
 
     #[test]

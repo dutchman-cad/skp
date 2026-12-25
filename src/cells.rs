@@ -653,6 +653,13 @@ struct Room {
     block: usize,
 }
 
+impl Room {
+    /// Which of its faces to turn over so that all look the same way.
+    fn flips(&self) -> Vec<bool> {
+        self.faces.iter().map(|&(_, looks_in)| looks_in).collect()
+    }
+}
+
 struct Rooms {
     /// The unbounded cells, by name, one for each block.
     outer: BTreeMap<usize, Room>,
@@ -730,10 +737,10 @@ impl Rooms {
         let mut out = Vec::with_capacity(self.inner.len());
         let mut volumes: HashMap<usize, f64> = HashMap::new();
         for (room, inward) in self.inner.values().zip(inward) {
-            let members: Vec<usize> = room.faces.iter().map(|&(index, _)| index).collect();
-            let faces = members.iter().filter_map(|&index| piece.get(index));
+            let faces = room.faces.iter();
+            let faces = faces.filter_map(|&(index, _)| piece.get(index));
             let mut faces: Vec<Bounded> = faces.cloned().collect();
-            let mut closed = close(&mut faces, &members, &room.faces.iter().copied().collect())?;
+            let mut closed = close(&mut faces, &room.flips())?;
             closed.inward = inward;
             *volumes.entry(room.block).or_default() += closed.volume;
             out.push(Shell {
@@ -802,14 +809,14 @@ impl Rooms {
             if !blocks.contains(&room.block) {
                 continue;
             }
-            let members: Vec<usize> = room.faces.iter().map(|&(index, _)| index).collect();
-            let faces = members.iter().filter_map(|&index| piece.get(index));
+            let faces = room.faces.iter();
+            let faces = faces.filter_map(|&(index, _)| piece.get(index));
             let mut faces: Vec<Bounded> = faces.cloned().collect();
             // Solids that touch along an edge have four there.
             if !joins_two(&faces) {
                 return None;
             }
-            let closed = close(&mut faces, &members, &room.faces.iter().copied().collect())?;
+            let closed = close(&mut faces, &room.flips())?;
             let closed = Ok(closed);
             out.insert(room.block, Shell { faces, closed });
         }

@@ -82,7 +82,8 @@ that sticks out only between them is still taken for a cavity.
 
 Some constants are no bounds, and change no result. `FEW_CORNERS`, `MANY_PAIRS`, and `FEW_TIMES` in
 `loops.rs`, and `WIDE` and `STRIP` in `strips.rs`, say from when on a faster way to compare the
-sides of a face pays. `CORNER` in `slabs.rs` is what a corner of an outline costs in steps.
+sides of a face pays. `CORNER` in `slabs.rs` is what a corner of an outline costs in steps. `MOST_PLACES` in
+`by_id.rs` says how far apart the numbers of corners and edges may be for a table to be used.
 
 ## Choosing limits for a server
 

@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::fmt;
 
-use openskp::{Definition, EntityId, SkpModel};
+use openskp::{Definition, Edge, EntityId, SkpModel};
 
 use crate::Part;
 use crate::{dimensions, guides, header, notes};
@@ -47,10 +47,18 @@ pub struct LeftOut {
     pub unplaced_components: usize,
 }
 
-/// The edges that the faces of a definition use.
-pub(crate) fn in_faces(definition: &Definition) -> HashSet<EntityId> {
+/// The edges of a definition that no face uses, in the order of their numbers.
+pub(crate) fn loose(definition: &Definition) -> impl Iterator<Item = &Edge> {
     let loops = definition.faces.values().flat_map(|face| &face.loops);
-    loops.flatten().map(|used| used.edge_id).collect()
+    let mut used: Vec<EntityId> = loops.flatten().map(|used| used.edge_id).collect();
+    used.sort_unstable();
+    // Both are in order now, so going through them once side by side is enough.
+    let mut used = used.into_iter().peekable();
+    let edges = definition.edges.iter().filter(move |&(&id, _)| {
+        while used.next_if(|&other| other < id).is_some() {}
+        used.peek() != Some(&id)
+    });
+    edges.map(|(_, edge)| edge)
 }
 
 /// Everything but the scenes, which only [`crate::scenes`] knows about. All edges that
@@ -111,9 +119,7 @@ impl LeftOut {
 
     /// Adds what one definition holds itself.
     fn add(&mut self, definition: &Definition, older: bool) {
-        let used = in_faces(definition);
-        let edges = definition.edges.keys();
-        self.edges += edges.filter(|id| !used.contains(*id)).count();
+        self.edges += loose(definition).count();
         let texts = definition.texts.iter();
         self.texts += texts.filter(|text| notes::place(text).is_none()).count();
         // One with an end that can't be found is in the list only in files from before SketchUp
@@ -200,6 +206,53 @@ mod tests {
         };
         definition.faces.insert(1, face);
         definition
+    }
+
+    #[test]
+    fn the_loose_edges_are_those_in_no_loop() {
+        let mut state = 1_u64;
+        let mut below = |count: usize| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (state >> 33) as usize % count
+        };
+        let (mut loose_edges, mut others) = (0, 0);
+        for _ in 0..300 {
+            let mut definition = Definition::default();
+            for _ in 0..below(30) {
+                let id = below(40) as EntityId - 20;
+                let edge = Edge {
+                    id,
+                    ..Default::default()
+                };
+                definition.edges.insert(id, edge);
+            }
+            // Some use an edge that is not there, and many use the same one.
+            for id in 0..below(5) as EntityId {
+                let mut around = || {
+                    let used = (0..below(6)).map(|_| openskp::CoEdge {
+                        edge_id: below(44) as EntityId - 22,
+                        orientation: 1,
+                    });
+                    used.collect::<Vec<_>>()
+                };
+                let face = openskp::Face {
+                    loops: vec![around(), around()],
+                    ..Default::default()
+                };
+                definition.faces.insert(id, face);
+            }
+            let loops = definition.faces.values().flat_map(|face| &face.loops);
+            let used: HashSet<EntityId> = loops.flatten().map(|used| used.edge_id).collect();
+            let edges = definition.edges.keys().copied();
+            let wanted: Vec<EntityId> = edges.filter(|id| !used.contains(id)).collect();
+            let found: Vec<EntityId> = loose(&definition).map(|edge| edge.id).collect();
+            assert_eq!(found, wanted);
+            loose_edges += found.len();
+            others += definition.edges.len() - found.len();
+        }
+        assert!(loose_edges > 200 && others > 200, "{loose_edges} {others}");
     }
 
     #[test]

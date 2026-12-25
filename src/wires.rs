@@ -10,7 +10,7 @@ use openskp::{ArcCurve, Definition, Edge, EntityId};
 use crate::cylinders::{
     circle, covers, flat, turn, unit, Circle, ANGLE, LEAST_TURN, MOST_TURN, NEAR,
 };
-use crate::left_out::in_faces;
+use crate::left_out;
 use crate::map::{cross, dot, length, minus, MM_PER_INCH};
 use crate::tags::{Budget, Tags};
 use crate::{Error, Point};
@@ -356,11 +356,8 @@ pub(crate) fn find(
     if !budget.wires {
         return Ok(Vec::new());
     }
-    let used = in_faces(definition);
-    let edges = definition.edges.iter();
-    let edges = edges.filter(|(id, _)| !used.contains(*id));
-    let loose: Vec<Loose> = edges
-        .filter_map(|(_, edge)| Loose::new(definition, edge, tags))
+    let loose: Vec<Loose> = left_out::loose(definition)
+        .filter_map(|edge| Loose::new(definition, edge, tags))
         .collect();
     if loose.is_empty() {
         return Ok(Vec::new());

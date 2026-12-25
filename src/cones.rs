@@ -152,15 +152,34 @@ impl Cone {
             return false;
         }
         let (center, radius) = self.widest();
+        // An edge that is nowhere between the two ends crosses at no facet.
+        let beside: Vec<(Point, Point)> = segments
+            .iter()
+            .copied()
+            .filter(|&(p, q)| part_above(self.between(p, q)).is_some())
+            .collect();
         self.chords().all(|(a, b)| {
             let (u, v) = (self.radial(a, center), self.radial(b, center));
             let toward = unit(plus(u, v));
             // The middle of a facet is as much nearer to the axis than the cone at every height.
             let share = dot(u, toward) / radius;
-            segments
+            beside
                 .iter()
                 .all(|&(p, q)| !self.crosses(toward, share, p, q))
         })
+    }
+
+    /// How far above the lower end and below the upper end the line from `p` to `q` starts, and how
+    /// both change along it, for [`part_above`].
+    fn between(&self, p: Point, q: Point) -> [(f64, f64); 2] {
+        let ([center, _], [first, second]) = (self.centers, self.radii);
+        let tolerance = first.max(second) * NEAR;
+        let up = dot(minus(p, center), self.axis);
+        let rise = dot(minus(q, p), self.axis);
+        [
+            (up + tolerance, rise),
+            (self.height() + tolerance - up, -rise),
+        ]
     }
 
     /// Whether the line from `p` to `q` passes beyond the facet toward `toward`, whose middle is at
@@ -168,14 +187,15 @@ impl Cone {
     fn crosses(&self, toward: Point, share: f64, p: Point, q: Point) -> bool {
         let ([center, _], [first, second]) = (self.centers, self.radii);
         let (height, tolerance) = (self.height(), first.max(second) * NEAR);
+        let [lower, upper] = self.between(p, q);
         let (p, step) = (minus(p, center), minus(q, p));
         // All of these change evenly along the line: how high it is, and the radius there.
         let (up, rise) = (dot(p, self.axis), dot(step, self.axis));
         let grown = (second - first) / height;
         let (radius, widen) = (first + grown * up, grown * rise);
         let above = [
-            (up + tolerance, rise),
-            (height + tolerance - up, -rise),
+            lower,
+            upper,
             (
                 dot(p, toward) - share * radius - tolerance,
                 dot(step, toward) - share * widen,
@@ -658,7 +678,7 @@ mod tests {
     use std::f64::consts::PI;
 
     use super::*;
-    use crate::cylinders::tests::{close, crossing, holed, surface, Shape};
+    use crate::cylinders::tests::{close, crossing, holed, lines_about, surface, Shape};
     use crate::{Body, Instance, Limits};
 
     fn reversed(ring: &[usize]) -> Vec<usize> {
@@ -1331,6 +1351,25 @@ mod tests {
         // Past the tip there is nothing to cross.
         let pointed = upright([0.0; 3], [10.0, 0.0], 0.0, TAU);
         assert!(pointed.clear_of(&[([0.0, 0.0, 10.5], [1.0, 1.0, 12.0])], &mut 0));
+    }
+
+    #[test]
+    fn edges_beyond_the_ends_are_passed_over_without_a_change() {
+        let mut seen = [0; 2];
+        for radii in [[10.0, 5.0], [10.0, 0.0], [5.0, 10.0]] {
+            let cone = upright([0.0; 3], radii, 0.0, TAU);
+            let (center, radius) = cone.widest();
+            for line in lines_about(2000) {
+                let plainly = cone.chords().all(|(a, b)| {
+                    let (u, v) = (cone.radial(a, center), cone.radial(b, center));
+                    let toward = unit(plus(u, v));
+                    !cone.crosses(toward, dot(u, toward) / radius, line.0, line.1)
+                });
+                assert_eq!(cone.clear_of(&[line], &mut 0), plainly, "{line:?}");
+                seen[usize::from(plainly)] += 1;
+            }
+        }
+        assert!(seen[0] > 100 && seen[1] > 100, "{seen:?}");
     }
 
     #[test]

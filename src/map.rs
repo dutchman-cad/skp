@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use openskp::{CoEdge, Definition, EntityId, SkpModel};
 
 use crate::attributes;
+use crate::by_id::Outlines;
 use crate::cells::{self, Split};
 use crate::cylinders;
 use crate::dimensions;
@@ -391,15 +392,17 @@ pub(crate) fn part_of(
     // How far a bent face may be to be split is about the shape as it is placed.
     let limit = loops::short_at(scale);
     let most_off = flat::MOST_SPLIT_OFF / scale;
+    let outlines = Outlines::new(definition);
     let faces = definition.faces.values();
     let faces = faces
         .enumerate()
         .map(|(source, face)| {
-            let mut bounded = Bounded::new(definition, (source, face), look)?;
+            let mut bounded = Bounded::new(&outlines, (source, face), look)?;
             bounded.placed = placed.get(source).copied().flatten();
             Ok(bounded)
         })
         .collect::<Result<Vec<_>, Error>>()?;
+    drop(outlines);
     let faces = flat::drop_thin(faces, budget);
     let (faces, stuck) = loops::clean(faces, limit, &budget.compare_left);
     let faces = flat::split_bent(faces, (limit, most_off), budget);
@@ -451,11 +454,11 @@ pub(crate) struct Side {
 
 impl Bounded {
     fn new(
-        definition: &Definition,
+        outlines: &Outlines,
         (source, face): (usize, &openskp::Face),
         look: &Look,
     ) -> Result<Self, Error> {
-        let mut loops = face.loops.iter().map(|edges| boundary(definition, edges));
+        let mut loops = face.loops.iter().map(|edges| boundary(outlines, edges));
         let (outer, mut edges) = loops
             .next()
             .ok_or_else(|| unreadable("a face has no boundary"))??;
@@ -563,15 +566,14 @@ type Boundary = (Vec<Point>, Vec<Side>);
 
 /// The points and edges of one loop, in order, after checking that each edge starts where the
 /// last ended.
-fn boundary(definition: &Definition, edges: &[CoEdge]) -> Result<Boundary, Error> {
+fn boundary(outlines: &Outlines, edges: &[CoEdge]) -> Result<Boundary, Error> {
     if edges.len() < 3 {
         return Err(unreadable("a face boundary has fewer than three edges"));
     }
     let mut ends = Vec::with_capacity(edges.len());
     for used in edges {
-        let edge = definition
-            .edges
-            .get(&used.edge_id)
+        let edge = outlines
+            .edge(used.edge_id)
             .ok_or_else(|| unreadable("a face names a missing edge"))?;
         if edge.v1_id == edge.v2_id {
             return Err(unreadable("an edge has no length"));
@@ -587,9 +589,8 @@ fn boundary(definition: &Definition, edges: &[CoEdge]) -> Result<Boundary, Error
         return Err(unreadable("a face boundary is not a closed loop"));
     }
     let point = |(start, _): &(EntityId, EntityId)| {
-        let vertex = definition
-            .vertices
-            .get(start)
+        let vertex = outlines
+            .vertex(*start)
             .ok_or_else(|| unreadable("an edge names a missing vertex"))?;
         let point = [vertex.x, vertex.y, vertex.z].map(|value| value * MM_PER_INCH);
         if point.iter().all(|value| value.is_finite()) {
@@ -638,16 +639,12 @@ fn bodies(
     }
     let mut faults: BTreeMap<usize, Option<Open>> =
         pieces.keys().map(|&first| (first, None)).collect();
-    let mut neighbors: Vec<Vec<(usize, bool)>> = vec![Vec::new(); faces.len()];
+    let mut neighbors = Neighbors::new(&faces);
     for users in uses.chunk_by(|a, b| a.edge == b.edge) {
         match users {
             // Neighbors that walk their edge the same way face opposite sides of the shell.
             [a, b] if a.face != b.face => {
-                for (from, to) in [(a, b), (b, a)] {
-                    if let Some(list) = neighbors.get_mut(from.face) {
-                        list.push((to.face, a.forward == b.forward));
-                    }
-                }
+                neighbors.join(a.face, b.face, a.forward == b.forward);
             }
             users => {
                 let Some(first) = users.first() else { continue };
@@ -659,6 +656,7 @@ fn bodies(
         }
     }
     drop(uses);
+    let mut turned = vec![None; faces.len()];
     let mut taken: Vec<Option<Bounded>> = faces.into_iter().map(Some).collect();
     let mut shells = Vec::with_capacity(pieces.len());
     let mut splits = Vec::with_capacity(pieces.len());
@@ -674,11 +672,16 @@ fn bodies(
         splits.push(work.and_then(|work| cells::split(&piece, stuck, work)));
         let closed = match fault {
             Some(open) => Err(open),
-            None => match turns(first, &neighbors) {
-                None => Err(Open::whole(OpenReason::OneSided, corner(&piece))),
-                Some(turned) => close(&mut piece, &members, &turned)
-                    .ok_or_else(|| Open::whole(OpenReason::NoVolume, corner(&piece))),
-            },
+            None => {
+                if turns(first, &neighbors, &mut turned) {
+                    let flips = members.iter().map(|&index| turned.get(index));
+                    let flips: Vec<bool> = flips.map(|flip| flip == Some(&Some(true))).collect();
+                    close(&mut piece, &flips)
+                        .ok_or_else(|| Open::whole(OpenReason::NoVolume, corner(&piece)))
+                } else {
+                    Err(Open::whole(OpenReason::OneSided, corner(&piece)))
+                }
+            }
         };
         shells.push(Shell {
             faces: piece,
@@ -686,7 +689,7 @@ fn bodies(
         });
     }
     // Large for a part with many faces, and not needed while the bodies are made.
-    drop((taken, neighbors));
+    drop((taken, turned, neighbors));
     let (mut shells, holders) = settle(shells, splits, budget)?;
     let looks = shells.iter().map(|shell| shell.faces.as_slice());
     let (hidden, untagged) = partly::count(looks, tags);
@@ -1095,7 +1098,8 @@ pub(crate) fn hollows(
     let mut shells = Vec::with_capacity(definitions.len());
     for &definition in definitions {
         let faces = definition.faces.values().enumerate();
-        let faces = faces.map(|face| Bounded::new(definition, face, look));
+        let outlines = Outlines::new(definition);
+        let faces = faces.map(|face| Bounded::new(&outlines, face, look));
         shells.push(as_drawn(faces.collect::<Result<_, Error>>()?));
     }
     Ok(holders(&shells, work).unwrap_or_else(|_| vec![None; shells.len()]))
@@ -1115,9 +1119,9 @@ fn as_drawn(mut faces: Vec<Bounded>) -> Shell {
         _ => false,
     });
     let whole = paired && (0..faces.len()).all(|index| groups.first(index) == 0);
-    let members: Vec<usize> = (0..faces.len()).collect();
+    let none_turned = vec![false; faces.len()];
     let closed = whole
-        .then(|| close(&mut faces, &members, &HashMap::new()))
+        .then(|| close(&mut faces, &none_turned))
         .flatten()
         .ok_or_else(|| Open::whole(OpenReason::NoVolume, corner(&faces)));
     Shell { faces, closed }
@@ -1211,38 +1215,83 @@ fn covered(shell: &Shell, at: Point) -> f64 {
     covered
 }
 
-/// Which faces of a piece to flip so that all face the same side of the shell, or nothing for a
-/// one-sided surface, which encloses no volume.
-fn turns(first: usize, neighbors: &[Vec<(usize, bool)>]) -> Option<HashMap<usize, bool>> {
-    let mut turned = HashMap::from([(first, false)]);
+/// For each face, the faces across those of its edges that join two.
+struct Neighbors {
+    /// Where the faces across each face start in `across`, and how many there are so far. Each is
+    /// across a side of its own, so there is room for as many as the face has sides.
+    of: Vec<(usize, usize)>,
+    /// A face, and whether it faces the opposite side of the shell.
+    across: Vec<(usize, bool)>,
+}
+
+impl Neighbors {
+    fn new(faces: &[Bounded]) -> Self {
+        let mut of = Vec::with_capacity(faces.len());
+        let mut start = 0;
+        for face in faces {
+            of.push((start, 0));
+            start += face.edges.len();
+        }
+        Neighbors {
+            of,
+            across: vec![(0, false); start],
+        }
+    }
+
+    /// Makes two faces neighbors.
+    fn join(&mut self, a: usize, b: usize, opposed: bool) {
+        for (from, to) in [(a, b), (b, a)] {
+            let Some((start, count)) = self.of.get_mut(from) else {
+                continue;
+            };
+            if let Some(slot) = self.across.get_mut(*start + *count) {
+                *slot = (to, opposed);
+                *count += 1;
+            }
+        }
+    }
+
+    fn across(&self, face: usize) -> &[(usize, bool)] {
+        let of = self.of.get(face);
+        let found = of.and_then(|&(start, count)| self.across.get(start..start + count));
+        found.unwrap_or_default()
+    }
+}
+
+/// Finds which faces of the piece with the face `first` to flip so that all face the same side of
+/// the shell, and puts that in `turned`, which has nothing for them before. False for a one-sided
+/// surface, which encloses no volume.
+fn turns(first: usize, neighbors: &Neighbors, turned: &mut [Option<bool>]) -> bool {
+    if let Some(slot) = turned.get_mut(first) {
+        *slot = Some(false);
+    }
     let mut queue = vec![(first, false)];
     while let Some((face, flip)) = queue.pop() {
-        for &(next, opposed) in neighbors.get(face).into_iter().flatten() {
+        for &(next, opposed) in neighbors.across(face) {
             let wanted = flip != opposed;
-            match turned.get(&next) {
-                Some(&have) if have != wanted => return None,
+            let Some(slot) = turned.get_mut(next) else {
+                continue;
+            };
+            match *slot {
+                Some(have) if have != wanted => return false,
                 Some(_) => {}
                 None => {
-                    turned.insert(next, wanted);
+                    *slot = Some(wanted);
                     queue.push((next, wanted));
                 }
             }
         }
     }
-    Some(turned)
+    true
 }
 
-/// Turns the faces outward and measures the volume they enclose. A flat shell is left as it was.
-pub(crate) fn close(
-    piece: &mut [Bounded],
-    members: &[usize],
-    turned: &HashMap<usize, bool>,
-) -> Option<Closed> {
-    let flips = |index: &usize| turned.get(index).copied().unwrap_or(false);
+/// Turns the faces outward and measures the volume they enclose. `flips` says for each face whether
+/// it has to be turned over to look the way the others do. A flat shell is left as it was.
+pub(crate) fn close(piece: &mut [Bounded], flips: &[bool]) -> Option<Closed> {
     let base = *piece.first()?.face.outer.first()?;
     let (mut volume, mut size) = (0.0, 0.0);
-    for (bounded, index) in piece.iter().zip(members) {
-        let sign = if flips(index) { -1.0 } else { 1.0 };
+    for (bounded, &flip) in piece.iter().zip(flips) {
+        let sign = if flip { -1.0 } else { 1.0 };
         for points in bounded.loops() {
             let area = area_vector(points);
             let Some(&on_plane) = points.first() else {
@@ -1258,8 +1307,8 @@ pub(crate) fn close(
     }
     let mut outward = 0.0;
     let (mut low, mut high) = (base, base);
-    for (bounded, index) in piece.iter_mut().zip(members) {
-        let flip = flips(index) != (volume < 0.0);
+    for (bounded, &flip) in piece.iter_mut().zip(flips) {
+        let flip = flip != (volume < 0.0);
         let area = length(area_vector(&bounded.face.outer));
         outward += if flip { -area } else { area };
         if flip {
@@ -1489,8 +1538,9 @@ pub(crate) mod tests {
                 .flatten()
                 .for_each(|value| *value += unit() * 0.2);
             let definition = shape(&points, &box_faces(0));
+            let outlines = Outlines::new(&definition);
             let faces = definition.faces.values().enumerate();
-            let faces = faces.map(|face| Bounded::new(&definition, face, &look).unwrap());
+            let faces = faces.map(|face| Bounded::new(&outlines, face, &look).unwrap());
             let shell = Shell {
                 faces: faces.collect(),
                 closed: Err(Open::whole(OpenReason::NoVolume, [0.0; 3])),
@@ -1502,6 +1552,70 @@ pub(crate) mod tests {
                 assert_eq!(short.to_bits(), long.to_bits(), "{at:?}");
             }
         }
+    }
+
+    #[test]
+    fn faces_are_turned_alike_when_every_way_around_agrees() {
+        let mut state = 5_u64;
+        let mut below = |count: usize| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (state >> 33) as usize % count
+        };
+        // How many are one-sided, and how many are not.
+        let mut seen = [0; 2];
+        for _ in 0..2000 {
+            // Joined in a way that agrees with how each looks, but for a few.
+            let count = 2 + below(12);
+            let looks: Vec<bool> = (0..count).map(|_| below(2) == 0).collect();
+            let mut joins = Vec::new();
+            for _ in 0..below(2 * count) {
+                let (a, b) = (below(count), below(count));
+                if a != b {
+                    joins.push((a, b, (looks[a] != looks[b]) != (below(30) == 0)));
+                }
+            }
+            let mut start = 0;
+            let of = (0..count).map(|face| {
+                let ends = joins.iter().flat_map(|&(a, b, _)| [a, b]);
+                let from = start;
+                start += ends.filter(|&end| end == face).count();
+                (from, 0)
+            });
+            let of = of.collect();
+            let mut neighbors = Neighbors {
+                of,
+                across: vec![(0, false); start],
+            };
+            for &(a, b, opposed) in &joins {
+                neighbors.join(a, b, opposed);
+            }
+            let first = below(count);
+            // Passed on along each join until nothing changes.
+            let mut wanted = vec![None; count];
+            wanted[first] = Some(false);
+            for _ in 0..count {
+                for &(a, b, opposed) in &joins {
+                    for (from, to) in [(a, b), (b, a)] {
+                        if let (Some(flip), None) = (wanted[from], wanted[to]) {
+                            wanted[to] = Some(flip != opposed);
+                        }
+                    }
+                }
+            }
+            let agrees = joins.iter().all(|&(a, b, opposed)| {
+                let ends = wanted[a].zip(wanted[b]);
+                ends.is_none_or(|(one, other)| (one != other) == opposed)
+            });
+            let mut turned = vec![None; count];
+            assert_eq!(turns(first, &neighbors, &mut turned), agrees, "{joins:?}");
+            if agrees {
+                assert_eq!(turned, wanted, "{joins:?}");
+            }
+            seen[usize::from(agrees)] += 1;
+        }
+        assert!(seen.iter().all(|&count| count > 100), "{seen:?}");
     }
 
     #[test]
@@ -1791,11 +1905,12 @@ pub(crate) mod tests {
         let model = &SkpModel::default();
         let tags = &Tags::new(model);
         let look = Look::new(model, tags);
+        let outlines = Outlines::new(&definition);
         let mut faces: Vec<Bounded> = definition
             .faces
             .values()
             .enumerate()
-            .map(|face| Bounded::new(&definition, face, &look).unwrap())
+            .map(|face| Bounded::new(&outlines, face, &look).unwrap())
             .collect();
         for face in faces.iter_mut().skip(6) {
             (face.front, face.back) = (Some(RED), Some(BLUE));
@@ -1811,9 +1926,10 @@ pub(crate) mod tests {
         let model = &SkpModel::default();
         let tags = &Tags::new(model);
         let look = Look::new(model, tags);
+        let outlines = Outlines::new(&definition);
         let found = |work: slabs::Work| {
             let faces = definition.faces.values().enumerate();
-            let faces = faces.map(|face| Bounded::new(&definition, face, &look).unwrap());
+            let faces = faces.map(|face| Bounded::new(&outlines, face, &look).unwrap());
             let mut budget = Budget::new(&Limits::default());
             budget.slab_work = Some(work);
             let none = (&HashSet::new(), loops::SHORT);
@@ -1892,10 +2008,11 @@ pub(crate) mod tests {
         let model = &SkpModel::default();
         let tags = &Tags::new(model);
         let look = Look::new(model, tags);
+        let outlines = Outlines::new(&definition);
         let made = definition.faces.values();
         let made = made
             .enumerate()
-            .map(|face| Bounded::new(&definition, face, &look).unwrap());
+            .map(|face| Bounded::new(&outlines, face, &look).unwrap());
         let mut made: Vec<_> = made.collect();
         made[1].back = Some(RED);
         made

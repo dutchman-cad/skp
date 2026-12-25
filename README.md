@@ -187,11 +187,12 @@ The same option reports balls, domes, O-rings, barrels, and rounded rims, whole 
 `Body::turned`: parts of spheres and tori, which SketchUp makes by turning an arc about an axis.
 Every rim has to be an arc of the file about that one axis, one step of at most 30 degrees along the
 profile from the next, with soft or smooth edges between, every corner on the surface, and no facet
-missing or cut into. The profile across the rims has to be an arc as well. Where the file states it on every line
-across the rims, `Turned::profile_from_file` is true. Where it does not, the profile is worked out
-from the exact corners: those of at least four rims have to lie on one circle, to a millionth of its
-radius, and with only four the steps have to be equal, as four rims of an egg can be on one circle
-too. `profile_from_file` is then false, for a caller that wants only what the file states.
+missing or cut into. The profile across the rims has to be an arc as well. Where the file states it
+on every line across the rims, `Turned::profile_from_file` is true. Where it does not, the profile
+is worked out from the exact corners: those of at least four rims have to lie on one circle, to a
+millionth of its radius, and with only four the steps have to be equal, as four rims of an egg can
+be on one circle too. `profile_from_file` is then false, for a caller that wants only what the file
+states.
 
 A rounded rim often runs into a cylinder, a cone, or another rounded part with no flat face between.
 Those have the same `Turned::set`, and are used together or not at all. The cylinders among them are

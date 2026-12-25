@@ -137,6 +137,36 @@ fn a_surface_beside_a_faceted_one_stays_faceted_too() {
 }
 
 #[test]
+fn a_cone_and_a_cylinder_that_go_with_a_ring_leave_flat_ends_too() {
+    let mut body = tapered_rod();
+    let mut cone = body.cones.remove(0);
+    let mut rod = body.cylinders.remove(0);
+    (cone.shared, rod.shared) = ([false; 2], [false; 2]);
+    // Only what is beside it matters here, so the part of a ring has no rims of its own.
+    body.turned = vec![Turned {
+        center: [0.0; 3],
+        axis: UP,
+        ring_radius: 5.0,
+        profile_radius: 1.0,
+        start: X,
+        sweep: TAU,
+        profile_start: 0.0,
+        profile_sweep: 1.0,
+        outward: true,
+        profile_from_file: true,
+        faces: Vec::new(),
+        rims: Vec::new(),
+        set: 0,
+        beside: vec![rod],
+        beside_cones: vec![cone],
+    }];
+    let flat = options::flat_faces(&body, &options::rounds(&body)).unwrap();
+    assert_eq!(flat.len(), 2);
+    let mut pieces = flat.iter().flatten().flat_map(|path| &path.pieces);
+    assert!(pieces.all(|piece| piece.arc.is_some()));
+}
+
+#[test]
 fn a_hole_in_a_flat_face_gets_its_arcs_and_the_outline_does_not() {
     let step = TAU / 24.0;
     let [low, high] = [0.0, 4.0].map(|z| around(2.0, z, 0.0, step, 24));
@@ -216,6 +246,7 @@ fn the_flat_sides_of_part_of_a_ball_get_arcs_both_ways() {
         rims: rims.clone(),
         set: 0,
         beside: Vec::new(),
+        beside_cones: Vec::new(),
     };
     let center = [0.0; 3];
     let mut bottom = reversed(&rims[0]);

@@ -1,7 +1,7 @@
 //! Parts of balls and rings made by turning an arc about an axis: grids of soft or smooth facets
 //! whose rims are the file's own arcs on one axis, one step along the profile apart. The profile is
-//! an arc of the file too, or else every corner is on one circle. Nothing is fitted by trying, and
-//! the faces stay as they are.
+//! an arc of the file too, or else every corner is on one circle. Its center may be beyond the axis,
+//! as on a barrel. Nothing is fitted by trying, and the faces stay as they are.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::f64::consts::TAU;
@@ -11,38 +11,46 @@ use openskp::{Definition, EntityId};
 use crate::cones::{self, Cone};
 use crate::cylinders::{
     self, circle, covers, fits_beside, flat, pick, plus, spend, turn, unit, walk, Circle, Cylinder,
-    Facet, ANGLE, AT_END, LEAST_TURN, MOST_TURN, NEAR, OFF_END,
+    Facet, Strip, ANGLE, AT_END, LEAST_TURN, MOST_TURN, NEAR, OFF_END,
 };
 use crate::map::{area_vector, cross, dot, length, minus, Bounded, Side};
 use crate::Point;
 
 /// Part of a sphere or a torus, or a whole one, in the coordinates of its part, in millimeters.
 ///
-/// It is what an arc sweeps when it is turned about an axis: a ball, a dome, an O-ring, or the
-/// rounded rim of a turned part. The file states an arc or a circle about the axis for every rim. It
-/// may state the profile, the arc across the rims, or not: see [`Turned::profile_from_file`].
+/// It is what an arc sweeps when it is turned about an axis: a ball, a dome, an O-ring, a barrel, or
+/// the rounded rim of a turned part. The file states an arc or a circle about the axis for every
+/// rim. It may state the profile, the arc across the rims, or not: see
+/// [`Turned::profile_from_file`].
 ///
 /// The faces it stands for stay in the body as they are, so it can be ignored. Surfaces with the
 /// same [`Turned::set`] share a rim that no flat face lies along, so they are used together, or none
-/// of them is. Each set can be used or left on its own, whatever is done with other sets and with
-/// [`Body::cylinders`](crate::Body::cylinders).
+/// of them is. Each set can be used or left on its own, whatever is done with other sets, with
+/// [`Body::cylinders`](crate::Body::cylinders), and with [`Body::cones`](crate::Body::cones).
 ///
-/// To use a set, put each true surface in place of its faces, those in [`Turned::beside`] included.
-/// Then change the straight sides in every other face of the body that a surface of the set ends on:
+/// To use a set, put each true surface in place of its faces, those in [`Turned::beside`] and
+/// [`Turned::beside_cones`] included. Then change the straight sides in every other face of the body
+/// that a surface of the set ends on:
 ///
 /// - Between neighboring points of the first or the last of [`Turned::rims`], or of a rim of a
-///   cylinder in `beside`, comes the arc about the axis.
+///   cylinder or a cone beside it, comes the arc about the axis.
 /// - Where the sweep is not a full turn, between the first points of two neighboring rims, and
 ///   between the last points, comes the arc of the profile.
 ///
 /// A hard line along a rim parts one ball into two surfaces of one set.
+///
+/// A cone is in a set only where it goes on from the ball or ring without a crease, or where the rim
+/// between them is a hard edge. A soft crease says that one surface goes on over it, which these two
+/// are not, and then all of them stay faceted. So do two cones, or a cone and a cylinder, with a soft
+/// rim between them.
 ///
 /// All of these faces lie in the plane of the arc they get, so they stay flat, and a closed body
 /// stays watertight.
 ///
 /// The corners lie on the true surface. The facets are off it by at most 3.4% of
 /// [`Turned::profile_radius`] and 3.4% of the distance from the axis together, and a quarter of that
-/// at SketchUp's usual 24 sides to a circle.
+/// at SketchUp's usual 24 sides to a circle. See [`Turned::volume_change`] for the difference in
+/// volume.
 ///
 /// A placement scaled unevenly makes it neither a sphere nor a torus.
 /// [`Document::with_rigid_placements`](crate::Document::with_rigid_placements) leaves out the sets
@@ -56,6 +64,11 @@ pub struct Turned {
     /// How far the center of the profile is from the axis: 0 for a sphere, and the major radius of a
     /// torus. It can be less than [`Turned::profile_radius`]. The torus would then cross itself at
     /// the axis, but this part of it does not reach there.
+    ///
+    /// Below 0, the center is that far beyond the axis, seen from the surface, as on a barrel or a
+    /// lemon. This is the inner part of a torus that crosses itself. It may end on the axis, in a
+    /// point like the tip of a cone. A kernel that takes no such torus can turn the arc of the
+    /// profile about the axis instead.
     pub ring_radius: f64,
     /// The radius of the profile: that of the sphere, or the minor radius of the torus.
     pub profile_radius: f64,
@@ -78,9 +91,10 @@ pub struct Turned {
     ///
     /// When it is false, the file states the arcs along the rims only. The profile is then worked
     /// out from the exact corners, and not stated in the file: the corners of at least four rims,
-    /// poles not counted, are all on one circle, to a millionth of its radius. It could still have
-    /// been drawn as a line with corners there. Leave out sets with such a surface to use only what
-    /// the file states.
+    /// poles not counted, are all on one circle, to a millionth of its radius. On a barrel that is a
+    /// millionth of its widest rim, if that is less, and the rims are evenly spaced along the circle.
+    /// It could still have been drawn as a line with corners there. Leave out sets with such a
+    /// surface to use only what the file states.
     pub profile_from_file: bool,
     /// The flat faces on this surface, as positions in [`Body::all_faces`](crate::Body::all_faces):
     /// from the first rim to the last, and along the sweep between two rims. Two triangles that make
@@ -97,13 +111,75 @@ pub struct Turned {
     /// Cylinders that belong to the set, each with one surface of it only. They are not in
     /// [`Body::cylinders`](crate::Body::cylinders), as they can't be used without the set.
     pub beside: Vec<Cylinder>,
+    /// Cones that belong to the set, likewise. They are not in [`Body::cones`](crate::Body::cones).
+    pub beside_cones: Vec<Cone>,
 }
 
 impl Turned {
-    /// All corners on the rims, those of the cylinders beside it included.
+    /// How much the volume of a closed body grows, in cubic millimeters, when this surface takes the
+    /// place of its faces. It is negative for a hollow. The rest of the set is not in it: add that of
+    /// every other surface with the same [`Turned::set`], and of the cylinders and cones beside them.
+    pub fn volume_change(&self) -> f64 {
+        // Cut across the axis, a facet is a straight line between two points at one distance r from
+        // the axis, as its corners are at the same two angles on both rims. So for a facet that turns
+        // by t, the area between the axis and the facet is r^2 sin(t) / 2, and that up to the true
+        // surface is s^2 t / 2, with s its own distance from the axis at that height. What is left
+        // is to add these up along the axis. A part of the profile that goes down counts below zero,
+        // as the inner side of a ring does.
+        let (ring, radius) = (self.ring_radius, self.profile_radius);
+        // The integral of s^2 along the axis: s is ring + radius cos(a), and the height changes by
+        // radius cos(a) for each radian of the angle a on the profile.
+        let up_to = |a: f64| {
+            let (sin, cos) = a.sin_cos();
+            let ball = radius * radius * (sin - sin * sin * sin / 3.0);
+            radius * (ring * ring * sin + ring * radius * (a + sin * cos) + ball)
+        };
+        let round = up_to(self.profile_start + self.profile_sweep) - up_to(self.profile_start);
+        // Between two rims, r changes evenly with the height.
+        let straight: f64 = self
+            .profile_steps()
+            .iter()
+            .map(|&([x, low], [y, high])| {
+                let (a, b) = (x + ring, y + ring);
+                (high - low) * (a * a + a * b + b * b) / 3.0
+            })
+            .sum();
+        let turns = self.turns().into_iter();
+        let slivers = turns.map(|t| (t * round - t.sin() * straight) / 2.0);
+        let sign = if self.outward { 1.0 } else { -1.0 };
+        sign * slivers.sum::<f64>()
+    }
+
+    /// By how much each facet turns about the axis. That is the same on every rim but at a pole,
+    /// which has none.
+    fn turns(&self) -> Vec<f64> {
+        let radial = |&point: &Point| flat(minus(point, self.center), self.axis);
+        let Some(rim) = self.rims.iter().find(|rim| rim.len() > 1) else {
+            return Vec::new();
+        };
+        let next = rim.iter().cycle().skip(1);
+        let full = self.sweep >= TAU - ANGLE;
+        let steps = rim.iter().zip(next).take(rim.len() - usize::from(!full));
+        steps
+            .map(|(a, b)| turn(radial(a), radial(b), self.axis).abs())
+            .collect()
+    }
+
+    /// Where each rim and the next one are on the profile, as [`Turned::across`] has it.
+    fn profile_steps(&self) -> Vec<([f64; 2], [f64; 2])> {
+        let firsts = self.rims.iter().filter_map(|rim| rim.first());
+        let firsts: Vec<[f64; 2]> = firsts.map(|&point| self.across(point)).collect();
+        let next = firsts.iter().copied().cycle().skip(1);
+        let whole = self.profile_sweep >= TAU - ANGLE;
+        let count = firsts.len().saturating_sub(usize::from(!whole));
+        firsts.iter().copied().zip(next).take(count).collect()
+    }
+
+    /// All corners on the rims, those of the cylinders and cones beside it included.
     pub(crate) fn points(&self) -> impl Iterator<Item = &Point> {
         let beside = self.beside.iter().flat_map(|cylinder| &cylinder.rims);
-        self.rims.iter().chain(beside).flatten()
+        let cones = self.beside_cones.iter().flat_map(|cone| &cone.rims);
+        self.rims.iter().chain(beside).chain(cones).flatten()
     }
 
     /// The same surface moved by the linear map `apply`, which must not mirror, or nothing when that
@@ -120,6 +196,7 @@ impl Turned {
             return None;
         }
         let beside = self.beside.iter().map(|c| c.transformed(&apply));
+        let cones = self.beside_cones.iter().map(|c| c.transformed(&apply));
         let rims = self.rims.iter();
         Some(Turned {
             center: apply(self.center),
@@ -132,6 +209,7 @@ impl Turned {
                 .map(|rim| rim.iter().map(|&point| apply(point)).collect())
                 .collect(),
             beside: beside.collect::<Option<_>>()?,
+            beside_cones: cones.collect::<Option<_>>()?,
             ..*self
         })
     }
@@ -148,9 +226,16 @@ impl Turned {
                 ..cylinder.clone()
             })
         });
+        let cones = self.beside_cones.iter().map(|cone| {
+            Some(Cone {
+                faces: moved(&cone.faces)?,
+                ..cone.clone()
+            })
+        });
         Some(Turned {
             faces: moved(&self.faces)?,
             beside: beside.collect::<Option<_>>()?,
+            beside_cones: cones.collect::<Option<_>>()?,
             ..self.clone()
         })
     }
@@ -160,6 +245,9 @@ impl Turned {
         self.outward = !self.outward;
         for cylinder in &mut self.beside {
             cylinder.outward = !cylinder.outward;
+        }
+        for cone in &mut self.beside_cones {
+            cone.outward = !cone.outward;
         }
     }
 
@@ -171,6 +259,7 @@ impl Turned {
             + size_of_val(self.faces.as_slice())
             + rims.sum::<usize>()
             + self.beside.iter().map(Cylinder::bytes).sum::<usize>()
+            + self.beside_cones.iter().map(Cone::bytes).sum::<usize>()
     }
 
     /// Where a point is from the center of the profile, in the plane through it and the axis: away
@@ -183,26 +272,13 @@ impl Turned {
 
     /// How far a facet is from the true surface at most.
     fn gap(&self) -> f64 {
-        let radial = |&point: &Point| flat(minus(point, self.center), self.axis);
-        let (mut widest, mut around) = (0.0_f64, 0.0_f64);
-        for rim in &self.rims {
-            widest = widest.max(rim.first().map_or(0.0, |point| length(radial(point))));
-        }
-        // Every rim has the same steps. A pole has none.
-        if let Some(rim) = self.rims.iter().find(|rim| rim.len() > 1) {
-            let next = rim.iter().cycle().skip(1);
-            let full = self.sweep >= TAU - ANGLE;
-            let steps = rim.iter().zip(next).take(rim.len() - usize::from(!full));
-            let steps = steps.map(|(a, b)| turn(radial(a), radial(b), self.axis).abs());
-            around = steps.fold(0.0, f64::max);
-        }
         let firsts = self.rims.iter().filter_map(|rim| rim.first());
-        let firsts: Vec<[f64; 2]> = firsts.map(|&point| self.across(point)).collect();
-        let next = firsts.iter().cycle().skip(1);
-        let whole = self.profile_sweep >= TAU - ANGLE;
-        let steps = firsts.iter().zip(next);
-        let steps = steps.take(firsts.len().saturating_sub(usize::from(!whole)));
-        let along = steps.map(|(&a, &b)| angle(a, b).abs()).fold(0.0, f64::max);
+        let widest = firsts
+            .map(|&point| length(flat(minus(point, self.center), self.axis)))
+            .fold(0.0, f64::max);
+        let around = self.turns().into_iter().fold(0.0, f64::max);
+        let steps = self.profile_steps().into_iter();
+        let along = steps.map(|(a, b)| angle(a, b).abs()).fold(0.0, f64::max);
         let off = |radius: f64, step: f64| radius * (1.0 - (step / 2.0).cos());
         off(widest, around) + off(self.profile_radius, along)
     }
@@ -897,6 +973,7 @@ type Way<'a> = &'a dyn Fn(&[Cell]) -> Option<Cell>;
 enum Piece {
     Turned(Turned),
     Cylinder(Cylinder),
+    Cone(Cone),
 }
 
 impl Piece {
@@ -904,6 +981,7 @@ impl Piece {
         match self {
             Piece::Turned(turned) => Round::Turned(turned),
             Piece::Cylinder(cylinder) => Round::Cylinder(cylinder),
+            Piece::Cone(cone) => Round::Cone(cone),
         }
     }
 
@@ -911,6 +989,7 @@ impl Piece {
         match self {
             Piece::Turned(turned) => &turned.faces,
             Piece::Cylinder(cylinder) => &cylinder.faces,
+            Piece::Cone(cone) => &cone.faces,
         }
     }
 }
@@ -926,6 +1005,8 @@ struct Grid {
     rims: Vec<[f64; 2]>,
     /// By strip: whether every edge of the rim it starts from is soft or smooth.
     soft: Vec<bool>,
+    /// Likewise, whether none is.
+    hard: Vec<bool>,
     full: bool,
     covered: f64,
     closed: bool,
@@ -982,10 +1063,15 @@ impl Grid {
             let mut chords = strip.iter().map(|cell| cell.chord(0));
             chords.all(|edge| edge.is_some_and(|edge| faces.soft(edge)))
         });
+        let hard = strips.iter().map(|strip| {
+            let mut chords = strip.iter().filter_map(|cell| cell.chord(0));
+            !chords.any(|edge| faces.soft(edge))
+        });
         Some(Grid {
             axis,
             base,
             soft: soft.collect(),
+            hard: hard.collect(),
             strips,
             rims,
             full: first.full,
@@ -1065,58 +1151,96 @@ impl Grid {
 
     fn pieces_from(&self, faces: &Faces, first: usize, work: &mut usize) -> Option<Vec<Piece>> {
         let last = first + self.strips.len();
-        let mut out = Vec::new();
+        let mut out: Vec<Piece> = Vec::new();
         let mut at = first;
         while at < last {
             let end = self.reach(at, last);
             let turned = end.and_then(|end| Some((end, self.turned(faces, (at, end), work)?)));
-            if let Some((end, turned)) = turned {
-                out.push(Piece::Turned(turned));
-                at = end;
-            } else {
-                out.push(Piece::Cylinder(self.cylinder(faces, at, work)?));
-                at += 1;
+            let (end, piece) = match turned {
+                Some((end, turned)) => (end, Piece::Turned(turned)),
+                None => (at + 1, self.straight(faces, at, work)?),
+            };
+            // Asked at once, so that a long soft row that is no arc is not gone over from each rim.
+            if out.last().is_some_and(|old| !self.joins(at, old, &piece)) {
+                return None;
             }
+            out.push(piece);
+            at = end;
         }
-        Some(out)
+        let around = out.last().zip(out.first()).filter(|_| self.closed);
+        let joins = around.is_none_or(|(old, new)| self.joins(last, old, new));
+        joins.then_some(out)
     }
 
-    /// The cylinder that one strip stands for.
-    fn cylinder(&self, faces: &Faces, at: usize, work: &mut usize) -> Option<Cylinder> {
+    /// Whether what the file says of the rim at `index`, between two pieces, fits them. A soft or
+    /// smooth edge says that one surface goes on over it, so there a cone may only go on from a ball
+    /// or a ring, in the direction in which that ends.
+    fn joins(&self, index: usize, before: &Piece, after: &Piece) -> bool {
+        let hard = self.hard.get(index % self.hard.len().max(1));
+        if hard.copied().unwrap_or(false) {
+            return true;
+        }
+        let rims = [index.checked_sub(1), Some(index), Some(index + 1)];
+        let [Some(low), Some(rim), Some(high)] = rims.map(|at| self.rim(at?)) else {
+            return false;
+        };
+        match (before, after) {
+            (Piece::Turned(turned), Piece::Cone(_)) => self.goes_on(turned, [low, rim, high]),
+            (Piece::Cone(_), Piece::Turned(turned)) => self.goes_on(turned, [high, rim, low]),
+            (Piece::Cone(_), _) | (_, Piece::Cone(_)) => false,
+            _ => true,
+        }
+    }
+
+    /// Whether the line from `rim`, the last one of `turned`, to `next` has the direction in which
+    /// its profile ends there. `own` is the rim before that one. A turn that is too small to part two
+    /// facets counts as none.
+    fn goes_on(&self, turned: &Turned, [own, rim, next]: [[f64; 2]; 3]) -> bool {
+        let up = dot(minus(turned.center, self.base), self.axis);
+        let from = |[x, y]: [f64; 2], [a, b]: [f64; 2]| [x - a, y - b];
+        let along = |[a, b]: [f64; 2], [x, y]: [f64; 2]| a * x + b * y;
+        let (out, on) = (from(rim, [turned.ring_radius, up]), from(next, rim));
+        let most = LEAST_TURN * along(out, out).sqrt() * along(on, on).sqrt();
+        along(out, on).abs() <= most && along(from(own, rim), on) < 0.0
+    }
+
+    /// The cylinder or cone that one strip stands for.
+    fn straight(&self, faces: &Faces, at: usize, work: &mut usize) -> Option<Piece> {
         let at = at % self.strips.len().max(1);
         let strip = self.strips.get(at)?;
-        let [End::Arc(low), End::Arc(high)] = strip.first()?.ends else {
-            return None;
-        };
-        let mut joined = [
+        let joined = [
             self.closed || at > 0,
             self.closed || at + 1 < self.strips.len(),
         ];
-        if low > high {
-            joined.reverse();
-        }
+        let first = strip.first()?;
+        let ([low, high], [[from, _], [to, _]]) = (first.ends, first.corners);
+        let end = |end: End, point: Point| match end {
+            End::Arc(id) => cylinders::End::arc(faces.definition, id),
+            End::Pole(_) => Some(cylinders::End::tip(point)),
+        };
         let facets = strip.iter().map(|cell| {
-            let (None, [Some(one), Some(two)]) = (cell.other, cell.chords) else {
-                return None;
-            };
             let soft = cell.generators.iter().all(|&edge| faces.soft(edge));
             soft.then_some(Facet {
                 face: cell.face,
-                second: None,
-                chords: if low < high { [one, two] } else { [two, one] }.map(Some),
+                second: cell.other,
+                chords: cell.chords,
                 generators: cell.generators,
             })
         });
         let facets = facets.collect::<Option<Vec<_>>>()?;
-        cylinders::cylinder(
+        let found = cylinders::strip(
             faces.definition,
-            (low.min(high), low.max(high)),
+            [end(low, from)?, end(high, to)?],
             &facets,
             &faces.all,
             &faces.uses,
             (faces.closed, joined),
             work,
-        )
+        )?;
+        Some(match found {
+            Strip::Cylinder(cylinder) => Piece::Cylinder(cylinder),
+            Strip::Cone(cone) => Piece::Cone(cone),
+        })
     }
 
     /// The sphere or torus that the strips from the rim `from` to the rim `to` stand for, when every
@@ -1155,9 +1279,9 @@ impl Grid {
         let poles = [low, high];
         let poles = poles.iter().filter(|end| matches!(end, End::Pole(_)));
         let poles = poles.count();
-        // Beyond the axis, or with a point on it that is no pole of a sphere, it is a torus that
-        // crosses itself.
-        if out < 0.0 || (poles > 0 && out > 0.0) {
+        // Up to a point on the axis that is no pole of a sphere, it is a torus that crosses itself.
+        // With the center beyond the axis, it is the inner part of one, which may end in a point.
+        if poles > 0 && out > 0.0 {
             return None;
         }
 
@@ -1180,16 +1304,25 @@ impl Grid {
         }
 
         let center = plus(self.base, self.axis.map(|value| value * up));
-        let side = self.facing(faces, &strips, &circle, center, work)?;
+        // The circle of a barrel can be so much larger than the barrel that a millionth of its radius
+        // says little.
+        let widest = rims.iter().map(|&[radius, _]| radius);
+        let size = if out < 0.0 {
+            widest.fold(0.0_f64, f64::max).min(circle.radius)
+        } else {
+            circle.radius
+        };
+        let side = self.facing(faces, &strips, &circle, (center, size * NEAR), work)?;
         let stated = self.stated(faces, &strips, &steps, &circle, center)?;
         let arcs = rims.len() - poles - usize::from(whole);
         // An ellipse can have four points on a circle, but never five. Where it does, the steps
-        // between them differ, unlike those of an arc drawn in SketchUp.
+        // between them differ, unlike those of an arc drawn in SketchUp. A flat curve of another kind
+        // can be near a circle beyond the axis all along, but then its steps differ as well.
         let sizes = steps.iter().map(|step| step.abs());
         let (least, most) = sizes.fold((f64::MAX, 0.0_f64), |(least, most), size| {
             (least.min(size), most.max(size))
         });
-        let sure = rims.len() > 4 || most - least <= 4.0 * ANGLE;
+        let sure = (rims.len() > 4 && out >= 0.0) || most - least <= 4.0 * ANGLE;
         if !(stated || (arcs >= 4 && sure)) {
             return None;
         }
@@ -1234,6 +1367,7 @@ impl Grid {
             rims: corners,
             set: 0,
             beside: Vec::new(),
+            beside_cones: Vec::new(),
         })
     }
 
@@ -1251,13 +1385,14 @@ impl Grid {
     }
 
     /// Above zero when all facets look away from the center of the profile, and below when all look
-    /// toward it. Nothing when they don't agree, look different, or have a corner off the surface.
+    /// toward it. Nothing when they don't agree, look different, or have a corner off the surface by
+    /// more than `near`.
     fn facing(
         &self,
         faces: &Faces,
         strips: &[&Vec<Cell>],
         circle: &Profile,
-        center: Point,
+        (center, near): (Point, f64),
         work: &mut usize,
     ) -> Option<f64> {
         let [out, _] = circle.center;
@@ -1273,7 +1408,7 @@ impl Grid {
             let off = |&from: &Point| {
                 let across = length(flat(from, self.axis)) - out;
                 let distance = across.hypot(dot(from, self.axis));
-                (distance - circle.radius).abs() > circle.radius * NEAR
+                (distance - circle.radius).abs() > near
             };
             if from.iter().flatten().any(off) {
                 return None;
@@ -1305,7 +1440,7 @@ impl Grid {
         center: Point,
     ) -> Option<bool> {
         let [out, _] = circle.center;
-        let near = (out + circle.radius) * NEAR;
+        let near = (out.abs() + circle.radius) * NEAR;
         let mut every = true;
         // By arc: the angle covered on it. A circle through both poles of a ball has two lines.
         let mut covered: HashMap<EntityId, f64> = HashMap::new();
@@ -1450,6 +1585,7 @@ impl Set {
         self.pieces.iter().enumerate().all(|(index, piece)| {
             let turned = match piece {
                 Piece::Cylinder(cylinder) => return cylinder.clear_of(near, work),
+                Piece::Cone(cone) => return cone.clear_of(near, work),
                 Piece::Turned(turned) => turned,
             };
             let gap = turned.gap();
@@ -1465,14 +1601,14 @@ impl Set {
 }
 
 /// The parts of balls and rings among the faces of one body, whose cylinders and cones are already
-/// found. A cylinder that turns out to go with one of them is taken out of `cylinders`, as no face
-/// may be in two surfaces. `work` counts over the whole file.
+/// found. A cylinder or cone that turns out to go with one of them is taken out of `cylinders` or
+/// `cones`, as no face may be in two surfaces. `work` counts over the whole file.
 pub(crate) fn find(
     definition: &Definition,
     faces: &[Bounded],
     cavities: &[Vec<Bounded>],
     closed: bool,
-    (cylinders, cones): (&mut Vec<Cylinder>, &[Cone]),
+    (cylinders, cones): (&mut Vec<Cylinder>, &mut Vec<Cone>),
     work: &mut usize,
 ) -> Vec<Turned> {
     if definition.arcs.is_empty() {
@@ -1527,26 +1663,35 @@ pub(crate) fn find(
             continue;
         }
         let first = out.len();
-        // Those before the first surface that is no cylinder.
-        let mut waiting = Vec::new();
+        // Those before the first part of a ball or a ring.
+        let (mut waiting, mut pointed) = (Vec::new(), Vec::new());
         for piece in set.pieces {
             match piece {
                 Piece::Turned(mut turned) => {
                     turned.set = number;
                     turned.beside.append(&mut waiting);
+                    turned.beside_cones.append(&mut pointed);
                     out.push(turned);
                 }
                 Piece::Cylinder(cylinder) => match out.get_mut(first..).and_then(<[_]>::last_mut) {
                     Some(turned) => turned.beside.push(cylinder),
                     None => waiting.push(cylinder),
                 },
+                Piece::Cone(cone) => match out.get_mut(first..).and_then(<[_]>::last_mut) {
+                    Some(turned) => turned.beside_cones.push(cone),
+                    None => pointed.push(cone),
+                },
             }
         }
         number += 1;
     }
-    let beside = out.iter().flat_map(|turned| &turned.beside);
-    let taken: HashSet<usize> = beside.flat_map(|one| &one.faces).copied().collect();
+    let mut taken: HashSet<usize> = HashSet::new();
+    for turned in &out {
+        taken.extend(turned.beside.iter().flat_map(|one| &one.faces));
+        taken.extend(turned.beside_cones.iter().flat_map(|one| &one.faces));
+    }
     cylinders.retain(|one| !one.faces.iter().any(|face| taken.contains(face)));
+    cones.retain(|one| !one.faces.iter().any(|face| taken.contains(face)));
     out
 }
 
@@ -1593,13 +1738,14 @@ fn clashing(
     let within = pieces.filter_map(|piece| match piece {
         Piece::Turned(_) => None,
         Piece::Cylinder(cylinder) => Some(&cylinder.faces),
+        Piece::Cone(cone) => Some(&cone.faces),
     });
     let within: HashSet<usize> = within.flatten().copied().collect();
-    let alone = cylinders.iter();
-    let alone = alone.filter(|one| !one.faces.iter().any(|face| within.contains(face)));
-    let alone = alone.map(Round::Cylinder);
-    let alone = alone.chain(cones.iter().map(Round::Cone));
-    items.extend(alone.map(|round| Item::new(None, round)));
+    let apart = |faces: &[usize]| !faces.iter().any(|face| within.contains(face));
+    let alone = cylinders.iter().filter(|one| apart(&one.faces));
+    items.extend(alone.map(|one| Item::new(None, Round::Cylinder(one))));
+    let alone = cones.iter().filter(|one| apart(&one.faces));
+    items.extend(alone.map(|one| Item::new(None, Round::Cone(one))));
     // Only those whose boxes meet can cross. In order of the low side along x, each needs to be held
     // against the ones that start before it ends.
     items.sort_by(|a, b| pick(a.low, 0).total_cmp(&pick(b.low, 0)));
@@ -1648,8 +1794,12 @@ fn clashing(
                     }
                     cones::may_cross(a, b)
                 }
-                // Neither is in a set.
-                (Round::Cone(_), Round::Cone(_)) => false,
+                (Round::Cone(a), Round::Cone(b)) => {
+                    if !spend(work, a.faces.len().saturating_add(b.faces.len())) {
+                        return None;
+                    }
+                    cones::both_may_cross(a, b)
+                }
             };
             for (set, _) in [one.at, two.at].into_iter().flatten().filter(|_| clash) {
                 if let Some(slot) = out.get_mut(set) {
@@ -1826,6 +1976,146 @@ mod tests {
 
     fn ball(radius: f64) -> Lathe {
         lathe(&arc([0.0; 2], radius, -90.0, 90.0, 12), USUAL)
+    }
+
+    /// The volume inside the faces of a closed body, cavities taken out.
+    fn volume(body: &Body) -> f64 {
+        let cone = |face: &crate::Face| -> f64 {
+            let (first, rest) = face.outer.split_first().unwrap();
+            let pairs = rest.windows(2);
+            pairs
+                .map(|pair| dot(*first, cross(pair[0], pair[1])) / 6.0)
+                .sum()
+        };
+        body.all_faces().map(cone).sum()
+    }
+
+    /// How much a body without holes in its faces grows when all its sets are used.
+    fn growth(body: &Body) -> f64 {
+        let turned = body.turned.iter().map(|found| {
+            let beside = found.beside.iter().map(Cylinder::volume_change);
+            let cones = found.beside_cones.iter().map(Cone::volume_change);
+            found.volume_change() + beside.sum::<f64>() + cones.sum::<f64>()
+        });
+        turned.sum()
+    }
+
+    /// Whether two volumes in the thousands are the same.
+    fn same(a: f64, b: f64) -> bool {
+        (a - b).abs() < 1e-5
+    }
+
+    #[test]
+    fn the_change_in_volume_leads_to_that_of_the_true_shape() {
+        let true_volume = |body: &Body| {
+            assert!(body.closed && !body.turned.is_empty());
+            volume(body) + growth(body)
+        };
+        let whole = 4.0 / 3.0 * PI * 1000.0;
+        assert!(same(true_volume(&ball(10.0).body()), whole));
+        let quarter = slice(-90.0, 12, PI / 2.0).body();
+        assert!(same(true_volume(&quarter), whole / 4.0));
+        let eighth = slice(0.0, 6, PI / 2.0).body();
+        assert!(same(true_volume(&eighth), whole / 8.0));
+        // The inner half of a ring takes volume away.
+        let mut points = arc([20.0, 0.0], 3.0, 10.0, 370.0, 24);
+        points.pop();
+        let way = Way {
+            closed: true,
+            ..USUAL
+        };
+        let ring = 2.0 * PI * PI * 20.0 * 9.0;
+        assert!(same(true_volume(&lathe(&points, way).body()), ring));
+        // A rod with a rounded rim, whose radius is 7 + sqrt(9 - z^2) at the height z of the rim.
+        let rounded = PI * (1500.0 + 147.0 + 31.5 * PI + 18.0);
+        assert!(same(true_volume(&capped(&rod()).body()), rounded));
+        // The taper below a rounded rim. Its cut-off cone is worked out from the two radii.
+        let points = tapered(12.0);
+        let ([a, low], [b, high]) = (points[0], points[1]);
+        let taper = PI * (high - low) * (a * a + a * b + b * b) / 3.0;
+        // The rim goes from 15 to 90 degrees.
+        let (sin, cos) = 15_f64.to_radians().sin_cos();
+        let from = 49.0 * 3.0 * sin + 21.0 * (PI / 12.0 + sin * cos) * 3.0;
+        let from = from + 27.0 * (sin - sin.powi(3) / 3.0);
+        let to = 147.0 + 63.0 * PI / 2.0 + 18.0;
+        let wanted = taper + PI * (to - from);
+        assert!(same(true_volume(&capped(&points).body()), wanted));
+        // A hollow in a box grows, so the body shrinks.
+        let mut made = ball(10.0);
+        turn_over(&mut made.shape);
+        made.add(&arc([0.0; 2], 20.0, -90.0, 90.0, 12), USUAL);
+        assert!(same(true_volume(&made.body()), 7.0 * whole));
+    }
+
+    /// The volume in a profile that is turned about the axis, added up from thin disks. `wide` is its
+    /// radius at a height.
+    fn disks(wide: impl Fn(f64) -> f64, from: f64, to: f64) -> f64 {
+        const STEPS: usize = 200_000;
+        let thin = (to - from) / STEPS as f64;
+        let radii = (0..STEPS).map(|i| wide(from + thin * (i as f64 + 0.5)));
+        radii.map(|radius| PI * radius * radius * thin).sum()
+    }
+
+    #[test]
+    fn a_barrel_has_the_center_of_its_profile_beyond_the_axis() {
+        let points = arc([-20.0, 0.0], 30.0, -30.0, 30.0, 6);
+        let body = capped(&points).body();
+        assert!(body.closed && body.cones.is_empty());
+        let found = only(&body);
+        assert!(close(found.ring_radius, -20.0) && close(found.profile_radius, 30.0));
+        assert!(close(found.profile_sweep, PI / 3.0) && found.sweep == TAU);
+        assert_eq!((found.rims.len(), found.faces.len()), (7, 6 * 24));
+        assert!(found.outward && !found.profile_from_file);
+        let wide = |z: f64| (900.0 - z * z).sqrt() - 20.0;
+        let whole = disks(wide, -15.0, 15.0);
+        assert!(same(volume(&body) + found.volume_change(), whole));
+        // With a waist in place of the belly, the center is outside, and it is part of a ring.
+        let mut points = arc([30.0, 0.0], 20.0, 150.0, 210.0, 6);
+        points.reverse();
+        let body = capped(&points).body();
+        assert!(body.closed);
+        let waist = only(&body);
+        assert!(close(waist.ring_radius, 30.0) && !waist.outward);
+        let wide = |z: f64| 30.0 - (400.0 - z * z).sqrt();
+        let whole = disks(wide, -10.0, 10.0);
+        assert!(same(volume(&body) + waist.volume_change(), whole));
+    }
+
+    #[test]
+    fn a_lemon_ends_in_a_point_at_both_ends() {
+        // The arc meets the axis at a height of 12.
+        let end = (5_f64 / 13.0).acos().to_degrees();
+        let body = lathe(&arc([-5.0, 0.0], 13.0, -end, end, 9), USUAL).body();
+        assert!(body.closed);
+        let found = only(&body);
+        assert!(close(found.ring_radius, -5.0) && close(found.profile_radius, 13.0));
+        assert_eq!((found.rims[0].len(), found.rims[9].len()), (1, 1));
+        assert_eq!(found.faces.len(), 9 * 24);
+        let whole = disks(|z| (169.0 - z * z).sqrt() - 5.0, -12.0, 12.0);
+        assert!(same(volume(&body) + found.volume_change(), whole));
+    }
+
+    #[test]
+    fn a_bulge_that_is_no_arc_stays_faceted() {
+        // Part of an ellipse, which is near a circle at its flat side.
+        for scale in [1.3, 0.8, 1.001] {
+            let points = arc([-20.0, 0.0], 30.0, -30.0, 30.0, 6).into_iter();
+            let points: Vec<_> = points.map(|[x, z]| [x, z * scale]).collect();
+            let body = capped(&points).body();
+            assert!(body.closed && body.turned.is_empty(), "{scale}");
+        }
+        // Uneven steps are not what SketchUp draws, unless the file states the arc.
+        let made = || {
+            let mut points = arc([-20.0, 0.0], 30.0, -30.0, 0.0, 3);
+            points.extend(arc([-20.0, 0.0], 30.0, 0.0, 30.0, 4).into_iter().skip(1));
+            capped(&points)
+        };
+        assert!(made().body().turned.is_empty());
+        let mut stated = made();
+        stated.profile_arcs((0, 7), [-20.0, 0.0]);
+        let body = stated.body();
+        let found = only(&body);
+        assert!(found.profile_from_file && close(found.ring_radius, -20.0));
     }
 
     /// The only surface of a body, after checks that hold for any.
@@ -2077,15 +2367,177 @@ mod tests {
 
     #[test]
     fn a_rim_beside_a_slope_can_not_take_its_arc() {
-        // The slope would have to be a true cone.
-        let mut points = rod();
-        points[0] = [12.0, 0.0];
-        let mut made = lathe(&points, USUAL);
-        made.cap(0, false);
-        made.cap(7, true);
-        let body = made.body();
+        // With a soft crease, the file has one surface go on over the rim.
+        let made = |hard: bool| {
+            let mut points = rod();
+            points[0] = [12.0, 0.0];
+            let mut made = lathe(&points, USUAL);
+            made.cap(0, false);
+            made.cap(7, true);
+            let rim = made.rims[1].clone();
+            for (i, &low) in rim.iter().enumerate() {
+                made.shape.edge(low, rim[(i + 1) % rim.len()]).soft = !hard;
+            }
+            made
+        };
+        let body = made(false).body();
         assert!(body.closed);
-        assert!(body.turned.is_empty() && body.cylinders.is_empty());
+        assert!(body.turned.is_empty() && body.cylinders.is_empty() && body.cones.is_empty());
+        // A hard one parts a true cone from the ring.
+        let body = made(true).body();
+        assert!(body.closed && body.cones.is_empty());
+        let [cone] = only(&body).beside_cones.as_slice() else {
+            panic!("{:?}", body.turned);
+        };
+        assert!(cone.outward && close(cone.widest().1, 12.0) && close(cone.height(), 15.0));
+        // One hard side is not enough.
+        let mut partly = made(false);
+        let (low, high) = (partly.rims[1][4], partly.rims[1][5]);
+        partly.shape.edge(low, high).soft = false;
+        assert!(partly.body().turned.is_empty());
+    }
+
+    /// The profile of a pin of radius 10 at the top, whose side leans out by 15 degrees and goes on
+    /// into a rim rounded by 3. The side is `long` along the slope.
+    fn tapered(long: f64) -> Vec<[f64; 2]> {
+        let rounded = arc([7.0, 15.0], 3.0, 15.0, 90.0, 5);
+        let (sin, cos) = 15_f64.to_radians().sin_cos();
+        let [x, z] = rounded[0];
+        let mut points = vec![[x + long * sin, z - long * cos]];
+        points.extend(rounded);
+        points
+    }
+
+    fn capped(points: &[[f64; 2]]) -> Lathe {
+        let mut made = lathe(points, USUAL);
+        made.cap(0, false);
+        made.cap(points.len() - 1, true);
+        made
+    }
+
+    #[test]
+    fn a_rounded_rim_may_go_on_into_a_taper() {
+        let body = capped(&tapered(12.0)).body();
+        assert!(body.closed && body.cones.is_empty() && body.cylinders.is_empty());
+        let found = only(&body);
+        assert!(close(found.ring_radius, 7.0) && close(found.profile_radius, 3.0));
+        assert_eq!((found.rims.len(), found.faces.len()), (6, 5 * 24));
+        assert!(found.outward && found.beside.is_empty());
+        let [cone] = found.beside_cones.as_slice() else {
+            panic!("{:?}", found.beside_cones);
+        };
+        assert!(cone.outward && close(cone.height(), 12.0 * 15_f64.to_radians().cos()));
+        assert_eq!((cone.faces.len(), cone.shared), (24, [false; 2]));
+        assert!(cone.faces.iter().all(|face| !found.faces.contains(face)));
+        // Both have the same corners on the rim between them.
+        let corners: Vec<Point> = found.rims.iter().flatten().copied().collect();
+        let ends = cone.rims.iter().flatten();
+        assert_eq!(ends.filter(|point| corners.contains(point)).count(), 24);
+    }
+
+    #[test]
+    fn a_taper_that_misses_the_direction_of_the_rim_stays_faceted() {
+        // Half a degree off, over a soft edge.
+        let mut points = tapered(12.0);
+        points[0][0] += 0.1;
+        let body = capped(&points).body();
+        assert!(body.closed);
+        assert!(body.turned.is_empty() && body.cones.is_empty());
+        // And so do two tapers with a soft crease, though one of them goes on into the rim.
+        let mut points = tapered(12.0);
+        let [x, z] = points[0];
+        points.insert(0, [x + 5.0, z - 8.0]);
+        let body = capped(&points).body();
+        assert!(body.closed);
+        assert!(body.turned.is_empty() && body.cones.is_empty());
+    }
+
+    #[test]
+    fn a_rounded_plumb_bob_has_a_cone_with_its_tip() {
+        // The cone opens by 45 degrees to each side, and the arc starts in that direction.
+        let half = 45_f64.to_radians().sin();
+        let center = [(14.0 - 3.0) * half, (14.0 + 3.0) * half];
+        let mut points = vec![[0.0; 2]];
+        points.extend(arc(center, 3.0, -45.0, 90.0, 9));
+        let mut made = lathe(&points, USUAL);
+        made.cap(points.len() - 1, true);
+        let body = made.body();
+        assert!(body.closed && body.cones.is_empty());
+        let found = only(&body);
+        let [cone] = found.beside_cones.as_slice() else {
+            panic!("{:?}", found.beside_cones);
+        };
+        assert!(cone.radii.contains(&0.0) && close(cone.height(), 14.0 * half));
+        assert_eq!((cone.faces.len(), found.faces.len()), (24, 9 * 24));
+    }
+
+    #[test]
+    fn a_ring_with_slanted_sides_is_found_wherever_the_file_starts() {
+        // As the ring with straight sides below, but turned by 30 degrees in its own plane.
+        let mut points = arc([20.0, 5.0], 2.0, 0.0, 180.0, 8);
+        points.extend(arc([20.0, 0.0], 2.0, 180.0, 360.0, 8));
+        let (sin, cos) = 30_f64.to_radians().sin_cos();
+        for point in &mut points {
+            let [x, z] = [point[0] - 20.0, point[1]];
+            *point = [20.0 + x * cos - z * sin, x * sin + z * cos];
+        }
+        let way = Way {
+            closed: true,
+            ..USUAL
+        };
+        for first in 0..points.len() {
+            points.rotate_left(1);
+            let body = lathe(&points, way).body();
+            assert_eq!(body.turned.len(), 2, "{first}");
+            let beside = body.turned.iter().map(|found| found.beside_cones.len());
+            assert_eq!(beside.sum::<usize>(), 2, "{first}");
+            assert!(body.cones.is_empty());
+            assert_eq!(body.turned[0].set, body.turned[1].set);
+            body.turned.iter().for_each(|found| sound(&body, found));
+        }
+    }
+
+    /// A slice of a ball of radius 10, from the angle `from` of the profile up to the pole, that goes
+    /// `sweep` radians around.
+    fn slice(from: f64, steps: usize, sweep: f64) -> Lathe {
+        let way = Way {
+            around: (sweep / (PI / 12.0)).round() as usize,
+            sweep,
+            ..USUAL
+        };
+        let mut made = lathe(&arc([0.0; 2], 10.0, from, 90.0, steps), way);
+        let mut start: Vec<usize> = made.rims.iter().map(|rim| rim[0]).collect();
+        let mut end: Vec<usize> = made.rims.iter().map(|rim| rim[rim.len() - 1]).collect();
+        if made.rims[0].len() > 1 {
+            let center = made.shape.corner([0.0; 3]);
+            let mut bottom: Vec<usize> = made.rims[0].iter().rev().copied().collect();
+            bottom.push(center);
+            made.shape.face(&[bottom]);
+            start.push(center);
+            end.push(center);
+        }
+        end.reverse();
+        made.shape.face(&[start]);
+        made.shape.face(&[end]);
+        made
+    }
+
+    #[test]
+    fn slices_of_a_ball_may_meet_at_its_axis() {
+        // Whole slices from pole to pole, one of them all but a slice, and an eighth of the ball.
+        for (from, steps, sweep) in [
+            (-90.0, 12, PI / 2.0),
+            (-90.0, 12, 1.5 * PI),
+            (0.0, 6, PI / 2.0),
+        ] {
+            let body = slice(from, steps, sweep).body();
+            assert!(body.closed);
+            let found = only(&body);
+            assert_eq!(found.ring_radius, 0.0);
+            assert!(close(found.sweep, sweep) && close(found.profile_radius, 10.0));
+            assert_eq!(found.rims.len(), steps + 1);
+            assert!(found.outward);
+        }
     }
 
     #[test]
@@ -2356,6 +2808,33 @@ mod tests {
     }
 
     #[test]
+    fn scaled_copies_keep_a_cone_with_its_rim_and_a_barrel() {
+        let scales = [
+            [2.0, 2.0, 2.0],
+            [-2.0, 2.0, 2.0],
+            [1.0, 1.0, 3.0],
+            [2.0, 1.0, 1.0],
+        ];
+        let doc = placed(capped(&tapered(12.0)), &scales);
+        let body = |i: usize| &doc.parts[doc.instances[i].part].bodies[0];
+        let long = 12.0 * 15_f64.to_radians().cos();
+        for copy in [0, 1] {
+            let found = only(body(copy));
+            let cone = &found.beside_cones[0];
+            assert!(close(found.ring_radius, 14.0) && close(cone.height(), 2.0 * long));
+            assert!(body(copy).cones.is_empty());
+        }
+        // A cone scaled along its axis is still one, but it can't be used without the rim.
+        for copy in [2, 3] {
+            assert!(body(copy).turned.is_empty() && body(copy).cones.is_empty());
+        }
+        let barrel = capped(&arc([-20.0, 0.0], 30.0, -30.0, 30.0, 6));
+        let doc = placed(barrel, &scales);
+        let found = only(&doc.parts[doc.instances[1].part].bodies[0]);
+        assert!(close(found.ring_radius, -40.0) && close(found.profile_radius, 60.0));
+    }
+
+    #[test]
     fn a_set_is_kept_whole_or_not_at_all() {
         let mut points = arc([7.0, 3.0], 3.0, -90.0, 0.0, 6);
         points.extend(arc([7.0, 15.0], 3.0, 0.0, 90.0, 6));
@@ -2384,6 +2863,9 @@ mod tests {
         assert!(clear([20.0, -50.0, 0.0], [20.0, 50.0, 0.0]));
         assert!(!clear([10.0, -50.0, 0.0], [10.0, 50.0, 0.0]));
         assert!(!clear([0.0; 3], [50.0, 1.0, 2.0]));
+        // On the axis there is nothing but the poles, which are the same on the true surface.
+        assert!(clear([0.0, 0.0, -10.0], [0.0, 0.0, 10.0]));
+        assert!(clear([0.0, 0.0, 10.0], [0.0, 0.0, 30.0]));
         // Not when there is no work left.
         let mut spent = usize::MAX;
         assert!(!found.clear_of(([0.0; 3], [1.0; 3]), gap, &mut spent));

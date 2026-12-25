@@ -301,6 +301,17 @@ fn round_surfaces_are_counted() {
         rims: [Vec::new(), Vec::new()],
         shared: [false; 2],
     };
+    let cone = Cone {
+        radii: [1.0, 0.0],
+        axis: [0.0, 0.0, 1.0],
+        centers: [[0.0; 3], [0.0, 0.0, 1.0]],
+        start: [1.0, 0.0, 0.0],
+        sweep: 1.0,
+        outward: true,
+        faces: Vec::new(),
+        rims: [Vec::new(), Vec::new()],
+        shared: [false; 2],
+    };
     let turned = |ring_radius, profile_from_file, beside| Turned {
         center: [0.0; 3],
         axis: [0.0, 0.0, 1.0],
@@ -316,6 +327,7 @@ fn round_surfaces_are_counted() {
         rims: Vec::new(),
         set: 0,
         beside,
+        beside_cones: vec![cone.clone()],
     };
     let body = Body {
         cylinders: vec![cylinder.clone()],
@@ -335,7 +347,7 @@ fn round_surfaces_are_counted() {
     };
     let text = describe::describe(&doc, false);
     for line in [
-        "Round surfaces among the faces: 2 cylinders, 0 cones, 1 part of a ball, 2 parts of rings",
+        "Round surfaces among the faces: 2 cylinders, 3 cones, 1 part of a ball, 2 parts of rings",
         "  Parts of balls and rings whose profile is worked out from corners: 1",
     ] {
         has_line(&text, line);

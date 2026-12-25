@@ -206,12 +206,13 @@ pub fn describe(doc: &Document, names: bool) -> String {
     let alone: usize = bodies().map(|body| body.cylinders.len()).sum();
     let beside: usize = turned().map(|turned| turned.beside.len()).sum();
     let cones: usize = bodies().map(|body| body.cones.len()).sum();
+    let beside_cones: usize = turned().map(|turned| turned.beside_cones.len()).sum();
     let balls = turned().filter(|turned| turned.ring_radius == 0.0).count();
     let worked_out = turned().filter(|turned| !turned.profile_from_file);
     line(format_args!(
         "Round surfaces among the faces: {}, {}, {}, {}",
         count(alone + beside, "cylinder", "cylinders"),
-        count(cones, "cone", "cones"),
+        count(cones + beside_cones, "cone", "cones"),
         count(balls, "part of a ball", "parts of balls"),
         count(turned().count() - balls, "part of a ring", "parts of rings"),
     ));

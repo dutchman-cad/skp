@@ -110,7 +110,7 @@ surface stays faceted, and nothing is lost.
 | `ANGLE` | 1e-6 radians | How far angles may be off: axes that are parallel, and arcs that cover what the faces do | No reason given |
 | `AT_END` | 1e-5 radians | Arcs that meet this near to where both end do not cross | No reason given |
 | `MOST_TURN` | 30 degrees | The most one facet may turn, so 12 sides to a full turn at least | So that a hexagon stays a hexagon |
-| `LEAST_TURN` | 0.001 radians | The least one facet may turn | Flatter ones are joined into one face elsewhere |
+| `LEAST_TURN` | 0.001 radians | The least one facet may turn. Also, how far a cone may be from the direction in which a ball or ring ends, over a soft edge | Flatter ones are joined into one face elsewhere |
 | `OFF_END` | 0.0001 mm | How far a face at the end may be from the plane of its arc | No reason given |
 | `LEAST_HEIGHT` in `cones.rs` | 0.001 of the larger radius | The least height of a cone | The corners of a flatter one are too near one plane to say which way its sides lean |
 | in `apart` in `turned.rs` | 0.0001 of the smaller radius, or a quarter of the gaps to the facets if that is more | Two round surfaces that can't be told apart in pieces of this size count as touching | No reason given |

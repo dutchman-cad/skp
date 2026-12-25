@@ -868,7 +868,7 @@ fn body(
         .collect::<Result<_, _>>()?;
     // Found on the final faces, while they still know their edges.
     let work = budget.cylinder_work.as_mut();
-    let (mut cylinders, cones) = work.map_or_else(Default::default, |work| {
+    let (mut cylinders, mut cones) = work.map_or_else(Default::default, |work| {
         cylinders::find(definition, &faces, &hollows, closed, work)
     });
     let turned = budget.turned_work.as_mut().map_or_else(Vec::new, |work| {
@@ -877,7 +877,7 @@ fn body(
             &faces,
             &hollows,
             closed,
-            (&mut cylinders, &cones),
+            (&mut cylinders, &mut cones),
             work,
         )
     });

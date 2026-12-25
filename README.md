@@ -177,11 +177,11 @@ used, they meet in the arc. When only one is, the caller must close the gap at t
 in its plane, between each straight side and its arc, as the slanted facets beside it can't take the
 arc. A caller that doesn't do that must leave faceted what has a shared rim. Only a hard edge is such
 a rim. Where it is soft or smooth, one surface goes on over it, as on a ball or a rounded rim made of
-rings, and both sides stay faceted. A cylinder without a shared rim is never left out for the sake of
-a cone: where the two could cross, only the cone stays faceted. Cones are held against other round
-surfaces by a coarser test than two cylinders, so some that are close but apart stay faceted too.
-SketchUp 3 files have no soft edges to go by, so neither cylinders nor
-cones are found in them.
+rings, and both sides stay faceted, unless they are part of a ball or a ring or go with one, as below.
+A cylinder without a shared rim is never left out for the sake of a cone: where the two could cross,
+only the cone stays faceted. Cones are held against other round surfaces by a coarser test than two
+cylinders, so some that are close but apart stay faceted too. SketchUp 3 files have no soft edges to
+go by, so neither cylinders nor cones are found in them.
 
 The same option reports balls, domes, O-rings, and rounded rims, whole or in part, in `Body::turned`:
 parts of spheres and tori, which SketchUp makes by turning an arc about an axis. Every rim has to be
@@ -193,13 +193,14 @@ from the exact corners: those of at least four rims have to lie on one circle, t
 radius, and with only four the steps have to be equal, as four rims of an egg can be on one circle
 too. `profile_from_file` is then false, for a caller that wants only what the file states.
 
-A rounded rim often runs into a cylinder or another rounded part with no flat face between. Those
-have the same `Turned::set`, and are used together or not at all. The cylinders among them are in
-`Turned::beside`, and not in `Body::cylinders`, where each can be used alone. When a rim runs into
-anything else that is not flat in its plane, such as a cone, nothing around that axis is reported.
-Also left out are surfaces that other edges or round surfaces of the body come close to, as the true
-surface could cross them, parts of a ball cut out like the slices of an orange, and profiles whose
-center is beyond the axis, as on a barrel.
+A rounded rim often runs into a cylinder, a cone, or another rounded part with no flat face between.
+Those have the same `Turned::set`, and are used together or not at all. The cylinders among them are
+in `Turned::beside`, and not in `Body::cylinders`, where each can be used alone. The cones are in
+`Turned::beside_cones` in the same way. A cone is there only where it goes on from the ball or ring
+without a crease, to 0.001 radians, or where the rim between them is a hard edge. When a rim runs into
+anything else that is not flat in its plane, or into a cone over a soft crease, none of them is part
+of a set. Also left out are surfaces that other edges or round surfaces of the body come close to, as
+the true surface could cross them, and profiles whose center is beyond the axis, as on a barrel.
 
 With `Options { slabs: true, ..Default::default() }`, `Body::slabs` says which closed bodies are
 outlines pushed along one direction, as most parts drawn in SketchUp are. The file does not keep how

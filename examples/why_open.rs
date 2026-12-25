@@ -1,6 +1,7 @@
 //! Says why each open body of some `.skp` files is open. Run it with
-//! `cargo run --release --example why_open -- <file or folder>...`, or through
-//! `tests/why_open.rs`.
+//! `cargo run --release --example why_open -- [--sew] [--cells] <file or folder>...`, or through
+//! `tests/why_open.rs`. `--sew` joins pieces stored in separate groups first, so that what is left
+//! are real gaps. `--cells` divides bodies with walls inside.
 //!
 //! Only the public API is used, so corners are matched by exact position, where the reader matches
 //! the file's own edges. A body with nothing wrong by position is reported as "same place, not
@@ -12,7 +13,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use dutchman_skp::{Body, Document, Face, Limits, OpenReason, Point};
+use dutchman_skp::{Body, Document, Face, Limits, OpenReason, Options, Point};
 
 /// Corners this close, but not in one place, look like a join that was missed.
 const NEAR: f64 = 0.1;
@@ -55,16 +56,26 @@ const NOT_SHARED: usize = 10;
 const SAME_DIRECTION: usize = 11;
 
 fn main() {
-    let paths: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
-    if paths.is_empty() {
-        eprintln!("usage: why_open <file or folder>...");
+    let mut options = Options::default();
+    let mut paths: Vec<PathBuf> = Vec::new();
+    let mut known = true;
+    for arg in std::env::args_os().skip(1) {
+        match arg.to_str() {
+            Some("--sew") => options.sew = true,
+            Some("--cells") => options.cells = true,
+            Some(other) if other.starts_with('-') => known = false,
+            _ => paths.push(arg.into()),
+        }
+    }
+    if paths.is_empty() || !known {
+        eprintln!("usage: why_open [--sew] [--cells] <file or folder>...");
         std::process::exit(2);
     }
-    report(&paths);
+    report(&paths, &options);
 }
 
 /// Prints the open bodies of every file named, or found in a folder named.
-pub fn report(paths: &[PathBuf]) {
+pub fn report(paths: &[PathBuf], options: &Options) {
     let mut files = Vec::new();
     for path in paths {
         if path.is_dir() {
@@ -75,7 +86,7 @@ pub fn report(paths: &[PathBuf]) {
     }
     files.sort();
     for file in &files {
-        one_file(file);
+        one_file(file, options);
     }
 }
 
@@ -105,12 +116,12 @@ struct Totals {
     main: [usize; REASONS.len()],
 }
 
-fn one_file(path: &Path) {
+fn one_file(path: &Path, options: &Options) {
     let name = path.display();
     let read = std::fs::read(path)
         .map_err(|e| e.to_string())
         .and_then(|bytes| {
-            dutchman_skp::read(&bytes, &Limits::default()).map_err(|e| e.to_string())
+            dutchman_skp::read_with(&bytes, &Limits::default(), options).map_err(|e| e.to_string())
         });
     let doc: Document = match read {
         Ok(doc) => doc,
@@ -123,6 +134,10 @@ fn one_file(path: &Path) {
         .chain(doc.instances.iter().map(|i| i.part))
     {
         placed[part] += 1;
+    }
+    if doc.sewn.pieces > 0 {
+        let (pieces, bodies) = (doc.sewn.pieces, doc.sewn.bodies);
+        println!("{name}: {pieces} pieces joined into {bodies} bodies");
     }
     let mut totals = Totals::default();
     for (part, placed) in doc.parts.iter().zip(placed) {

@@ -110,9 +110,10 @@ let met = |rims: &[Vec<Point>; 2], shared: [bool; 2]| {
 `Cylinder` says in its own documentation how to close the gap at such a rim instead.
 
 Parts of balls and rings with the same `Turned::set` go together, with the cylinders in
-`Turned::beside`. Those cylinders are not in `Body::cylinders`. The example uses every set, so it
-needs no check. To use only what the file states, leave out each set in which
-`Turned::profile_from_file` is false for one.
+`Turned::beside` and the cones in `Turned::beside_cones`. Those are not in `Body::cylinders` and
+`Body::cones`, and `shared` is never set on them. The example uses every set, so it needs no check. To
+use only what the file states, leave out each set in which `Turned::profile_from_file` is false for
+one.
 
 `Cylinder::volume_change` and `Cone::volume_change` say how much the volume of the body grows. For a
 hole, that is below zero.

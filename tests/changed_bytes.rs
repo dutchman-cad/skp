@@ -429,6 +429,9 @@ fn check_round(body: &Body) -> Result<(), String> {
     let cylinders = body.cylinders.iter().chain(beside);
     let faces = cylinders.clone().map(|cylinder| &cylinder.faces);
     let faces = faces.chain(body.turned.iter().map(|turned| &turned.faces));
+    let beside = body.turned.iter().flat_map(|turned| &turned.beside_cones);
+    let cones = body.cones.iter().chain(beside);
+    let faces = faces.chain(cones.clone().map(|cone| &cone.faces));
     for &face in faces.flatten() {
         ensure(face < count, "a round surface of a missing face")?;
         ensure(!standing[face], "a face on two round surfaces")?;
@@ -437,6 +440,14 @@ fn check_round(body: &Body) -> Result<(), String> {
     let round = |radius: f64| radius.is_finite() && radius > 0.0;
     for cylinder in cylinders {
         ensure(round(cylinder.radius), "a cylinder without a radius")?;
+    }
+    for cone in cones {
+        let [from, to] = cone.radii;
+        let tip = |radius: f64| radius == 0.0;
+        ensure(
+            (round(from) || tip(from)) && (round(to) || tip(to)) && from != to,
+            "a cone without two radii",
+        )?;
     }
     for turned in &body.turned {
         ensure(round(turned.profile_radius), "a profile without a radius")?;

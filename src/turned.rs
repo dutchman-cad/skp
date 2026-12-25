@@ -11,7 +11,7 @@ use openskp::{Definition, EntityId};
 use crate::cones::{self, Cone};
 use crate::cylinders::{
     self, circle, covers, fits_beside, flat, pick, plus, spend, turn, unit, walk, Circle, Cylinder,
-    Facet, ANGLE, AT_END, LEAST_TURN, MOST_TURN, NEAR, OFF_END,
+    Facet, Strip, ANGLE, AT_END, LEAST_TURN, MOST_TURN, NEAR, OFF_END,
 };
 use crate::map::{area_vector, cross, dot, length, minus, Bounded, Side};
 use crate::Point;
@@ -24,18 +24,24 @@ use crate::Point;
 ///
 /// The faces it stands for stay in the body as they are, so it can be ignored. Surfaces with the
 /// same [`Turned::set`] share a rim that no flat face lies along, so they are used together, or none
-/// of them is. Each set can be used or left on its own, whatever is done with other sets and with
-/// [`Body::cylinders`](crate::Body::cylinders).
+/// of them is. Each set can be used or left on its own, whatever is done with other sets, with
+/// [`Body::cylinders`](crate::Body::cylinders), and with [`Body::cones`](crate::Body::cones).
 ///
-/// To use a set, put each true surface in place of its faces, those in [`Turned::beside`] included.
-/// Then change the straight sides in every other face of the body that a surface of the set ends on:
+/// To use a set, put each true surface in place of its faces, those in [`Turned::beside`] and
+/// [`Turned::beside_cones`] included. Then change the straight sides in every other face of the body
+/// that a surface of the set ends on:
 ///
 /// - Between neighboring points of the first or the last of [`Turned::rims`], or of a rim of a
-///   cylinder in `beside`, comes the arc about the axis.
+///   cylinder or a cone beside it, comes the arc about the axis.
 /// - Where the sweep is not a full turn, between the first points of two neighboring rims, and
 ///   between the last points, comes the arc of the profile.
 ///
 /// A hard line along a rim parts one ball into two surfaces of one set.
+///
+/// A cone is in a set only where it goes on from the ball or ring without a crease, or where the rim
+/// between them is a hard edge. A soft crease says that one surface goes on over it, which these two
+/// are not, and then all of them stay faceted. So do two cones, or a cone and a cylinder, with a soft
+/// rim between them.
 ///
 /// All of these faces lie in the plane of the arc they get, so they stay flat, and a closed body
 /// stays watertight.
@@ -97,13 +103,16 @@ pub struct Turned {
     /// Cylinders that belong to the set, each with one surface of it only. They are not in
     /// [`Body::cylinders`](crate::Body::cylinders), as they can't be used without the set.
     pub beside: Vec<Cylinder>,
+    /// Cones that belong to the set, likewise. They are not in [`Body::cones`](crate::Body::cones).
+    pub beside_cones: Vec<Cone>,
 }
 
 impl Turned {
-    /// All corners on the rims, those of the cylinders beside it included.
+    /// All corners on the rims, those of the cylinders and cones beside it included.
     pub(crate) fn points(&self) -> impl Iterator<Item = &Point> {
         let beside = self.beside.iter().flat_map(|cylinder| &cylinder.rims);
-        self.rims.iter().chain(beside).flatten()
+        let cones = self.beside_cones.iter().flat_map(|cone| &cone.rims);
+        self.rims.iter().chain(beside).chain(cones).flatten()
     }
 
     /// The same surface moved by the linear map `apply`, which must not mirror, or nothing when that
@@ -120,6 +129,7 @@ impl Turned {
             return None;
         }
         let beside = self.beside.iter().map(|c| c.transformed(&apply));
+        let cones = self.beside_cones.iter().map(|c| c.transformed(&apply));
         let rims = self.rims.iter();
         Some(Turned {
             center: apply(self.center),
@@ -132,6 +142,7 @@ impl Turned {
                 .map(|rim| rim.iter().map(|&point| apply(point)).collect())
                 .collect(),
             beside: beside.collect::<Option<_>>()?,
+            beside_cones: cones.collect::<Option<_>>()?,
             ..*self
         })
     }
@@ -148,9 +159,16 @@ impl Turned {
                 ..cylinder.clone()
             })
         });
+        let cones = self.beside_cones.iter().map(|cone| {
+            Some(Cone {
+                faces: moved(&cone.faces)?,
+                ..cone.clone()
+            })
+        });
         Some(Turned {
             faces: moved(&self.faces)?,
             beside: beside.collect::<Option<_>>()?,
+            beside_cones: cones.collect::<Option<_>>()?,
             ..self.clone()
         })
     }
@@ -160,6 +178,9 @@ impl Turned {
         self.outward = !self.outward;
         for cylinder in &mut self.beside {
             cylinder.outward = !cylinder.outward;
+        }
+        for cone in &mut self.beside_cones {
+            cone.outward = !cone.outward;
         }
     }
 
@@ -171,6 +192,7 @@ impl Turned {
             + size_of_val(self.faces.as_slice())
             + rims.sum::<usize>()
             + self.beside.iter().map(Cylinder::bytes).sum::<usize>()
+            + self.beside_cones.iter().map(Cone::bytes).sum::<usize>()
     }
 
     /// Where a point is from the center of the profile, in the plane through it and the axis: away
@@ -232,9 +254,27 @@ impl Turned {
         past(from).min(past(from + sweep))
     }
 
+    /// Whether the line from `p` to `q` is on the axis, and passes no pole. It may end at one, as
+    /// where a slice is cut out of a ball. The facets and the true surface are on the axis at their
+    /// poles only.
+    fn inside_on_axis(&self, p: Point, q: Point) -> bool {
+        let near = self.profile_radius * NEAR;
+        let along = |point: Point| dot(minus(point, self.center), self.axis);
+        let off = |point: Point| length(flat(minus(point, self.center), self.axis)) > near;
+        if off(p) || off(q) {
+            return false;
+        }
+        let (low, high) = (along(p).min(along(q)), along(p).max(along(q)));
+        let mut poles = self.rims.iter().filter(|rim| rim.len() == 1).flatten();
+        poles.all(|&pole| along(pole) <= low + near || along(pole) >= high - near)
+    }
+
     /// Whether the line from `p` to `q` surely stays out of the space within `gap` of this surface,
     /// where the facets and the true surface are.
     fn clear_of(&self, (p, q): (Point, Point), gap: f64, work: &mut usize) -> bool {
+        if self.inside_on_axis(p, q) {
+            return true;
+        }
         let least = self.profile_radius * NEAR;
         let mut pieces = vec![(p, q)];
         while let Some((p, q)) = pieces.pop() {
@@ -897,6 +937,7 @@ type Way<'a> = &'a dyn Fn(&[Cell]) -> Option<Cell>;
 enum Piece {
     Turned(Turned),
     Cylinder(Cylinder),
+    Cone(Cone),
 }
 
 impl Piece {
@@ -904,6 +945,7 @@ impl Piece {
         match self {
             Piece::Turned(turned) => Round::Turned(turned),
             Piece::Cylinder(cylinder) => Round::Cylinder(cylinder),
+            Piece::Cone(cone) => Round::Cone(cone),
         }
     }
 
@@ -911,6 +953,7 @@ impl Piece {
         match self {
             Piece::Turned(turned) => &turned.faces,
             Piece::Cylinder(cylinder) => &cylinder.faces,
+            Piece::Cone(cone) => &cone.faces,
         }
     }
 }
@@ -926,6 +969,8 @@ struct Grid {
     rims: Vec<[f64; 2]>,
     /// By strip: whether every edge of the rim it starts from is soft or smooth.
     soft: Vec<bool>,
+    /// Likewise, whether none is.
+    hard: Vec<bool>,
     full: bool,
     covered: f64,
     closed: bool,
@@ -982,10 +1027,15 @@ impl Grid {
             let mut chords = strip.iter().map(|cell| cell.chord(0));
             chords.all(|edge| edge.is_some_and(|edge| faces.soft(edge)))
         });
+        let hard = strips.iter().map(|strip| {
+            let mut chords = strip.iter().filter_map(|cell| cell.chord(0));
+            !chords.any(|edge| faces.soft(edge))
+        });
         Some(Grid {
             axis,
             base,
             soft: soft.collect(),
+            hard: hard.collect(),
             strips,
             rims,
             full: first.full,
@@ -1065,58 +1115,96 @@ impl Grid {
 
     fn pieces_from(&self, faces: &Faces, first: usize, work: &mut usize) -> Option<Vec<Piece>> {
         let last = first + self.strips.len();
-        let mut out = Vec::new();
+        let mut out: Vec<Piece> = Vec::new();
         let mut at = first;
         while at < last {
             let end = self.reach(at, last);
             let turned = end.and_then(|end| Some((end, self.turned(faces, (at, end), work)?)));
-            if let Some((end, turned)) = turned {
-                out.push(Piece::Turned(turned));
-                at = end;
-            } else {
-                out.push(Piece::Cylinder(self.cylinder(faces, at, work)?));
-                at += 1;
+            let (end, piece) = match turned {
+                Some((end, turned)) => (end, Piece::Turned(turned)),
+                None => (at + 1, self.straight(faces, at, work)?),
+            };
+            // Asked at once, so that a long soft row that is no arc is not gone over from each rim.
+            if out.last().is_some_and(|old| !self.joins(at, old, &piece)) {
+                return None;
             }
+            out.push(piece);
+            at = end;
         }
-        Some(out)
+        let around = out.last().zip(out.first()).filter(|_| self.closed);
+        let joins = around.is_none_or(|(old, new)| self.joins(last, old, new));
+        joins.then_some(out)
     }
 
-    /// The cylinder that one strip stands for.
-    fn cylinder(&self, faces: &Faces, at: usize, work: &mut usize) -> Option<Cylinder> {
+    /// Whether what the file says of the rim at `index`, between two pieces, fits them. A soft or
+    /// smooth edge says that one surface goes on over it, so there a cone may only go on from a ball
+    /// or a ring, in the direction in which that ends.
+    fn joins(&self, index: usize, before: &Piece, after: &Piece) -> bool {
+        let hard = self.hard.get(index % self.hard.len().max(1));
+        if hard.copied().unwrap_or(false) {
+            return true;
+        }
+        let rims = [index.checked_sub(1), Some(index), Some(index + 1)];
+        let [Some(low), Some(rim), Some(high)] = rims.map(|at| self.rim(at?)) else {
+            return false;
+        };
+        match (before, after) {
+            (Piece::Turned(turned), Piece::Cone(_)) => self.goes_on(turned, [low, rim, high]),
+            (Piece::Cone(_), Piece::Turned(turned)) => self.goes_on(turned, [high, rim, low]),
+            (Piece::Cone(_), _) | (_, Piece::Cone(_)) => false,
+            _ => true,
+        }
+    }
+
+    /// Whether the line from `rim`, the last one of `turned`, to `next` has the direction in which
+    /// its profile ends there. `own` is the rim before that one. A turn that is too small to part two
+    /// facets counts as none.
+    fn goes_on(&self, turned: &Turned, [own, rim, next]: [[f64; 2]; 3]) -> bool {
+        let up = dot(minus(turned.center, self.base), self.axis);
+        let from = |[x, y]: [f64; 2], [a, b]: [f64; 2]| [x - a, y - b];
+        let along = |[a, b]: [f64; 2], [x, y]: [f64; 2]| a * x + b * y;
+        let (out, on) = (from(rim, [turned.ring_radius, up]), from(next, rim));
+        let most = LEAST_TURN * along(out, out).sqrt() * along(on, on).sqrt();
+        along(out, on).abs() <= most && along(from(own, rim), on) < 0.0
+    }
+
+    /// The cylinder or cone that one strip stands for.
+    fn straight(&self, faces: &Faces, at: usize, work: &mut usize) -> Option<Piece> {
         let at = at % self.strips.len().max(1);
         let strip = self.strips.get(at)?;
-        let [End::Arc(low), End::Arc(high)] = strip.first()?.ends else {
-            return None;
-        };
-        let mut joined = [
+        let joined = [
             self.closed || at > 0,
             self.closed || at + 1 < self.strips.len(),
         ];
-        if low > high {
-            joined.reverse();
-        }
+        let first = strip.first()?;
+        let ([low, high], [[from, _], [to, _]]) = (first.ends, first.corners);
+        let end = |end: End, point: Point| match end {
+            End::Arc(id) => cylinders::End::arc(faces.definition, id),
+            End::Pole(_) => Some(cylinders::End::tip(point)),
+        };
         let facets = strip.iter().map(|cell| {
-            let (None, [Some(one), Some(two)]) = (cell.other, cell.chords) else {
-                return None;
-            };
             let soft = cell.generators.iter().all(|&edge| faces.soft(edge));
             soft.then_some(Facet {
                 face: cell.face,
-                second: None,
-                chords: if low < high { [one, two] } else { [two, one] }.map(Some),
+                second: cell.other,
+                chords: cell.chords,
                 generators: cell.generators,
             })
         });
         let facets = facets.collect::<Option<Vec<_>>>()?;
-        cylinders::cylinder(
+        let found = cylinders::strip(
             faces.definition,
-            (low.min(high), low.max(high)),
+            [end(low, from)?, end(high, to)?],
             &facets,
             &faces.all,
             &faces.uses,
             (faces.closed, joined),
             work,
-        )
+        )?;
+        Some(match found {
+            Strip::Cylinder(cylinder) => Piece::Cylinder(cylinder),
+            Strip::Cone(cone) => Piece::Cone(cone),
+        })
     }
 
     /// The sphere or torus that the strips from the rim `from` to the rim `to` stand for, when every
@@ -1234,6 +1322,7 @@ impl Grid {
             rims: corners,
             set: 0,
             beside: Vec::new(),
+            beside_cones: Vec::new(),
         })
     }
 
@@ -1450,6 +1539,7 @@ impl Set {
         self.pieces.iter().enumerate().all(|(index, piece)| {
             let turned = match piece {
                 Piece::Cylinder(cylinder) => return cylinder.clear_of(near, work),
+                Piece::Cone(cone) => return cone.clear_of(near, work),
                 Piece::Turned(turned) => turned,
             };
             let gap = turned.gap();
@@ -1465,14 +1555,14 @@ impl Set {
 }
 
 /// The parts of balls and rings among the faces of one body, whose cylinders and cones are already
-/// found. A cylinder that turns out to go with one of them is taken out of `cylinders`, as no face
-/// may be in two surfaces. `work` counts over the whole file.
+/// found. A cylinder or cone that turns out to go with one of them is taken out of `cylinders` or
+/// `cones`, as no face may be in two surfaces. `work` counts over the whole file.
 pub(crate) fn find(
     definition: &Definition,
     faces: &[Bounded],
     cavities: &[Vec<Bounded>],
     closed: bool,
-    (cylinders, cones): (&mut Vec<Cylinder>, &[Cone]),
+    (cylinders, cones): (&mut Vec<Cylinder>, &mut Vec<Cone>),
     work: &mut usize,
 ) -> Vec<Turned> {
     if definition.arcs.is_empty() {
@@ -1527,26 +1617,35 @@ pub(crate) fn find(
             continue;
         }
         let first = out.len();
-        // Those before the first surface that is no cylinder.
-        let mut waiting = Vec::new();
+        // Those before the first part of a ball or a ring.
+        let (mut waiting, mut pointed) = (Vec::new(), Vec::new());
         for piece in set.pieces {
             match piece {
                 Piece::Turned(mut turned) => {
                     turned.set = number;
                     turned.beside.append(&mut waiting);
+                    turned.beside_cones.append(&mut pointed);
                     out.push(turned);
                 }
                 Piece::Cylinder(cylinder) => match out.get_mut(first..).and_then(<[_]>::last_mut) {
                     Some(turned) => turned.beside.push(cylinder),
                     None => waiting.push(cylinder),
                 },
+                Piece::Cone(cone) => match out.get_mut(first..).and_then(<[_]>::last_mut) {
+                    Some(turned) => turned.beside_cones.push(cone),
+                    None => pointed.push(cone),
+                },
             }
         }
         number += 1;
     }
-    let beside = out.iter().flat_map(|turned| &turned.beside);
-    let taken: HashSet<usize> = beside.flat_map(|one| &one.faces).copied().collect();
+    let mut taken: HashSet<usize> = HashSet::new();
+    for turned in &out {
+        taken.extend(turned.beside.iter().flat_map(|one| &one.faces));
+        taken.extend(turned.beside_cones.iter().flat_map(|one| &one.faces));
+    }
     cylinders.retain(|one| !one.faces.iter().any(|face| taken.contains(face)));
+    cones.retain(|one| !one.faces.iter().any(|face| taken.contains(face)));
     out
 }
 
@@ -1593,13 +1692,14 @@ fn clashing(
     let within = pieces.filter_map(|piece| match piece {
         Piece::Turned(_) => None,
         Piece::Cylinder(cylinder) => Some(&cylinder.faces),
+        Piece::Cone(cone) => Some(&cone.faces),
     });
     let within: HashSet<usize> = within.flatten().copied().collect();
-    let alone = cylinders.iter();
-    let alone = alone.filter(|one| !one.faces.iter().any(|face| within.contains(face)));
-    let alone = alone.map(Round::Cylinder);
-    let alone = alone.chain(cones.iter().map(Round::Cone));
-    items.extend(alone.map(|round| Item::new(None, round)));
+    let apart = |faces: &[usize]| !faces.iter().any(|face| within.contains(face));
+    let alone = cylinders.iter().filter(|one| apart(&one.faces));
+    items.extend(alone.map(|one| Item::new(None, Round::Cylinder(one))));
+    let alone = cones.iter().filter(|one| apart(&one.faces));
+    items.extend(alone.map(|one| Item::new(None, Round::Cone(one))));
     // Only those whose boxes meet can cross. In order of the low side along x, each needs to be held
     // against the ones that start before it ends.
     items.sort_by(|a, b| pick(a.low, 0).total_cmp(&pick(b.low, 0)));
@@ -1648,8 +1748,12 @@ fn clashing(
                     }
                     cones::may_cross(a, b)
                 }
-                // Neither is in a set.
-                (Round::Cone(_), Round::Cone(_)) => false,
+                (Round::Cone(a), Round::Cone(b)) => {
+                    if !spend(work, a.faces.len().saturating_add(b.faces.len())) {
+                        return None;
+                    }
+                    cones::both_may_cross(a, b)
+                }
             };
             for (set, _) in [one.at, two.at].into_iter().flatten().filter(|_| clash) {
                 if let Some(slot) = out.get_mut(set) {
@@ -2077,15 +2181,177 @@ mod tests {
 
     #[test]
     fn a_rim_beside_a_slope_can_not_take_its_arc() {
-        // The slope would have to be a true cone.
-        let mut points = rod();
-        points[0] = [12.0, 0.0];
-        let mut made = lathe(&points, USUAL);
-        made.cap(0, false);
-        made.cap(7, true);
-        let body = made.body();
+        // With a soft crease, the file has one surface go on over the rim.
+        let made = |hard: bool| {
+            let mut points = rod();
+            points[0] = [12.0, 0.0];
+            let mut made = lathe(&points, USUAL);
+            made.cap(0, false);
+            made.cap(7, true);
+            let rim = made.rims[1].clone();
+            for (i, &low) in rim.iter().enumerate() {
+                made.shape.edge(low, rim[(i + 1) % rim.len()]).soft = !hard;
+            }
+            made
+        };
+        let body = made(false).body();
         assert!(body.closed);
-        assert!(body.turned.is_empty() && body.cylinders.is_empty());
+        assert!(body.turned.is_empty() && body.cylinders.is_empty() && body.cones.is_empty());
+        // A hard one parts a true cone from the ring.
+        let body = made(true).body();
+        assert!(body.closed && body.cones.is_empty());
+        let [cone] = only(&body).beside_cones.as_slice() else {
+            panic!("{:?}", body.turned);
+        };
+        assert!(cone.outward && close(cone.widest().1, 12.0) && close(cone.height(), 15.0));
+        // One hard side is not enough.
+        let mut partly = made(false);
+        let (low, high) = (partly.rims[1][4], partly.rims[1][5]);
+        partly.shape.edge(low, high).soft = false;
+        assert!(partly.body().turned.is_empty());
+    }
+
+    /// The profile of a pin of radius 10 at the top, whose side leans out by 15 degrees and goes on
+    /// into a rim rounded by 3. The side is `long` along the slope.
+    fn tapered(long: f64) -> Vec<[f64; 2]> {
+        let rounded = arc([7.0, 15.0], 3.0, 15.0, 90.0, 5);
+        let (sin, cos) = 15_f64.to_radians().sin_cos();
+        let [x, z] = rounded[0];
+        let mut points = vec![[x + long * sin, z - long * cos]];
+        points.extend(rounded);
+        points
+    }
+
+    fn capped(points: &[[f64; 2]]) -> Lathe {
+        let mut made = lathe(points, USUAL);
+        made.cap(0, false);
+        made.cap(points.len() - 1, true);
+        made
+    }
+
+    #[test]
+    fn a_rounded_rim_may_go_on_into_a_taper() {
+        let body = capped(&tapered(12.0)).body();
+        assert!(body.closed && body.cones.is_empty() && body.cylinders.is_empty());
+        let found = only(&body);
+        assert!(close(found.ring_radius, 7.0) && close(found.profile_radius, 3.0));
+        assert_eq!((found.rims.len(), found.faces.len()), (6, 5 * 24));
+        assert!(found.outward && found.beside.is_empty());
+        let [cone] = found.beside_cones.as_slice() else {
+            panic!("{:?}", found.beside_cones);
+        };
+        assert!(cone.outward && close(cone.height(), 12.0 * 15_f64.to_radians().cos()));
+        assert_eq!((cone.faces.len(), cone.shared), (24, [false; 2]));
+        assert!(cone.faces.iter().all(|face| !found.faces.contains(face)));
+        // Both have the same corners on the rim between them.
+        let corners: Vec<Point> = found.rims.iter().flatten().copied().collect();
+        let ends = cone.rims.iter().flatten();
+        assert_eq!(ends.filter(|point| corners.contains(point)).count(), 24);
+    }
+
+    #[test]
+    fn a_taper_that_misses_the_direction_of_the_rim_stays_faceted() {
+        // Half a degree off, over a soft edge.
+        let mut points = tapered(12.0);
+        points[0][0] += 0.1;
+        let body = capped(&points).body();
+        assert!(body.closed);
+        assert!(body.turned.is_empty() && body.cones.is_empty());
+        // And so do two tapers with a soft crease, though one of them goes on into the rim.
+        let mut points = tapered(12.0);
+        let [x, z] = points[0];
+        points.insert(0, [x + 5.0, z - 8.0]);
+        let body = capped(&points).body();
+        assert!(body.closed);
+        assert!(body.turned.is_empty() && body.cones.is_empty());
+    }
+
+    #[test]
+    fn a_rounded_plumb_bob_has_a_cone_with_its_tip() {
+        // The cone opens by 45 degrees to each side, and the arc starts in that direction.
+        let half = 45_f64.to_radians().sin();
+        let center = [(14.0 - 3.0) * half, (14.0 + 3.0) * half];
+        let mut points = vec![[0.0; 2]];
+        points.extend(arc(center, 3.0, -45.0, 90.0, 9));
+        let mut made = lathe(&points, USUAL);
+        made.cap(points.len() - 1, true);
+        let body = made.body();
+        assert!(body.closed && body.cones.is_empty());
+        let found = only(&body);
+        let [cone] = found.beside_cones.as_slice() else {
+            panic!("{:?}", found.beside_cones);
+        };
+        assert!(cone.radii.contains(&0.0) && close(cone.height(), 14.0 * half));
+        assert_eq!((cone.faces.len(), found.faces.len()), (24, 9 * 24));
+    }
+
+    #[test]
+    fn a_ring_with_slanted_sides_is_found_wherever_the_file_starts() {
+        // As the ring with straight sides below, but turned by 30 degrees in its own plane.
+        let mut points = arc([20.0, 5.0], 2.0, 0.0, 180.0, 8);
+        points.extend(arc([20.0, 0.0], 2.0, 180.0, 360.0, 8));
+        let (sin, cos) = 30_f64.to_radians().sin_cos();
+        for point in &mut points {
+            let [x, z] = [point[0] - 20.0, point[1]];
+            *point = [20.0 + x * cos - z * sin, x * sin + z * cos];
+        }
+        let way = Way {
+            closed: true,
+            ..USUAL
+        };
+        for first in 0..points.len() {
+            points.rotate_left(1);
+            let body = lathe(&points, way).body();
+            assert_eq!(body.turned.len(), 2, "{first}");
+            let beside = body.turned.iter().map(|found| found.beside_cones.len());
+            assert_eq!(beside.sum::<usize>(), 2, "{first}");
+            assert!(body.cones.is_empty());
+            assert_eq!(body.turned[0].set, body.turned[1].set);
+            body.turned.iter().for_each(|found| sound(&body, found));
+        }
+    }
+
+    /// A slice of a ball of radius 10, from the angle `from` of the profile up to the pole, that goes
+    /// `sweep` radians around.
+    fn slice(from: f64, steps: usize, sweep: f64) -> Lathe {
+        let way = Way {
+            around: (sweep / (PI / 12.0)).round() as usize,
+            sweep,
+            ..USUAL
+        };
+        let mut made = lathe(&arc([0.0; 2], 10.0, from, 90.0, steps), way);
+        let mut start: Vec<usize> = made.rims.iter().map(|rim| rim[0]).collect();
+        let mut end: Vec<usize> = made.rims.iter().map(|rim| rim[rim.len() - 1]).collect();
+        if made.rims[0].len() > 1 {
+            let center = made.shape.corner([0.0; 3]);
+            let mut bottom: Vec<usize> = made.rims[0].iter().rev().copied().collect();
+            bottom.push(center);
+            made.shape.face(&[bottom]);
+            start.push(center);
+            end.push(center);
+        }
+        end.reverse();
+        made.shape.face(&[start]);
+        made.shape.face(&[end]);
+        made
+    }
+
+    #[test]
+    fn slices_of_a_ball_may_meet_at_its_axis() {
+        // Whole slices from pole to pole, one of them all but a slice, and an eighth of the ball.
+        for (from, steps, sweep) in [
+            (-90.0, 12, PI / 2.0),
+            (-90.0, 12, 1.5 * PI),
+            (0.0, 6, PI / 2.0),
+        ] {
+            let body = slice(from, steps, sweep).body();
+            assert!(body.closed);
+            let found = only(&body);
+            assert_eq!(found.ring_radius, 0.0);
+            assert!(close(found.sweep, sweep) && close(found.profile_radius, 10.0));
+            assert_eq!(found.rims.len(), steps + 1);
+            assert!(found.outward);
+        }
     }
 
     #[test]
@@ -2384,6 +2650,10 @@ mod tests {
         assert!(clear([20.0, -50.0, 0.0], [20.0, 50.0, 0.0]));
         assert!(!clear([10.0, -50.0, 0.0], [10.0, 50.0, 0.0]));
         assert!(!clear([0.0; 3], [50.0, 1.0, 2.0]));
+        // On the axis there is nothing but the poles.
+        assert!(clear([0.0, 0.0, -10.0], [0.0, 0.0, 10.0]));
+        assert!(clear([0.0, 0.0, 10.0], [0.0, 0.0, 30.0]));
+        assert!(!clear([0.0, 0.0, -10.0], [0.0, 0.0, 10.1]));
         // Not when there is no work left.
         let mut spent = usize::MAX;
         assert!(!found.clear_of(([0.0; 3], [1.0; 3]), gap, &mut spent));

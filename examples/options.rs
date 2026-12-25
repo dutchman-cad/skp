@@ -207,9 +207,11 @@ pub fn rounds(body: &Body) -> Rounds<'_> {
 pub fn flat_faces(body: &Body, rounds: &Rounds) -> Option<Vec<Vec<Path>>> {
     let beside = rounds.turned.iter().flat_map(|turned| &turned.beside);
     let cylinders = || rounds.cylinders.iter().copied().chain(beside.clone());
+    let beside_cones = rounds.turned.iter().flat_map(|turned| &turned.beside_cones);
+    let cones = || rounds.cones.iter().copied().chain(beside_cones.clone());
     let mut replaced: HashSet<usize> = HashSet::new();
     replaced.extend(cylinders().flat_map(|cylinder| &cylinder.faces));
-    replaced.extend(rounds.cones.iter().flat_map(|cone| &cone.faces));
+    replaced.extend(cones().flat_map(|cone| &cone.faces));
     replaced.extend(rounds.turned.iter().flat_map(|turned| &turned.faces));
 
     let mut arcs = Arcs::default();
@@ -218,7 +220,7 @@ pub fn flat_faces(body: &Body, rounds: &Rounds) -> Option<Vec<Vec<Path>>> {
             arcs.add(rim, center, cylinder.axis, is_full(cylinder.sweep));
         }
     }
-    for cone in &rounds.cones {
+    for cone in cones() {
         for (rim, center) in cone.rims.iter().zip(cone.centers) {
             arcs.add(rim, center, cone.axis, is_full(cone.sweep));
         }
@@ -339,7 +341,10 @@ fn print_bodies(doc: &Document) {
         others += 1;
         flat += flat_faces(body, &rounds).map_or(0, |faces| faces.len());
         let used = rounds.cylinders.len() + rounds.cones.len();
-        round += used + rounds.turned.len();
+        round += used;
+        for turned in rounds.turned {
+            round += 1 + turned.beside.len() + turned.beside_cones.len();
+        }
         faceted += body.cylinders.len() + body.cones.len() - used;
     }
     println!("Bodies to push: {pushed}, in {levels} levels, of {volume:.2} cubic mm");

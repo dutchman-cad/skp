@@ -139,6 +139,9 @@ pub struct Saved<'a> {
     pub hidden: &'a [u32],
     pub hidden_tags: &'a [u32],
     pub hidden_folders: &'a [u32],
+    /// The section planes that cut. `None` leaves out the record, and a file has it empty when no
+    /// plane does.
+    pub cutting: Option<&'a [u32]>,
 }
 
 /// The scenes of a model, with the ID of the selected one.
@@ -149,6 +152,7 @@ pub fn scenes(selected: u32, scenes: &[Saved]) -> Vec<u8> {
             record(0xDC05, &number(0xDE05, scene.id)),
             record(0x556F, scene.name.as_bytes()),
         ];
+        let cutting = scene.cutting.map(|ids| record(0x5171, &listed(ids)));
         let parts = [
             number(0x4971, scene.flags),
             record(0x546F, &head.concat()),
@@ -156,6 +160,7 @@ pub fn scenes(selected: u32, scenes: &[Saved]) -> Vec<u8> {
             record(0x4B71, &listed(scene.hidden)),
             record(0x5071, &listed(scene.hidden_tags)),
             record(0x5971, &listed(scene.hidden_folders)),
+            cutting.unwrap_or_default(),
         ];
         list.extend(record(0x4871, &parts.concat()));
     }

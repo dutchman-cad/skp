@@ -19,7 +19,7 @@ mod common;
 use common::{number, pack, record, shape, Entry, Polygon, Saved, HEADER};
 use dutchman_skp::{
     read_with, AttributeSet, Body, DimensionText, Document, Error, Face, GuideShape, Label, Limits,
-    Offset, Options, Point, Projection, Value, View, Wire,
+    Offset, Options, Point, Projection, SceneSection, Value, View, Wire,
 };
 use openskp::zip::ZipArchive;
 use std::collections::HashMap;
@@ -344,6 +344,7 @@ fn model() -> Vec<u8> {
             hidden: &[2001, 2100],
             hidden_tags: &[],
             hidden_folders: &[],
+            cutting: None,
         },
         Saved {
             id: 5001,
@@ -353,6 +354,7 @@ fn model() -> Vec<u8> {
             hidden: &[],
             hidden_tags: &[],
             hidden_folders: &[],
+            cutting: None,
         },
     ];
     let records = [
@@ -633,6 +635,11 @@ fn check(document: &Document, limits: &Limits) -> Result<(), String> {
         for plane in &part.section_planes {
             ensure(finite(&[plane.point, plane.normal]), "a plane at no place")?;
             active += usize::from(plane.active == Some(true));
+            let mut cuts = plane.scenes.iter().map(|&scene| document.scenes.get(scene));
+            let known = cuts.all(|scene| {
+                scene.is_some_and(|scene| scene.section == SceneSection::Plane)
+            });
+            ensure(known, "a plane that cuts in a scene that doesn't say so")?;
         }
         ensure(active <= 1, "a part with two active section planes")?;
     }

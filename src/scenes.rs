@@ -3,15 +3,19 @@
 //! OpenSKP reads both. A scene names what it hides by the persistent ID that SketchUp gives every
 //! entity. Those of placements are followed to our instances while these are made, and only the IDs
 //! that some scene names are kept for that.
+//!
+//! In a file from before SketchUp 2021 OpenSKP reads the scenes one after another, and gives up on
+//! all or most of them when it can't read one. The file has their number in front of the first.
 
 use std::collections::{HashMap, HashSet};
 
 use openskp::model::{Page, ViewCamera};
-use openskp::{EntityId, SkpModel};
+use openskp::{Definition, EntityId, SkpModel};
 
+use crate::guides;
 use crate::map::{dot, length, minus, MM_PER_INCH};
 use crate::tags::Budget;
-use crate::{Error, Point};
+use crate::{Document, Error, Point};
 
 /// How many scenes are returned.
 pub(crate) const MOST_SCENES: usize = 10_000;
@@ -28,6 +32,32 @@ const NEAR: f64 = 1e-12;
 
 /// How far the up direction must be from the line of sight, as the sine of the angle.
 const ALONG: f64 = 1e-6;
+
+/// The class of a scene in a file from before SketchUp 2021. The first scene starts with a mark and
+/// a version, of two bytes each, the length of this name in two more, and the name.
+const CLASS: &[u8] = b"CViewPage";
+
+/// The fewest bytes a scene takes in such a file: its class, no attributes, a name and a
+/// description that are empty, what it saves, and 21 more.
+const SMALLEST: usize = 37;
+
+/// How many scenes a file from before SketchUp 2021 says it holds. At least one when there is a
+/// record of a scene, and no more than fit after it.
+pub(crate) fn in_older(bytes: &[u8]) -> usize {
+    let places = bytes.windows(CLASS.len()).enumerate();
+    let mut named = places.filter(|(_, name)| *name == CLASS);
+    let first = named.find_map(|(at, _)| {
+        // The number, the mark, the version, and the length of the name.
+        let before = bytes.get(at.checked_sub(10)?..at)?;
+        let (number, rest) = before.split_first_chunk::<4>()?;
+        let declared = rest.starts_with(&[0xff, 0xff]) && rest.ends_with(&[9, 0]);
+        declared.then_some((at, u32::from_le_bytes(*number)))
+    });
+    first.map_or(0, |(at, number)| {
+        let fit = (bytes.len() - at) / SMALLEST;
+        usize::try_from(number).unwrap_or(fit).min(fit).max(1)
+    })
+}
 
 /// Where someone looks from, and how.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -83,13 +113,34 @@ pub struct Scene {
     /// hidden in every copy of that component. What is nested in a hidden one is out of sight too,
     /// but is listed only if it is hidden itself. `None` as for [`Scene::hidden_tags`].
     pub hidden_instances: Option<Vec<usize>>,
-    /// How many more things the scene hides that are not in [`Scene::hidden_instances`]: single
-    /// faces and edges, pictures, and whatever else is no [`Instance`](crate::Instance) here. Files
-    /// from before SketchUp 2017 don't say what these are, and nothing is counted in them.
+    /// How many more things, each once, the scene hides that are not in
+    /// [`Scene::hidden_instances`]: single faces and edges, pictures, section planes, and whatever
+    /// else is no [`Instance`](crate::Instance) here. Files from before SketchUp 2017 don't say
+    /// what these are, and nothing is counted in them.
     pub hidden_elsewhere: usize,
+    /// Whether a section plane cuts the model in this scene.
+    pub section: SceneSection,
     /// The scene that was selected when the file was saved. The view may have been moved since it
     /// was, and [`Document::view`](crate::Document::view) is the one the file was saved with.
     pub shown: bool,
+}
+
+/// What a [`Scene`] says about which section plane cuts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SceneSection {
+    /// The scene does not save it, so showing the scene leaves the cuts as they are.
+    #[default]
+    NotSaved,
+    /// No plane cuts.
+    NoPlane,
+    /// One plane cuts: the one with this scene in
+    /// [`SectionPlane::scenes`](crate::SectionPlane::scenes).
+    Plane,
+    /// It isn't known which plane cuts, or whether one does. OpenSKP does not read it from files
+    /// from before SketchUp 2021. In others the scene names a plane that is not among those
+    /// returned, or that several have the number of, or names more than one, or the file's list is
+    /// missing or damaged.
+    Unknown,
 }
 
 /// The placements that some scene hides, by their ID.
@@ -159,6 +210,8 @@ pub(crate) fn read(
             unread_tag_folders: false,
             hidden_instances,
             hidden_elsewhere,
+            // Set later, when the section planes are read.
+            section: SceneSection::NotSaved,
             shown: page.selected,
         });
     }
@@ -195,20 +248,97 @@ fn hides(page: &Page, hidden: &Hidden, left: &mut usize) -> (Option<Vec<usize>>,
         return (None, 0);
     }
     let mut instances = Vec::new();
-    let mut elsewhere = 0;
+    let mut listed = HashSet::new();
+    let mut others = Vec::new();
     for &id in ids {
         match hidden.instances(id) {
+            // An ID can be listed twice.
+            Some(_) if listed.contains(&id) => {}
             Some(found) if objects && found.len() <= *left => {
                 *left -= found.len();
+                listed.insert(id);
                 instances.extend_from_slice(found);
             }
-            _ => elsewhere += 1,
+            _ => others.push(id),
         }
     }
     instances.sort_unstable();
-    // An ID can be listed twice.
-    instances.dedup();
-    (objects.then_some(instances), elsewhere)
+    others.sort_unstable();
+    // 0 stands for any entity without an ID.
+    others.dedup_by(|a, b| *a == *b && *a != 0);
+    (objects.then_some(instances), others.len())
+}
+
+/// The scenes that name one section plane.
+#[derive(Default)]
+struct Cutting {
+    scenes: Vec<usize>,
+    /// How many planes have the ID.
+    planes: usize,
+}
+
+/// Says in each scene whether a plane cuts in it, and in each section plane in which scenes it is
+/// the one. `found` are the definitions of the last parts, in their order. Before these is only the
+/// part of the model root, if there is one.
+pub(crate) fn sections(model: &SkpModel, found: &[&Definition], older: bool, doc: &mut Document) {
+    let mut wanted: HashMap<EntityId, Cutting> = HashMap::new();
+    for (index, (scene, page)) in doc.scenes.iter_mut().zip(&model.pages).enumerate() {
+        scene.section = match (page.use_section_planes(), page.active_section_plane_id) {
+            (Some(false), _) => SceneSection::NotSaved,
+            (_, Some(id)) => {
+                // 0 stands for an entity without an ID.
+                if id != 0 {
+                    wanted.entry(id).or_default().scenes.push(index);
+                }
+                // Until the plane is found.
+                SceneSection::Unknown
+            }
+            (Some(true), None) if !older => SceneSection::NoPlane,
+            (_, None) => SceneSection::Unknown,
+        };
+    }
+    if wanted.is_empty() {
+        return;
+    }
+    let all = std::iter::once(model.root()).chain(model.definitions.values());
+    for section in all.flat_map(|definition| &definition.section_planes) {
+        if let Some(named) = section.id.and_then(|id| wanted.get_mut(&id)) {
+            named.planes += 1;
+        }
+    }
+    wanted.retain(|_, named| named.planes == 1);
+    let root = doc.root.map(|_| model.root());
+    let definitions = root.into_iter().chain(found.iter().copied());
+    for (definition, part) in definitions.zip(&mut doc.parts) {
+        // Those that are no plane are in no part.
+        let sections = definition.section_planes.iter();
+        let sections = sections.filter(|section| guides::plane(section).is_some());
+        for (section, plane) in sections.zip(&mut part.section_planes) {
+            let Some(named) = section.id.and_then(|id| wanted.remove(&id)) else {
+                continue;
+            };
+            for &index in &named.scenes {
+                if let Some(scene) = doc.scenes.get_mut(index) {
+                    scene.section = SceneSection::Plane;
+                }
+            }
+            plane.scenes = named.scenes;
+        }
+    }
+}
+
+/// Takes back what is said about the cut in each scene, by its place, that is not `certain`.
+pub(crate) fn check_sections(doc: &mut Document, certain: &[bool]) {
+    let is_certain = |index: &usize| certain.get(*index) == Some(&true);
+    for (index, scene) in doc.scenes.iter_mut().enumerate() {
+        if scene.section != SceneSection::NotSaved && !is_certain(&index) {
+            scene.section = SceneSection::Unknown;
+        }
+    }
+    let parts = doc.parts.iter_mut();
+    for plane in parts.flat_map(|part| &mut part.section_planes) {
+        plane.scenes.retain(is_certain);
+    }
 }
 
 fn view_of(page: &Page) -> Option<View> {
@@ -285,12 +415,11 @@ fn unit(vector: Point) -> Option<Point> {
 mod tests {
     use super::*;
     use crate::map::tests::{box_faces, corners, shape};
-    use crate::{Document, LeftOut, Limits, Options};
+    use crate::{LeftOut, Limits, Options};
     use openskp::model::{
         PAGE_USE_CAMERA, PAGE_USE_HIDDEN, PAGE_USE_HIDDEN_GEOMETRY, PAGE_USE_HIDDEN_LAYERS,
-        PAGE_USE_HIDDEN_OBJECTS,
+        PAGE_USE_HIDDEN_OBJECTS, PAGE_USE_SECTION_PLANES,
     };
-    use openskp::Definition;
 
     /// The ID of the box in the pair, and of a pair at the root.
     const INNER: EntityId = 70;
@@ -530,6 +659,8 @@ mod tests {
         assert_eq!(hidden(&[]), (vec![], 0));
         // A picture, something that is no placement, and no ID.
         assert_eq!(hidden(&[OUTER + 2, 999, 0, OUTER]), (vec![0], 3));
+        // One thing listed twice is one thing.
+        assert_eq!(hidden(&[999, OUTER, 999, OUTER]), (vec![0], 1));
     }
 
     #[test]
@@ -554,6 +685,151 @@ mod tests {
         let scene = &document(&model).scenes[0];
         assert_eq!(scene.hidden_instances, Some(Vec::new()));
         assert_eq!(scene.hidden_elsewhere, 1);
+    }
+
+    fn section(id: Option<EntityId>, normal: f64) -> openskp::SectionPlane {
+        openskp::SectionPlane {
+            plane: [0.0, 0.0, normal, -2.0],
+            id,
+            ..Default::default()
+        }
+    }
+
+    /// The cuts of scenes that name these planes, in a model of this version. Planes with the
+    /// numbers 90 at the root, 91 and 92 in the pair, 93 for two planes, 94 for one that is no
+    /// plane, and 95 in a component that is placed nowhere.
+    fn cutting(version: &str, named: &[(Option<u32>, Option<EntityId>)]) -> SkpModel {
+        let pages = named.iter().map(|&(capture_flags, plane)| Page {
+            capture_flags,
+            active_section_plane_id: plane,
+            ..page("Cut")
+        });
+        let mut model = model(pages.collect());
+        model.version = version.into();
+        model.root_mut().section_planes = vec![section(Some(90), 1.0), section(Some(93), 1.0)];
+        let pair = model.definitions.get_mut(&2).unwrap();
+        // The first is left out, so the others are at other places in the part.
+        pair.section_planes = vec![
+            section(Some(94), 0.0),
+            section(None, 1.0),
+            section(Some(91), 1.0),
+            section(Some(92), 1.0),
+            section(Some(93), 1.0),
+        ];
+        let unplaced = Definition {
+            id: 4,
+            section_planes: vec![section(Some(95), 1.0)],
+            ..Definition::default()
+        };
+        model.definitions.insert(4, unplaced);
+        model
+    }
+
+    fn cuts(doc: &Document) -> Vec<SceneSection> {
+        doc.scenes.iter().map(|scene| scene.section).collect()
+    }
+
+    /// Of each part with section planes, the scenes of each plane.
+    fn cut_in(doc: &Document) -> Vec<Vec<Vec<usize>>> {
+        let parts = doc.parts.iter().map(|part| {
+            let planes = part.section_planes.iter();
+            planes.map(|plane| plane.scenes.clone()).collect::<Vec<_>>()
+        });
+        parts.filter(|planes| !planes.is_empty()).collect()
+    }
+
+    const NEW: &str = "{25.0.575}";
+    const SAVED: Option<u32> = Some(PAGE_USE_SECTION_PLANES);
+
+    #[test]
+    fn a_scene_and_the_plane_that_cuts_in_it_name_each_other() {
+        use SceneSection::{NoPlane, NotSaved, Plane};
+        let model = cutting(
+            NEW,
+            &[
+                (SAVED, Some(91)),
+                (SAVED, None),
+                (SAVED, Some(90)),
+                (Some(PAGE_USE_CAMERA), Some(90)),
+                (None, Some(91)),
+            ],
+        );
+        let doc = document(&model);
+        assert_eq!(cuts(&doc), [Plane, NoPlane, Plane, NotSaved, Plane]);
+        let none = Vec::new;
+        let root = vec![vec![2], none()];
+        let pair = vec![none(), vec![0, 4], none(), none()];
+        assert_eq!(cut_in(&doc), [root, pair]);
+        assert_eq!(doc.left_out.section_planes, 1);
+    }
+
+    #[test]
+    fn a_cut_that_is_not_certain_is_not_known() {
+        // Two planes, no plane, one placed nowhere, one that isn't there, and no number.
+        let named = [93, 94, 95, 96, 0].map(|id| (SAVED, Some(id)));
+        let doc = document(&cutting(NEW, &named));
+        assert_eq!(cuts(&doc), [SceneSection::Unknown; 5]);
+        assert!(cut_in(&doc).iter().flatten().all(Vec::is_empty));
+        // The file doesn't say whether it is saved, or OpenSKP doesn't read it.
+        for (version, flags) in [(NEW, None), ("{17.0.1}", SAVED), ("{17.0.1}", None)] {
+            let doc = document(&cutting(version, &[(flags, None)]));
+            assert_eq!(cuts(&doc), [SceneSection::Unknown], "{version} {flags:?}");
+        }
+        let doc = document(&cutting("{17.0.1}", &[(Some(PAGE_USE_CAMERA), None)]));
+        assert_eq!(cuts(&doc), [SceneSection::NotSaved]);
+    }
+
+    #[test]
+    fn cuts_that_fail_the_check_are_taken_back() {
+        use SceneSection::{NotSaved, Plane, Unknown};
+        let named = [
+            (SAVED, Some(90)),
+            (SAVED, Some(90)),
+            (SAVED, None),
+            (Some(PAGE_USE_CAMERA), None),
+        ];
+        let mut doc = document(&cutting(NEW, &named));
+        check_sections(&mut doc, &[false, true]);
+        assert_eq!(cuts(&doc), [Unknown, Plane, Unknown, NotSaved]);
+        assert_eq!(cut_in(&doc)[0], [vec![1], vec![]]);
+    }
+
+    #[test]
+    fn every_scaled_copy_of_a_plane_keeps_its_scenes() {
+        let mut model = cutting(NEW, &[(SAVED, Some(91))]);
+        model.root_mut().instances[1].matrix =
+            vec![2., 0., 0., 0., 2., 0., 0., 0., 2., 0., 0., 0., 1.];
+        let doc = document(&model);
+        let rigid = doc.with_rigid_placements(&Limits::default()).unwrap();
+        assert_eq!(cuts(&rigid), [SceneSection::Plane]);
+        let cutting = |doc: &Document| {
+            let planes = cut_in(doc).into_iter().flatten();
+            planes.filter(|scenes| *scenes == [0]).count()
+        };
+        assert_eq!((cutting(&doc), cutting(&rigid)), (1, 2));
+    }
+
+    #[test]
+    fn the_scenes_an_older_file_says_it_holds_are_counted() {
+        let file = |number: u32, mark: &[u8], length: u8, after: usize| {
+            let mut bytes = b"before".to_vec();
+            bytes.extend(number.to_le_bytes());
+            bytes.extend(mark);
+            bytes.extend([12, 0, length, 0]);
+            bytes.extend(CLASS);
+            bytes.extend(vec![0; after]);
+            bytes
+        };
+        let mark = [0xff, 0xff];
+        assert_eq!(in_older(&file(3, &mark, 9, 1000)), 3);
+        // More than fit, and none, though one starts here.
+        assert_eq!(in_older(&file(u32::MAX, &mark, 9, 10 * SMALLEST)), 10);
+        assert_eq!(in_older(&file(0, &mark, 9, 1000)), 1);
+        // Only the name, as in a text.
+        assert_eq!(in_older(&file(3, &[0, 0], 9, 1000)), 0);
+        assert_eq!(in_older(&file(3, &mark, 8, 1000)), 0);
+        assert_eq!(in_older(CLASS), 0);
+        assert_eq!(in_older(&[]), 0);
     }
 
     #[test]

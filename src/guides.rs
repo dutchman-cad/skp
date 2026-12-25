@@ -45,6 +45,12 @@ pub struct SectionPlane {
     /// Whether it is the one that cuts what is in its part. At most one of a part is. `None` when we
     /// don't know which one is, as for a file from before SketchUp 2021.
     pub active: Option<bool>,
+    /// The scenes in which this plane is the one that cuts, as places in
+    /// [`Document::scenes`](crate::Document::scenes) in rising order. [`Scene::section`] says of
+    /// each scene whether there is such a plane, or whether that isn't known.
+    ///
+    /// [`Scene::section`]: crate::Scene::section
+    pub scenes: Vec<usize>,
     /// The SketchUp tag (layer) of this plane, if any.
     pub layer: Option<String>,
     /// Hidden in SketchUp, directly, through its tag, or through a folder its tag is in. A hidden
@@ -121,6 +127,8 @@ pub(crate) fn read_planes(
             name: budget.stated(&section.name)?,
             symbol: budget.stated(&section.label)?,
             active: active.map(|active| active.is_some() && section.id == active),
+            // Set later, when the scenes are read.
+            scenes: Vec::new(),
             layer,
             hidden,
         });
@@ -205,7 +213,8 @@ impl SectionPlane {
         let texts = [&self.name, &self.symbol, &self.layer]
             .into_iter()
             .flatten();
-        size_of::<SectionPlane>() + texts.map(String::len).sum::<usize>()
+        let scenes = size_of_val(self.scenes.as_slice());
+        size_of::<SectionPlane>() + scenes + texts.map(String::len).sum::<usize>()
     }
 }
 

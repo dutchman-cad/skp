@@ -9,13 +9,18 @@
 //! In the files this was made for, an edge that coincides with no other faces a row of shorter ones
 //! on the same line, or is on a ring around a hole or a crack that no face in the file fills. The
 //! first kind joins here, and the second stays open.
+//!
+//! The outside of a hollow solid and its hollow share no edge. Where both close, and the file says
+//! for certain which is which, they become one definition too.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use openskp::{ArcCurve, CoEdge, Definition, Edge, EntityId, Vertex};
 
 use crate::loops;
-use crate::map::{cross, dot, length, minus, part_of, Groups, Look, Paint, IDENTITY, MM_PER_INCH};
+use crate::map::{
+    cross, dot, hollows, length, minus, part_of, Groups, Look, Paint, IDENTITY, MM_PER_INCH,
+};
 use crate::tags::Budget;
 use crate::{Body, Document, Error, Part, Point};
 
@@ -25,7 +30,8 @@ const FAR: f64 = 2e13;
 
 /// Bounds the steps to find the corners that lie on lone edges: this many for each such edge, and
 /// some more for all. The files we have looked at take less than half of that. Edges past it are
-/// not split.
+/// not split. As much, for each border edge, bounds the search for lone edges that lie along
+/// others for a part of their length. Those that it doesn't reach are not kept from joining.
 const STEPS: usize = 1024;
 const MORE_STEPS: usize = 1_000_000;
 
@@ -35,8 +41,16 @@ pub struct Sewn {
     /// Placements that went into joined bodies. They and their parts are no longer there.
     pub pieces: usize,
     /// Bodies that came of them. A joined part has more than one when a piece had, and not all of
-    /// them hang together.
+    /// them hang together. A solid with its hollows is one.
     pub bodies: usize,
+    /// How many of the placements in [`Sewn::pieces`] had a name of their own, which is lost.
+    pub lost_names: usize,
+    /// The descriptions their parts had, which are lost.
+    pub lost_descriptions: usize,
+    /// The sets of attributes that they and their parts had, which are lost. Zero unless
+    /// [`Options::attributes`](crate::Options::attributes) asks for attributes, as they are not read
+    /// without it.
+    pub lost_attributes: usize,
 }
 
 /// One placement that may be joined to others.
@@ -73,6 +87,9 @@ pub(crate) fn sew(
         (budget.shown_hidden_faces, budget.untagged_faces),
     );
     let mut joined = Vec::new();
+    // From where the reading stopped, so that the hollows found here can be found again when their
+    // body is made, and the file still opens.
+    let mut hollow_work = budget.cavity_work;
     for pieces in alike {
         let first = pieces.first().and_then(|p| doc.instances.get(p.instance));
         let above = first.and_then(|first| doc.instances.get(first.parent?));
@@ -85,10 +102,8 @@ pub(crate) fn sew(
         });
         let limit = loops::short_at(scale);
         let tolerance = limit / 2.0;
-        let Some(net) = Net::new(&pieces, tolerance * FAR) else {
-            continue;
-        };
-        for sheet in net.sewn(tolerance) {
+        let sheets = Net::new(&pieces, tolerance * FAR).sewn(tolerance);
+        for sheet in with_hollows(sheets, look, &mut hollow_work)? {
             let placement = |&piece: &usize| pieces.get(piece).map(|piece| piece.instance);
             let paint = |piece| {
                 let instance = doc.instances.get(placement(piece)?)?;
@@ -186,6 +201,15 @@ fn replace(doc: &mut Document, short: &mut Vec<f64>, joined: Vec<Joined>) {
         };
         doc.sewn.pieces += made.instances.len();
         doc.sewn.bodies += made.part.bodies.len();
+        let pieces = made.instances.iter();
+        for instance in pieces.filter_map(|&at| doc.instances.get(at)) {
+            doc.sewn.lost_names += usize::from(instance.name.is_some());
+            doc.sewn.lost_attributes += instance.attributes.len();
+            if let Some(part) = doc.parts.get(instance.part) {
+                doc.sewn.lost_descriptions += usize::from(part.description.is_some());
+                doc.sewn.lost_attributes += part.attributes.len();
+            }
+        }
         for &other in others {
             let part = doc.instances.get(other).map(|instance| instance.part);
             if let Some(gone) = part.and_then(|part| no_part.get_mut(part)) {
@@ -309,9 +333,61 @@ struct Sheet {
     owners: Vec<usize>,
 }
 
+impl Sheet {
+    /// Adds the faces of another sheet of the same net, which shares no corner or edge with it.
+    fn take_in(&mut self, other: Sheet) {
+        let Definition {
+            vertices,
+            edges,
+            faces,
+            arcs,
+            ..
+        } = other.definition;
+        self.definition.vertices.extend(vertices);
+        self.definition.edges.extend(edges);
+        self.definition.arcs.extend(arcs);
+        for face in faces.into_values() {
+            let id = self.definition.faces.len() as EntityId;
+            let face = openskp::Face { id, ..face };
+            self.definition.faces.insert(id, face);
+        }
+        self.owners.extend(other.owners);
+        self.pieces.extend(other.pieces);
+        self.pieces.sort_unstable();
+    }
+}
+
+/// The sheets of one net, with each that is a hollow in another one put into that one. The two share
+/// no edge, but as two bodies they would fill the hollow.
+fn with_hollows(sheets: Vec<Sheet>, look: &Look, work: &mut usize) -> Result<Vec<Sheet>, Error> {
+    if sheets.len() < 2 {
+        return Ok(sheets);
+    }
+    let definitions: Vec<&Definition> = sheets.iter().map(|sheet| &sheet.definition).collect();
+    let holders = hollows(&definitions, look, work)?;
+    let mut out = Vec::with_capacity(sheets.len());
+    let mut held = Vec::new();
+    for (sheet, holder) in sheets.into_iter().zip(holders) {
+        match holder {
+            Some(holder) => {
+                held.push((holder, sheet));
+                out.push(None);
+            }
+            None => out.push(Some(sheet)),
+        }
+    }
+    for (holder, sheet) in held {
+        // What holds a hollow is none itself, so it is still there.
+        if let Some(Some(around)) = out.get_mut(holder) {
+            around.take_in(sheet);
+        }
+    }
+    Ok(out.into_iter().flatten().collect())
+}
+
 impl<'a> Net<'a> {
-    /// `None` when a corner is as far out as `far`, or a piece is damaged.
-    fn new(pieces: &[Piece<'a>], far: f64) -> Option<Net<'a>> {
+    /// Without the pieces that are damaged, or have a corner as far out as `far`.
+    fn new(pieces: &[Piece<'a>], far: f64) -> Net<'a> {
         let mut net = Net {
             corners: Vec::new(),
             wires: Vec::new(),
@@ -320,11 +396,19 @@ impl<'a> Net<'a> {
             pieces: pieces.len(),
         };
         for (index, piece) in pieces.iter().enumerate() {
-            net.add(index, piece, far)?;
+            let (corners, wires) = (net.corners.len(), net.wires.len());
+            let (faces, arcs) = (net.faces.len(), net.arcs.len());
+            if net.add(index, piece, far).is_none() {
+                net.corners.truncate(corners);
+                net.wires.truncate(wires);
+                net.faces.truncate(faces);
+                net.arcs.truncate(arcs);
+            }
         }
-        Some(net)
+        net
     }
 
+    /// `None` for a piece to leave out, of which some is added by then.
     fn add(&mut self, index: usize, piece: &Piece<'a>, far: f64) -> Option<()> {
         let (definition, transform) = (piece.definition, &piece.transform);
         // A mirrored face would be seen from behind if its loops ran the same way.
@@ -553,6 +637,24 @@ impl<'a> Net<'a> {
                 _ => {}
             }
         }
+        // Where a lone edge lies along edges that met, if only for a part of its length, it is not
+        // certain which of them belong together, so none of them joins.
+        let mut taken: Vec<(usize, usize)> = whole
+            .iter()
+            .filter(|&(_, &(times, _))| times > 1)
+            .map(|(&ends, _)| ends)
+            .collect();
+        taken.sort_unstable();
+        let lone: Vec<(usize, usize)> = alone.iter().map(|lone| places.ends(lone)).collect();
+        let (contested, along) = self.contested(&taken, &lone, tolerance);
+        pairs.retain(|&[one, _]| {
+            let ends = stretches.get(one).map(|stretch| places.ends(stretch));
+            ends.is_some_and(|ends| !contested.contains(&ends))
+        });
+        // By wire, as its stretches have other ends.
+        let blocked = alone.iter().zip(&lone);
+        let blocked = blocked.filter(|&(_, ends)| along.contains(ends));
+        let blocked: HashSet<usize> = blocked.map(|(lone, _)| lone.wire).collect();
         let split = self.split(&alone, places, tolerance);
         let met = meetings(&split, places);
         let mut partner: Vec<Option<usize>> = vec![None; split.len()];
@@ -566,7 +668,11 @@ impl<'a> Net<'a> {
                 continue;
             };
             let other = if first == index { second } else { first };
-            let fits = split.get(other).is_some_and(|other| fit(stretch, other));
+            let free = |stretch: &Stretch| !blocked.contains(&stretch.wire);
+            // The same for both of them, so that neither names the other alone.
+            let fits = split
+                .get(other)
+                .is_some_and(|other| free(stretch) && free(other) && fit(stretch, other));
             if let Some(slot) = partner.get_mut(index).filter(|_| fits && !taken) {
                 *slot = Some(other);
             }
@@ -601,16 +707,96 @@ impl<'a> Net<'a> {
         (stretches, pairs)
     }
 
+    /// Those edges in `taken`, and those in `lone`, that lie along one in the other list for more than
+    /// a corner. Edges are given by the places of their ends.
+    fn contested(
+        &self,
+        taken: &[(usize, usize)],
+        lone: &[(usize, usize)],
+        tolerance: f64,
+    ) -> (HashSet<(usize, usize)>, HashSet<(usize, usize)>) {
+        let (mut contested, mut along) = (HashSet::new(), HashSet::new());
+        if taken.is_empty() || lone.is_empty() {
+            return (contested, along);
+        }
+        let count = taken.len().saturating_add(lone.len());
+        let mut steps = count.saturating_mul(STEPS).saturating_add(MORE_STEPS);
+        // Two edges that overlap have an end of one on the other.
+        self.overlaps(lone, taken, tolerance, &mut steps, &mut |one, other| {
+            along.insert(one);
+            contested.insert(other);
+        });
+        self.overlaps(taken, lone, tolerance, &mut steps, &mut |one, other| {
+            contested.insert(one);
+            along.insert(other);
+        });
+        (contested, along)
+    }
+
+    /// Tells `found` of each edge in `long`, and each in `others` with an end on it, that lie along
+    /// one another for more than a corner. Stops when there are no steps left.
+    fn overlaps(
+        &self,
+        long: &[(usize, usize)],
+        others: &[(usize, usize)],
+        tolerance: f64,
+        steps: &mut usize,
+        found: &mut dyn FnMut((usize, usize), (usize, usize)),
+    ) {
+        let mut at: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
+        for &(from, to) in others {
+            at.entry(from).or_default().push((from, to));
+            at.entry(to).or_default().push((from, to));
+        }
+        let size = self.cell_size(long, tolerance);
+        let mut cells: HashMap<[i64; 3], Vec<usize>> = HashMap::new();
+        for &corner in at.keys() {
+            let cell = cell(self.at(corner), size);
+            cells.entry(cell).or_default().push(corner);
+        }
+        for &(from, to) in long {
+            let Some(on) = self.between([from, to], &cells, size, tolerance, steps) else {
+                continue;
+            };
+            for corner in on.into_iter().chain([from, to]) {
+                for &other in at.get(&corner).into_iter().flatten() {
+                    let Some(left) = steps.checked_sub(1) else {
+                        return;
+                    };
+                    *steps = left;
+                    if self.along((from, to), other, tolerance) {
+                        found((from, to), other);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Whether two edges, by the places of their ends, share more than one place.
+    fn along(&self, one: (usize, usize), two: (usize, usize), tolerance: f64) -> bool {
+        let on = |corner: usize, (from, to): (usize, usize)| {
+            let base = self.at(from);
+            let along = minus(self.at(to), base);
+            let between = || on_line(self.at(corner), base, along, tolerance).is_some();
+            corner == from || corner == to || between()
+        };
+        let first = [one.0, one.1].into_iter().filter(|&corner| on(corner, two));
+        let second = [two.0, two.1].into_iter().filter(|&corner| on(corner, one));
+        first.chain(second).collect::<BTreeSet<_>>().len() > 1
+    }
+
+    /// The size of cells that these edges together pass through only a few of for each.
+    fn cell_size(&self, edges: &[(usize, usize)], tolerance: f64) -> f64 {
+        let reach = |&(from, to): &(usize, usize)| length(minus(self.at(to), self.at(from)));
+        let total: f64 = edges.iter().map(reach).sum();
+        (total / (4.0 * edges.len() as f64)).max(8.0 * tolerance)
+    }
+
     /// These stretches, each split at the places among their ends that lie on it, in order.
     fn split(&self, alone: &[Stretch], places: &Places, tolerance: f64) -> Vec<Stretch> {
         let ends = |stretch: &Stretch| [places.of(stretch.from), places.of(stretch.to)];
-        let reach = |stretch: &Stretch| {
-            let [a, b] = ends(stretch).map(|end| self.at(end));
-            length(minus(b, a))
-        };
-        // Cells of a size that the edges together pass through only a few for each.
-        let total: f64 = alone.iter().map(reach).sum();
-        let size = (total / (4.0 * alone.len() as f64)).max(8.0 * tolerance);
+        let lone: Vec<(usize, usize)> = alone.iter().map(|lone| places.ends(lone)).collect();
+        let size = self.cell_size(&lone, tolerance);
         let corners: BTreeSet<usize> = alone.iter().flat_map(ends).collect();
         let mut cells: HashMap<[i64; 3], Vec<usize>> = HashMap::new();
         for corner in corners {
@@ -664,12 +850,8 @@ impl<'a> Net<'a> {
                     if corner == from || corner == to {
                         continue;
                     }
-                    let point = self.at(corner);
-                    let t = dot(minus(point, base), along) / square;
-                    let off = length(minus(point, plus(base, along, t)));
-                    if t > 0.0 && t < 1.0 && off <= tolerance {
-                        found.push((t, corner));
-                    }
+                    let on = on_line(self.at(corner), base, along, tolerance);
+                    found.extend(on.map(|t| (t, corner)));
                 }
             }
         }
@@ -891,6 +1073,14 @@ fn plus([a, b, c]: Point, [x, y, z]: Point, times: f64) -> Point {
     [a + x * times, b + y * times, c + z * times]
 }
 
+/// How far along the line from `base` a point is, as a part of its length, when that is between the
+/// ends and the point is within `tolerance` of the line.
+fn on_line(point: Point, base: Point, along: Point, tolerance: f64) -> Option<f64> {
+    let t = dot(minus(point, base), along) / dot(along, along);
+    let off = length(minus(point, plus(base, along, t)));
+    (t > 0.0 && t < 1.0 && off <= tolerance).then_some(t)
+}
+
 fn apply(transform: &[f64; 16], point: Point) -> Point {
     let &[.., x, y, z, _] = transform;
     let [a, b, c] = turned(transform, point);
@@ -1028,7 +1218,12 @@ mod tests {
 
     /// Checks that all of a document is one closed box of one cubic inch.
     fn one_box(doc: &Document, pieces: usize) {
-        assert_eq!(doc.sewn, Sewn { pieces, bodies: 1 });
+        let made = Sewn {
+            pieces,
+            bodies: 1,
+            ..Sewn::default()
+        };
+        assert_eq!(doc.sewn, made);
         assert_eq!((doc.parts.len(), doc.instances.len()), (1, 1));
         let [body] = bodies(doc)[..] else {
             panic!("{doc:?}")
@@ -1065,6 +1260,7 @@ mod tests {
         let made = Sewn {
             pieces: 5,
             bodies: 1,
+            ..Sewn::default()
         };
         assert_eq!((doc.sewn, doc.instances.len()), (made, 2));
         assert_eq!(doc.scenes[0].hidden_instances, Some(vec![1]));
@@ -1101,7 +1297,8 @@ mod tests {
             doc.sewn,
             Sewn {
                 pieces: 5,
-                bodies: 1
+                bodies: 1,
+                ..Sewn::default()
             }
         );
         let open = bodies(&doc)[0].open.unwrap();
@@ -1178,7 +1375,8 @@ mod tests {
             doc.sewn,
             Sewn {
                 pieces: 12,
-                bodies: 2
+                bodies: 2,
+                ..Sewn::default()
             }
         );
         assert_eq!(doc.parts.len(), 2);
@@ -1196,6 +1394,159 @@ mod tests {
         let pieces = ends.map(|[x, y]| sheet(&[a, b, [x, y, 1.0], [x, y, 0.0]]));
         let model = model(pieces.to_vec());
         assert_eq!(read(&model, true), read(&model, false));
+    }
+
+    /// Two sheets that meet on an edge one inch high.
+    fn hinge() -> Vec<Definition> {
+        let (a, b) = ([0.0; 3], [0.0, 0.0, 1.0]);
+        vec![
+            sheet(&[a, b, [1.0, 0.0, 1.0], [1.0, 0.0, 0.0]]),
+            sheet(&[a, b, [0.0, 1.0, 1.0], [0.0, 1.0, 0.0]]),
+        ]
+    }
+
+    /// A sheet with an edge between these heights over the same line.
+    fn flag(low: f64, high: f64, [x, y]: [f64; 2]) -> Definition {
+        sheet(&[[0.0, 0.0, low], [0.0, 0.0, high], [x, y, high], [x, y, low]])
+    }
+
+    #[test]
+    fn a_third_edge_of_another_length_keeps_two_from_joining() {
+        // Longer at one end or at both, shorter at one or at both, and partly beside them.
+        let spans = [
+            (0.0, 2.0),
+            (-1.0, 2.0),
+            (0.0, 0.5),
+            (0.25, 0.75),
+            (0.5, 1.5),
+            (-0.5, 0.5),
+        ];
+        for (low, high) in spans {
+            let mut pieces = hinge();
+            pieces.push(flag(low, high, [-1.0, -1.0]));
+            let model = model(pieces);
+            assert_eq!(read(&model, true), read(&model, false), "{low} to {high}");
+        }
+        // On the same line, but only touching.
+        for (low, high) in [(1.0, 2.0), (-1.0, 0.0), (1.5, 2.0)] {
+            let mut pieces = hinge();
+            pieces.push(flag(low, high, [-1.0, -1.0]));
+            assert_eq!(sewn(pieces).sewn.pieces, 2, "{low} to {high}");
+        }
+    }
+
+    #[test]
+    fn a_split_edge_under_two_that_met_joins_nothing() {
+        let model = model(vec![
+            flag(0.0, 2.0, [1.0, 0.0]),
+            flag(0.0, 2.0, [0.0, 1.0]),
+            flag(0.25, 1.5, [-1.0, 0.0]),
+            flag(0.25, 1.0, [0.0, -1.0]),
+            flag(1.0, 1.5, [0.0, -1.0]),
+        ]);
+        let doc = read(&model, true);
+        // The last two share a side that is not on that line, and meet nothing else.
+        assert_eq!(doc.sewn.pieces, 2);
+        assert_eq!(doc.parts[3].bodies[0].faces.len(), 1);
+        assert_eq!(doc.parts.len(), 4);
+    }
+
+    #[test]
+    fn boxes_that_touch_along_a_part_of_an_edge_both_close() {
+        // Each edge there has its own two faces, told apart by its length.
+        let mut pieces = unit();
+        pieces.extend(sides([1.0, 1.0, 0.25], [2.0, 2.0, 0.75]));
+        let doc = sewn(pieces);
+        assert_eq!((doc.sewn.pieces, doc.sewn.bodies), (12, 2));
+        assert!(bodies(&doc).iter().all(|body| body.closed));
+    }
+
+    /// A box with a smaller one in it, in pieces. The faces of the smaller one look inward, or out
+    /// of it as those of a solid do.
+    fn boxes(inward: bool) -> Vec<Definition> {
+        let mut pieces = sides([0.0; 3], [3.0; 3]);
+        let mut inner = sides([1.0; 3], [2.0; 3]);
+        if inward {
+            inner.iter_mut().for_each(over);
+        }
+        pieces.extend(inner);
+        pieces
+    }
+
+    #[test]
+    fn a_hollow_in_pieces_stays_a_hollow() {
+        for reversed in [false, true] {
+            let mut pieces = boxes(true);
+            if reversed {
+                pieces.reverse();
+            }
+            let doc = sewn(pieces);
+            assert_eq!((doc.sewn.pieces, doc.sewn.bodies), (12, 1));
+            assert_eq!((doc.parts.len(), doc.instances.len()), (1, 1));
+            let body = bodies(&doc)[0];
+            assert!(body.closed);
+            assert_eq!((body.faces.len(), body.cavities.len()), (6, 1));
+            assert_eq!(body.cavities[0].faces.len(), 6);
+            assert!((volume(body) - 26.0).abs() < 1e-4);
+        }
+    }
+
+    #[test]
+    fn a_box_in_a_box_is_a_hollow_only_when_that_is_certain() {
+        let mut one_over = boxes(true);
+        over(&mut one_over[7]);
+        let mut outside_over = boxes(true);
+        over(&mut outside_over[0]);
+        let mut beside = boxes(true);
+        for piece in &mut beside[6..] {
+            change(piece, |[x, y, z]| [x + 5.0, y, z]);
+        }
+        for pieces in [boxes(false), one_over, outside_over, beside] {
+            let doc = sewn(pieces);
+            assert_eq!((doc.sewn.pieces, doc.sewn.bodies), (12, 2));
+            assert_eq!((doc.parts.len(), doc.instances.len()), (2, 2));
+            for body in bodies(&doc) {
+                assert!(body.closed && body.cavities.is_empty());
+                assert!(volume(body) > 0.0);
+            }
+        }
+    }
+
+    #[test]
+    fn what_the_pieces_had_and_lose_is_counted() {
+        let mut model = model(unit());
+        let set = || {
+            let value = openskp::ParsedAttribute::Integer(3);
+            let values = BTreeMap::from([("Size".to_owned(), value)]);
+            BTreeMap::from([("Shop".to_owned(), values)])
+        };
+        for index in [1, 4] {
+            model.root_mut().instances[index].name = "Side".into();
+        }
+        model.root_mut().instances[2].attribute_dictionaries = set();
+        for id in [100, 102, 105] {
+            let piece = model.definitions.get_mut(&id).unwrap();
+            piece.description = "One of six".into();
+            piece.parsed_dictionaries = set();
+        }
+        for attributes in [false, true] {
+            let options = Options {
+                sew: true,
+                attributes,
+                ..Options::default()
+            };
+            let doc = crate::map::document(&model, &Limits::default(), &options).unwrap();
+            let made = Sewn {
+                pieces: 6,
+                bodies: 1,
+                lost_names: 2,
+                lost_descriptions: 3,
+                lost_attributes: if attributes { 4 } else { 0 },
+            };
+            assert_eq!(doc.sewn, made);
+            assert_eq!(doc.parts[0].description, None);
+            assert!(doc.instances[0].attributes.is_empty());
+        }
     }
 
     #[test]
@@ -1258,7 +1609,8 @@ mod tests {
             doc.sewn,
             Sewn {
                 pieces: 6,
-                bodies: 2
+                bodies: 2,
+                ..Sewn::default()
             }
         );
         assert!(bodies(&doc).iter().all(|body| !body.closed));
@@ -1418,6 +1770,19 @@ mod tests {
         }
         let model = model(pieces);
         assert_eq!(read(&model, true), read(&model, false));
+    }
+
+    #[test]
+    fn one_piece_far_out_does_not_keep_the_others_apart() {
+        for far in 0..6 {
+            let mut pieces = unit();
+            change(&mut pieces[far], |[x, y, z]| [x + 1e9, y, z]);
+            let doc = sewn(pieces);
+            assert_eq!((doc.sewn.pieces, doc.sewn.bodies), (5, 1));
+            assert_eq!(doc.instances.len(), 2);
+            let faces: usize = bodies(&doc).iter().map(|body| body.faces.len()).sum();
+            assert_eq!(faces, 6);
+        }
     }
 
     #[test]

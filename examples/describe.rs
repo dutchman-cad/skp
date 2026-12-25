@@ -185,6 +185,20 @@ pub fn describe(doc: &Document, names: bool) -> String {
             count(doc.sewn.pieces, "placement", "placements"),
             count(doc.sewn.bodies, "body", "bodies"),
         ));
+        line(format_args!(
+            "  Lost by that: {}, {}, {}",
+            count(
+                doc.sewn.lost_names,
+                "name of a placement",
+                "names of placements"
+            ),
+            count(doc.sewn.lost_descriptions, "description", "descriptions"),
+            count(
+                doc.sewn.lost_attributes,
+                "set of attributes",
+                "sets of attributes"
+            ),
+        ));
     }
     if doc.cells != Cells::default() {
         let cells = &doc.cells;

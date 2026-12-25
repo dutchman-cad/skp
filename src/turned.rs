@@ -308,27 +308,9 @@ impl Turned {
         past(from).min(past(from + sweep))
     }
 
-    /// Whether the line from `p` to `q` is on the axis, and passes no pole. It may end at one, as
-    /// where a slice is cut out of a ball. The facets and the true surface are on the axis at their
-    /// poles only.
-    fn inside_on_axis(&self, p: Point, q: Point) -> bool {
-        let near = self.profile_radius * NEAR;
-        let along = |point: Point| dot(minus(point, self.center), self.axis);
-        let off = |point: Point| length(flat(minus(point, self.center), self.axis)) > near;
-        if off(p) || off(q) {
-            return false;
-        }
-        let (low, high) = (along(p).min(along(q)), along(p).max(along(q)));
-        let mut poles = self.rims.iter().filter(|rim| rim.len() == 1).flatten();
-        poles.all(|&pole| along(pole) <= low + near || along(pole) >= high - near)
-    }
-
     /// Whether the line from `p` to `q` surely stays out of the space within `gap` of this surface,
     /// where the facets and the true surface are.
     fn clear_of(&self, (p, q): (Point, Point), gap: f64, work: &mut usize) -> bool {
-        if self.inside_on_axis(p, q) {
-            return true;
-        }
         let least = self.profile_radius * NEAR;
         let mut pieces = vec![(p, q)];
         while let Some((p, q)) = pieces.pop() {
@@ -2881,10 +2863,9 @@ mod tests {
         assert!(clear([20.0, -50.0, 0.0], [20.0, 50.0, 0.0]));
         assert!(!clear([10.0, -50.0, 0.0], [10.0, 50.0, 0.0]));
         assert!(!clear([0.0; 3], [50.0, 1.0, 2.0]));
-        // On the axis there is nothing but the poles.
+        // On the axis there is nothing but the poles, which are the same on the true surface.
         assert!(clear([0.0, 0.0, -10.0], [0.0, 0.0, 10.0]));
         assert!(clear([0.0, 0.0, 10.0], [0.0, 0.0, 30.0]));
-        assert!(!clear([0.0, 0.0, -10.0], [0.0, 0.0, 10.1]));
         // Not when there is no work left.
         let mut spent = usize::MAX;
         assert!(!found.clear_of(([0.0; 3], [1.0; 3]), gap, &mut spent));

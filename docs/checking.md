@@ -145,13 +145,20 @@ CHANGED_BYTES_SEED=2 cargo test --release --test changed_bytes            # othe
 CHANGED_BYTES_ONLY=name:step cargo test --release --test changed_bytes    # one case
 ```
 
-Two more tests make their files at random. `tests/random_models.rs` makes models, writes them in
-both formats, reads them, and compares the result with what went in. `tests/random_damage.rs`
-damages such files, and checks that reading ends in time, within bounds of memory, and without a
-panic. A usual run takes seconds. These run longer, and a failure names its seed:
+Three more tests make their files at random:
+
+- `tests/random_models.rs` makes models, writes them in both formats, reads them, and compares the
+  result with what went in.
+- `tests/random_options.rs` does the same for `slabs`, `cells`, and `sew`: rings pulled straight up,
+  towers with walls inside, and solids written in many pieces.
+- `tests/random_damage.rs` damages such files, and checks that reading ends in time, within bounds
+  of memory, and without a panic, both without any option and with all of them.
+
+A usual run takes seconds. These run longer, and a failure names its seed:
 
 ```sh
 RANDOM_MODELS_SECONDS=60 cargo test --release --test random_models -- --ignored --nocapture
+RANDOM_MODELS_SECONDS=60 cargo test --release --test random_options -- --ignored --nocapture
 RANDOM_DAMAGE_SECONDS=60 cargo test --release --test random_damage -- --ignored --nocapture
 RANDOM_MODELS_SEED=2 RANDOM_MODELS_SECONDS=0 \
     cargo test --release --test random_models -- --ignored --nocapture    # one model

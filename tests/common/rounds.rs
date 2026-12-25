@@ -234,8 +234,8 @@ impl Lathe {
         skp.to_bytes().unwrap()
     }
 
-    /// The file in the format from before SketchUp 2021. Its writer makes a face for each circle, so
-    /// this is only for a shape with one round side, whose two ends are such faces.
+    /// The file in the format from before SketchUp 2021. Its writer makes a face for each circle,
+    /// so this is only for a shape with one round side, whose two ends are such faces.
     pub fn old(&self) -> Option<Vec<u8>> {
         if self.profile.len() > 2 {
             return None;

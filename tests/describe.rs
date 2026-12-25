@@ -3,8 +3,7 @@
 use dutchman_skp::{
     AttributeSet, Body, Cells, Cone, Cylinder, Dimension, DimensionText, Document, Instance,
     Material, Note, OlderFaces, Part, Projection, Scene, SceneSection, SectionPlane, Sewn, Turned,
-    Value, View,
-    Wire, WireArc,
+    Value, View, Wire, WireArc,
 };
 use std::ffi::OsString;
 use std::path::Path;

@@ -636,9 +636,8 @@ fn check(document: &Document, limits: &Limits) -> Result<(), String> {
             ensure(finite(&[plane.point, plane.normal]), "a plane at no place")?;
             active += usize::from(plane.active == Some(true));
             let mut cuts = plane.scenes.iter().map(|&scene| document.scenes.get(scene));
-            let known = cuts.all(|scene| {
-                scene.is_some_and(|scene| scene.section == SceneSection::Plane)
-            });
+            let known =
+                cuts.all(|scene| scene.is_some_and(|scene| scene.section == SceneSection::Plane));
             ensure(known, "a plane that cuts in a scene that doesn't say so")?;
         }
         ensure(active <= 1, "a part with two active section planes")?;

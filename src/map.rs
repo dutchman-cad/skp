@@ -95,6 +95,7 @@ pub(crate) fn document(
     let (mut short, found) = place(&look, limits, &mut budget, &mut hidden, &mut doc)?;
     let (scenes, scenes_past) = scenes::read(model, &hidden, &mut budget)?;
     doc.scenes = scenes;
+    scenes::sections(model, &found, look.older, &mut doc);
     if options.sew {
         sew::sew(&look, &found, &mut short, &mut budget, &mut doc)?;
     }

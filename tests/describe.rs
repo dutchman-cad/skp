@@ -2,8 +2,8 @@
 
 use dutchman_skp::{
     AttributeSet, Body, Cells, Cone, Cylinder, Dimension, DimensionText, Document, Instance,
-    Material, Note, OlderFaces, Part, Projection, Scene, SectionPlane, Sewn, Turned, Value, View,
-    Wire, WireArc,
+    Material, Note, OlderFaces, Part, Projection, Scene, SceneSection, SectionPlane, Sewn, Turned,
+    Value, View, Wire, WireArc,
 };
 use std::ffi::OsString;
 use std::path::Path;
@@ -220,6 +220,7 @@ fn scenes_are_counted_and_named_only_when_asked() {
         unread_tag_folders: true,
         hidden_instances: Some(vec![4]),
         hidden_elsewhere: 3,
+        section: SceneSection::Plane,
         shown: true,
     };
     let plain = Scene {
@@ -236,6 +237,7 @@ fn scenes_are_counted_and_named_only_when_asked() {
         "Scenes: 2, 1 with a view",
         "Hidden by scenes, added up over them: 2 tags, 1 placement, 3 other things",
         "Tag folders of scenes that could not be read: tags a scene hides may be missing",
+        "Cuts in scenes: 1 by a section plane, 0 by none, 0 not known, 1 not saved",
         "View the file was saved with: parallel",
     ] {
         has_line(&text, line);

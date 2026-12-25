@@ -229,7 +229,7 @@ fn every_count_and_option_is_named() {
 }
 
 /// Constants that are no bound and no tolerance: what records are called, units, and the like.
-const NEITHER: [(&str, &[&str]); 11] = [
+const NEITHER: [(&str, &[&str]); 12] = [
     ("face_count.rs", &["PLANE"]),
     (
         "folders.rs",
@@ -262,8 +262,10 @@ const NEITHER: [(&str, &[&str]); 11] = [
             "SCENE_LIST",
             "SCENE",
             "HIDDEN_FOLDERS",
+            "CUTTING",
         ],
     ),
+    ("scenes.rs", &["CLASS", "SMALLEST"]),
     ("tags.rs", &["UNTAGGED"]),
     // The rule these three repeat has one row, under the name of the function they are in.
     (

@@ -96,7 +96,9 @@ SketchUp called tags layers before 2020.
 | Dimensions of radius and diameter | Not seen | Not seen | `left_out.rs` |
 | Guide lines and guide points | Read, as `Part::guides`. Those without a usable place or direction are counted: `guides` | Same | `guides.rs` |
 | Section planes | Read, as `Part::section_planes`. Those that are no plane are counted: `section_planes` | Same | `guides.rs` |
-| Scenes: name, view, and what each hides | Read. Those past 10,000 are counted: `scenes` | Same | `scenes.rs` |
+| Scenes: name, view, and what each hides | Read. Those past 10,000, and those that OpenSKP can't read, are counted: `scenes` | Read. Those past 10,000 are counted: `scenes` | `scenes.rs` |
+| Which section plane cuts in a scene | Not seen: `Scene::section` is `Unknown` | Read, if the scene names one plane, and just one has that number | `scenes.rs`, `scene_folders.rs` |
+| Style, shadows, and axes of a scene | Not seen | Not seen | |
 | The view the file was saved with | Read | Read | `scenes.rs` |
 | Name and description of the model | Read | Read | `map.rs` |
 | Attributes of the model, materials, components, and placements | Read, with `Options::attributes` | Same, but those of materials are not, and a color comes as `Value::Nothing` | `attributes.rs` |

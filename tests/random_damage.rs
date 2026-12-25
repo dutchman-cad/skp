@@ -9,8 +9,8 @@
 //! where there is no gap: for a cut end, and for damage to the container.
 //!
 //! The same is done with every option on, for models with something to do for each of them: lines,
-//! walls inside bodies, and solids in pieces. The options change what is counted, so there only the
-//! panics and the bounds are checked.
+//! walls inside bodies, solids in pieces, and the turned shapes of `random_rounds.rs`. The options
+//! change what is counted, so there only the panics and the bounds are checked.
 //!
 //! A usual run takes a few seconds, from the same seed each time. To run longer, or to repeat a
 //! failure: `cargo test --test random_damage -- --ignored --nocapture`, with
@@ -28,6 +28,8 @@ mod pieces;
 mod random;
 #[path = "common/rooms.rs"]
 mod rooms;
+#[path = "common/rounds.rs"]
+mod rounds;
 #[path = "common/turn.rs"]
 mod turn;
 #[path = "common/written.rs"]
@@ -35,7 +37,9 @@ mod written;
 
 use common::{pack, Entry, HEADER};
 use dutchman_skp::{read_with, Document, Error, Limits, Options};
+use openskp::zip::ZipArchive;
 use random::{Model, Random, Wanted};
+use rounds::Lathe;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -46,9 +50,9 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
-/// How long a usual run takes, and the fewest models it damages.
+/// How long a usual run takes, and the fewest models it damages: one of each kind there is.
 const TIME: Duration = Duration::from_secs(5);
-const LEAST: u64 = 3;
+const LEAST: u64 = 4;
 
 /// Cases for each target of a model. The kinds of damage take turns.
 const STEPS: u64 = 40;
@@ -158,16 +162,20 @@ fn add_records(
 /// bytes it has.
 type Length = (usize, usize);
 
-/// The lengths of the texts in an old file, and every small number, as counts are.
+/// Every number that is as small as counts are.
+fn small_numbers(bytes: &[u8]) -> impl Iterator<Item = Length> + '_ {
+    (0..bytes.len().saturating_sub(3))
+        .filter(|&at| (1..=1000).contains(&four_bytes(bytes, at)))
+        .map(|at| (at, 4))
+}
+
+/// The lengths of the texts in an old file, and every small number.
 fn lengths_in_old(file: &[u8]) -> Vec<Length> {
     let texts = file.windows(3).enumerate();
     let texts = texts.filter(|(_, bytes)| *bytes == [0xff, 0xfe, 0xff]);
     let texts = texts.map(|(at, _)| (at + 3, 1));
-    let small = (0..file.len().saturating_sub(4))
-        .filter(|&at| (1..=1000).contains(&four_bytes(file, at)))
-        .map(|at| (at, 4));
     let inside = |&(at, width): &Length| at + width <= file.len();
-    texts.chain(small).filter(inside).collect()
+    texts.chain(small_numbers(file)).filter(inside).collect()
 }
 
 /// The sizes, name lengths, counts, and places that a ZIP container states.
@@ -201,14 +209,14 @@ const OLD: &str = "old file";
 const PACKED: &str = "packed file";
 const PACKED_MODEL: &str = "model in a packed file";
 
-fn targets(model: &Model) -> [Target; 3] {
+fn targets(model: &Model) -> Vec<Target> {
     let old = written::old(model);
     let mut entries = written::entries(model);
     let packed = pack(&HEADER, &entries);
     let (_, inside) = entries.pop().unwrap();
     let mut records = Vec::new();
     add_records(&inside, (0, inside.len()), None, &mut records);
-    [
+    vec![
         Target {
             name: OLD,
             lengths: lengths_in_old(&old),
@@ -231,6 +239,45 @@ fn targets(model: &Model) -> [Target; 3] {
             around: Some(entries),
         },
     ]
+}
+
+/// The files of a turned shape. OpenSKP writes these, so we don't know which of their records hold
+/// others, and only their numbers and bytes are damaged.
+fn round_targets(shape: &Lathe) -> Vec<Target> {
+    let packed = shape.packed();
+    let start = packed.windows(4).position(|w| w == b"PK\x03\x04").unwrap();
+    let zip = ZipArchive::new(&packed[start..]).unwrap();
+    let entries = (0..zip.len() as u32)
+        .map(|index| (zip.stat(index).unwrap().filename, zip.extract(index).unwrap()));
+    let (mut inside, around): (Vec<Entry>, Vec<Entry>) =
+        entries.partition(|(name, _)| name == b"model.dat");
+    let (_, inside) = inside.pop().unwrap();
+    let mut out = vec![
+        Target {
+            name: PACKED,
+            lengths: lengths_in_container(&packed),
+            whole: packed,
+            records: Vec::new(),
+            around: None,
+        },
+        Target {
+            name: PACKED_MODEL,
+            lengths: small_numbers(&inside).collect(),
+            whole: inside,
+            records: Vec::new(),
+            around: Some(around),
+        },
+    ];
+    if let Some(old) = shape.old() {
+        out.push(Target {
+            name: OLD,
+            lengths: lengths_in_old(&old),
+            whole: old,
+            records: Vec::new(),
+            around: None,
+        });
+    }
+    out
 }
 
 // ── damage ──────────────────────────────────────────────────────────────
@@ -519,8 +566,8 @@ impl Reader {
     }
 }
 
-/// A model with tags, colors, and parts in parts.
-fn usual(seed: u64) -> Model {
+/// The files of a model with tags, colors, and parts in parts.
+fn usual(seed: u64) -> Vec<Target> {
     let wanted = Wanted {
         trees: true,
         looks: true,
@@ -528,12 +575,13 @@ fn usual(seed: u64) -> Model {
         cuts: false,
         lines: false,
     };
-    Model::random(seed, wanted)
+    targets(&Model::random(seed, wanted))
 }
 
-/// A model with lines, one with walls inside its bodies, or one with solids in pieces, in turns.
-fn with_more_to_do(seed: u64) -> Model {
-    match seed % 3 {
+/// The files of a model with lines, one with walls inside its bodies, one with solids in pieces, or
+/// a turned shape, in turns.
+fn with_more_to_do(seed: u64) -> Vec<Target> {
+    match seed % 4 {
         0 => {
             let wanted = Wanted {
                 trees: true,
@@ -541,29 +589,31 @@ fn with_more_to_do(seed: u64) -> Model {
                 cuts: true,
                 lines: true,
             };
-            Model::random(seed, wanted)
+            targets(&Model::random(seed, wanted))
         }
-        1 => rooms::towers(seed).model,
-        _ => pieces::pieces(seed).model,
+        1 => targets(&rooms::towers(seed).model),
+        2 => targets(&pieces::pieces(seed).model),
+        _ => round_targets(&Lathe::random(seed)),
     }
 }
 
-/// Damages the models of these seeds in every way, and reads them with these options. Without any,
+/// Damages the files of these seeds in every way, and reads them with these options. Without any,
 /// it fails for a loss where there is no known gap, and lists the others.
-fn sweep(seeds: impl IntoIterator<Item = u64>, make: fn(u64) -> Model, options: Options) {
+fn sweep(seeds: impl IntoIterator<Item = u64>, make: fn(u64) -> Vec<Target>, options: Options) {
     let trace = std::env::var_os("RANDOM_DAMAGE_TRACE").is_some();
     let compared = options == Options::default();
     watch_panics();
     let reader = Reader::new(options);
-    let (mut models, mut refused, mut stopped) = (0, 0, Vec::new());
+    let (mut models, mut cases, mut refused) = (0, 0, 0);
+    let mut stopped = Vec::new();
     let mut losses: BTreeMap<(&str, Damage), Vec<String>> = BTreeMap::new();
     for seed in seeds {
         models += 1;
-        let model = make(seed);
-        for (index, target) in targets(&model).iter().enumerate() {
+        for (index, target) in make(seed).iter().enumerate() {
             let name = format!("seed {seed}, {}", target.name);
             let whole = reader.read(target.file(target.whole.clone()), &name);
             let whole = whole.unwrap_or_else(|why| panic!("{name}: {why}"));
+            cases += STEPS;
             for step in 0..STEPS {
                 let damage = DAMAGE[step as usize % DAMAGE.len()];
                 let case = seed
@@ -593,7 +643,6 @@ fn sweep(seeds: impl IntoIterator<Item = u64>, make: fn(u64) -> Model, options: 
         }
     }
 
-    let cases = models * 3 * STEPS;
     println!("{models} models, {cases} cases, {refused} refused");
     println!("{} stopped the parser:", stopped.len());
     stopped.iter().for_each(|name| println!("  {name}"));
